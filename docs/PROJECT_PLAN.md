@@ -20,7 +20,7 @@
 ### 1.2 不在 v1.0 范围（进入 Backlog）
 - 自研有限元求解器（明确不做，计算全部交给 ETABS / Abaqus）。
 - SAP2000 适配（本机未安装，C# 适配器接口预留 `ICsiAdapter`，后续引入 `SAP2000v1.dll` 即可扩展）。
-- Grasshopper 独立 `.gha` 商业级电池打包（v1.0 先共享 `StructAI.Rhino.Core.dll`，v1.1 包装为 `.rhp`/`.gha`）。
+- Grasshopper 2（GH2）独立电池与商业级 Rhino/Yak（`.rhp`/`.yak`）打包发布（v1.0 已先交付 GH1 原生 `.gha` 电池库与 MCP `g1_*` 参数化闭环）。
 - Web 版查看器（trame）、Tekla / Revit 导出、参数化优化闭环。
 
 ---
@@ -61,8 +61,10 @@ flowchart LR
     AI --> AMCP["abaqus-mcp v4.1"]
 
     RMCP -->|"run_csharp / 插件"| RH["Rhino 9 C# StructAI.Rhino"]
+    RMCP -->|"g1_* 参数化画布"| GH["Grasshopper 1 C# StructAI.Grasshopper (.gha)"]
     RH -->|"写入"| USM["USM JSON 跨语言契约"]
-    SMCP --> USM
+    GH -->|"写入"| USM
+    SMCP -->|"gh_bridge.py / rhino_bridge.py"| USM
     SMCP -->|"调用 CLI"| ETCLI["structai-etabs.exe C# 强类型 OAPI"]
     ETCLI <-->|"ETABSv1.dll"| ET["ETABS 22 整体分析"]
     ETCLI -->|"回收结果"| RES["USM 结果集"]
@@ -79,11 +81,11 @@ flowchart LR
 ### 3.1 分层职责
 | 层 | 语言 | 内容 | 原则 |
 | :--- | :--- | :--- | :--- |
-| L0 商业软件 | — | Rhino 9、ETABS 22、Abaqus 2025 | 只当“建模画布”和“算力内核”，不耦合业务逻辑 |
+| L0 商业软件 | — | Rhino 9 / Grasshopper 1、ETABS 22、Abaqus 2025 | 只当“建模画布”和“算力内核”，不耦合业务逻辑 |
 | L1 跨语言契约 | JSON Schema | `schemas/usm.schema.json` | 唯一事实源，C# 与 Python 两侧模型严格对齐并通过互读测试 |
-| L2 .NET 引擎层 | **C# (.NET 8/10)** | `StructAI.Core`、`StructAI.Rhino`、`StructAI.Etabs`（CLI + 类库） | 吃透 RhinoCommon 与 `ETABSv1.dll` 强类型优势，零 COM 动态反射坑 |
-| L3 Python 引擎层 | **Python 3.15** | `structai.usm`、`handoff`、`abaqus` 模板、`viewer`（VTK）、`checks`、`report` | 发挥 VTK/PyVista、Abaqus、科学计算与文档生成优势 |
-| L4 MCP 编排层 | **Python 3.15** | `structai-mcp`（≤ 15 个高层工具）+ 现有 `rhino-ai` / `csi-etabs` / `abaqus-mcp` | 屏蔽底层跨进程调用细节，向 AI 提供简洁任务级工具 |
+| L2 .NET 引擎层 | **C# (.NET 8/10)** | `StructAI.Core`、`StructAI.Rhino`、`StructAI.Grasshopper`（`net10.0-windows`, `.gha` 原生电池库 + `rhino-ai` `g1_*` MCP 参数化画布）、`StructAI.Etabs`（CLI + 类库） | 吃透 RhinoCommon、Grasshopper 1 SDK 与 `ETABSv1.dll` 强类型优势，零 COM 动态反射坑 |
+| L3 Python 引擎层 | **Python 3.15** | `structai.usm`、`runners`（`etabs_cli.py` / `rhino_bridge.py` / `gh_bridge.py`）、`handoff`、`abaqus` 模板、`viewer`（VTK）、`checks`、`report` | 发挥 VTK/PyVista、Abaqus、科学计算与文档生成优势 |
+| L4 MCP 编排层 | **Python 3.15** | `structai-mcp`（≤ 15 个高层工具）+ 现有 `rhino-ai`（含 `g1_*`）/ `csi-etabs` / `abaqus-mcp` | 屏蔽底层跨进程调用细节，向 AI 提供简洁任务级工具 |
 
 ### 3.2 关键设计决策（ADR）
 1. **C# / Python 边界清晰，以 USM JSON + CLI 通信**：Python 编排层通过 `subprocess`（`stdin=DEVNULL`）调用编译好的 `structai-etabs.exe push|run|pull`（返回结构化 JSON），不在 Python 里用 `pythonnet` 强行混载 .NET 运行时，彻底规避跨运行时内存/线程崩溃。
@@ -92,7 +94,7 @@ flowchart LR
 4. **C# `StructAI.Etabs` 与开源 `csi-etabs` MCP 分工协作**：确定性批量建模、推送、求解与结果回收走 `structai-etabs.exe`（高速强类型）；临时交互式查表、查 1,281 个官方 API 文档或调用冷门设计命令走 `csi-etabs` MCP；两者共用同一文件锁串行访问 ETABS 实例。
 5. **Abaqus 默认全程 headless**（`run_abaqus_batch`），规避 Abaqus GUI 插件循环阻塞。
 6. **求解目录强制 ASCII 暂存**（`C:\Temp\structai_run\...`），算完自动回拷 `.edb` / `.odb` 至中文工程目录。
-7. **TargetFramework 策略**：`StructAI.Core` 目标 `net8.0`（可同时被 `.NET 8` 和 `.NET 10` 项目无痛引用）；`StructAI.Etabs` 目标 `net8.0-windows`（与 ETABS 22 运行时完全一致）；`StructAI.Rhino` 目标 `net10.0-windows`（与 Rhino 9 运行时完全一致）。
+7. **TargetFramework 策略**：`StructAI.Core` 目标 `net8.0`（可同时被 `.NET 8` 和 `.NET 10` 项目无痛引用）；`StructAI.Etabs` 目标 `net8.0-windows`（与 ETABS 22 运行时完全一致）；`StructAI.Rhino` 与 `StructAI.Grasshopper`（`.gha` 原生电池库）目标 `net10.0-windows`（与 Rhino 9 / GH1 运行时完全一致）。
 
 ---
 
@@ -144,12 +146,13 @@ D:\AntiGravity项目\StructAI-Hub\
 ├─ dotnet\                                 # C# 强类型几何与 CSI 引擎层
 │  ├─ StructAI.Core\                       # net8.0: USM C# 模型、单位、局部轴、校验
 │  ├─ StructAI.Rhino\                      # net10.0-windows: RhinoCommon 导出/RTree合并/属性读写
+│  ├─ StructAI.Grasshopper\                # net10.0-windows: .gha 原生电池库 + rhino-ai g1_* MCP 参数化画布
 │  ├─ StructAI.Etabs\                      # net8.0-windows: 引用 ETABSv1.dll，编译 structai-etabs.exe
 │  └─ StructAI.Tests\                      # xUnit 单元测试（USM/局部轴/跨语言互读）
 ├─ python\                                 # Python 科学计算、VTK、Abaqus 与 MCP 层
 │  ├─ src\structai\
 │  │  ├─ usm\        schema.py units.py axes.py validate.py sections.py materials_gb.py combos_gb.py
-│  │  ├─ runners\    etabs_cli.py (调用 structai-etabs.exe) rhino_bridge.py
+│  │  ├─ runners\    etabs_cli.py (调用 structai-etabs.exe) rhino_bridge.py gh_bridge.py
 │  │  ├─ abaqus\     node_templates\ script_gen.py odb_export.py vtu.py
 │  │  ├─ handoff\    node_extract.py envelope.py transform.py
 │  │  ├─ viewer\     app.py scene.py glyphs.py diagrams.py picking.py ipc.py render.py
@@ -157,7 +160,11 @@ D:\AntiGravity项目\StructAI-Hub\
 │  │  └─ report\     builder.py templates\
 │  ├─ mcp\structai_mcp.py                  # 新编排层 MCP（≤ 15 工具）
 │  └─ tests\         unit\ golden\ integration\
-├─ examples\         frame_3story.3dm  grid_10x10.3dm  ...
+├─ scripts\
+│  └─ install-gh.ps1                       # 一键部署 StructAI.Grasshopper.gha 至 Grasshopper Libraries
+├─ examples\
+│  ├─ frame_3story.3dm  wall_frame_6story.3dm  grid_10x10.3dm
+│  └─ parametric_grid.gh  parametric_frame.gh
 └─ agy\              skills\ rules\        # Antigravity 技能与规则（最终打包为插件）
 ```
 现有 `Abaqus-mcp`、`csi-mcp` 在 v1.0 前保持原独立路径（不破坏已生效的 `mcp_config.json`）。
@@ -172,6 +179,7 @@ D:\AntiGravity项目\StructAI-Hub\
 | :--- | :--- | :--- | :--- |
 | Phase 0 基础工程 | W1 | 11/25 – 12/01 | **M0** 双语言仓库 + `.NET SDK` + USM 跨语言契约与单测 |
 | Phase 1 C# Rhino → ETABS 整体链路 | W2 – W4 | 12/02 – 12/22 | **M1** Rhino 模型经 C# 一键算出 ETABS 结果 |
+| Phase 1.5 Grasshopper 1 参数化闭环 | W4.5 | 12/20 – 12/22 | **M1.5** 原生 `.gha` 电池库 + MCP `g1_*` 参数化建构与 USM 导出 |
 | Phase 2 Python VTK 查看器 v1 | W5 – W7 | 12/23 – 01/12 | **M2** 统一三维后处理 + 拾取回传 |
 | Phase 3 整体 → 局部节点下传 | W8 – W11 | 01/13 – 02/09 | **M3** 点选节点自动出 Abaqus 结果并回显 |
 | 缓冲周（春节） | W12 | 02/10 – 02/16 | 修 Bug / 补测试 / 性能调优 |
@@ -195,6 +203,16 @@ D:\AntiGravity项目\StructAI-Hub\
   - 支持文件锁串行访问 + ASCII 暂存目录（`C:\Temp\structai_run`）求解；
   - 强类型高速回收模态、基底反力、节点位移、杆件分站内力、层间位移角写回 USM JSON，并自动执行 $\sum R$ 与 $\sum F$ 误差 `< 0.1%` 平衡断言。
 - **验收用例**：① 3 层框架（完全复现 Demo 结果：`LIVE FZ=864 kN`, `WIND_X FX=-180 kN`, `T1=0.3509 s`）② 6 层带剪力墙框架 ③ 10×10 正放四角锥网架（同步验证风险 R5）。
+
+### Phase 1.5 Grasshopper 1 原生 `.gha` 电池库与 MCP `g1_*` 参数化闭环（W4.5，里程碑 M1.5）
+- **`StructAI.Grasshopper`（`net10.0-windows` / `.gha` 原生电池库）**：
+  - 基于 `Grasshopper.dll` / `GH_IO.dll` 与 `StructAI.Core` / `StructAI.Rhino`，构建原生 GH1 结构电池（杆件/面单元装配、截面与材料指定、支座与荷载定义、USM 模型组装与 JSON 导出）；
+  - 编译自动生成 `StructAI.Grasshopper.gha`，零反射、强类型对接下游 `StructAI.Etabs` 分析链路。
+- **`scripts/install-gh.ps1` 部署脚本**：
+  - 一键将编译后的 `StructAI.Grasshopper.gha` 及其依赖程序集复制到本机 Grasshopper Libraries 目录并解除区域锁定。
+- **Python 桥接与 `rhino-ai` `g1_*` MCP 闭环（`python/src/structai/runners/gh_bridge.py`）**：
+  - 与 `rhino-ai` MCP 的 `g1_*` 工具协同，支持 AI 构建/修改参数化 GH1 画布、触发画布求解并读取 USM 导出结果。
+- **验收用例**：`examples/parametric_grid.gh`（参数化网架）与 `examples/parametric_frame.gh`（参数化框架）在 GH1 中求解无报错，输出符合 `usm.schema.json` 的有效 USM JSON 并通过一致性校验。
 
 ### Phase 2 Python VTK 查看器 v1（W5–W7）
 - PySide6 桌面窗口 + 离屏渲染双模式；模型树（楼层/分组/构件类型筛选）。

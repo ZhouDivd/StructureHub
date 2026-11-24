@@ -1,22 +1,81 @@
 # StructAI Hub
 
-以 **Rhino 9 / Grasshopper (C#)** 为唯一建模前端、**ETABS 22 (C# 强类型 OAPI)** 做整体结构分析、**Abaqus 2025 (Python Headless)** 做关键节点精细分析、**VTK / PyVista (Python)** 做统一三维后处理、**Antigravity AI + MCP** 统一调度的跨软件结构工程中台。
+以 **Rhino 9 / Grasshopper 1 (C#)** 为唯一建模前端、**ETABS 22 (C# 强类型 OAPI)** 做整体结构分析、**Abaqus 2025 (Python Headless)** 做关键节点精细分析、**VTK / PyVista (Python)** 做统一三维后处理、**Antigravity AI + MCP** 统一调度的跨软件结构工程中台。
+
+## 架构概览
+
+StructAI Hub 采用 **“C# 强类型几何与 CSI 引擎层 + Python 有限元节点 / VTK / 规范 / MCP 编排层”** 的双语言架构，通过统一结构模型契约 **`schemas/usm.schema.json`（USM，单位 `kN-m-°C`）** 解耦：
+
+- **建模前端（`.NET 10`, `net10.0-windows`）**：
+  - `StructAI.Rhino`：基于 `RhinoCommon` + `RTree` 提取杆件、面单元、支座及 `UserText` 属性并导出/回写 USM JSON。
+  - `StructAI.Grasshopper`：原生 Grasshopper 1 `.gha` 电池库，配合 `rhino-ai` MCP 的 `g1_*` 工具与 `gh_bridge.py` 实现参数化建构与 USM 导出闭环。
+- **跨语言核心与整体分析（`.NET 8`, `net8.0` / `net8.0-windows`）**：
+  - `StructAI.Core`：USM 模型、单位换算、CSI 局部轴算法、国标材料/截面/组合库及平衡检查。
+  - `StructAI.Etabs`：强类型调用 `ETABSv1.dll`（`structai-etabs.exe`），支持 COM 文件锁串行访问与 ASCII 暂存求解。
+- **Python 科学计算与编排层（`Python 3.15`）**：
+  - `structai.usm`（Pydantic v2 契约模型，与 C# 保持零误差往返一致）与 `structai.runners`（`etabs_cli.py`、`rhino_bridge.py`、`gh_bridge.py`）。
+  - 后续分阶段接入 VTK 查看器（M2）、Abaqus 节点下传（M3）、规范校核与计算书（M4）及 `structai-mcp` 编排（M5）。
 
 ## 工程目录
-- `schemas/`：跨语言统一结构模型契约（`usm.schema.json`）
-- `docs/`：开发计划（`PROJECT_PLAN.md`）与工程约定（`CONVENTIONS.md`）
-- `dotnet/`：C# 强类型核心库与适配器（`StructAI.Core`、`StructAI.Etabs`、`StructAI.Tests`）
-- `python/`：Python `structai` 核心包、VTK 查看器、Abaqus 节点下传、规范校核与 MCP 层
-- `examples/`：标准工程 USM / Rhino 样例模型
 
-## 快速验证（Phase 0 / M0）
+```text
+StructAI-Hub/
+├─ StructAI.sln                             # .NET 解决方案
+├─ README.md
+├─ schemas/
+│  └─ usm.schema.json                       # 跨语言 USM JSON Schema 唯一事实源
+├─ docs/
+│  ├─ PROJECT_PLAN.md                       # 分阶段开发计划与里程碑
+│  ├─ CONVENTIONS.md                        # 单位、全局/局部轴与求解安全约定
+│  └─ adr/                                  # 架构决策记录
+├─ dotnet/
+│  ├─ StructAI.Core/                        # net8.0: USM 模型、单位、局部轴、国标库、校验
+│  ├─ StructAI.Rhino/                       # net10.0-windows: RhinoCommon 导出/导入/RTree 节点合并
+│  ├─ StructAI.Grasshopper/                 # net10.0-windows: .gha 原生 GH1 电池库
+│  ├─ StructAI.Etabs/                       # net8.0-windows: ETABSv1.dll 强类型适配器与 CLI
+│  └─ StructAI.Tests/                       # xUnit 单元测试（USM / 局部轴 / 跨语言互读）
+├─ python/
+│  ├─ pyproject.toml
+│  ├─ src/structai/
+│  │  ├─ usm/                               # Pydantic USM、单位、局部轴、国标截面/材料/组合
+│  │  └─ runners/                           # etabs_cli.py / rhino_bridge.py / gh_bridge.py
+│  └─ tests/unit/                           # pytest 单元测试与跨语言一致性测试
+├─ scripts/
+│  └─ install-gh.ps1                        # 一键安装 StructAI.Grasshopper.gha 至 GH Libraries
+└─ examples/
+   ├─ frame_3story.3dm                      # 3 层框架样例
+   ├─ wall_frame_6story.3dm                 # 6 层框剪样例
+   ├─ grid_10x10.3dm                        # 10x10 网架样例
+   ├─ parametric_grid.gh                    # GH1 参数化网架样例
+   └─ parametric_frame.gh                   # GH1 参数化框架样例
+```
+
+## 快速构建、测试与安装
+
 ```powershell
-# 1. 构建并运行 C# 单元测试
-dotnet build StructAI.sln
-dotnet test StructAI.sln
+# 1. Release 构建整个 .NET 解决方案（含 StructAI.Grasshopper.gha）
+dotnet build StructAI.sln --configuration Release
 
-# 2. 运行 Python 单元测试与代码检查
+# 2. 运行 C# 单元测试
+dotnet test StructAI.sln --configuration Release
+
+# 3. 安装 Grasshopper 1 原生电池库（.gha）到本机 GH Libraries 目录
+.\scripts\install-gh.ps1
+
+# 4. 运行 Python 单元测试与代码检查
 cd python
 .\.venv\Scripts\pytest.exe -v
 .\.venv\Scripts\ruff.exe check src tests
 ```
+
+## 里程碑进度
+
+| 里程碑 | 阶段 | 核心交付 | 状态 |
+| :--- | :--- | :--- | :--- |
+| **M0** | **Phase 0** | 双语言 Monorepo、`StructAI.sln`、`usm.schema.json`、C#/Python USM v0.1 跨语言互读与局部轴单测 | 已完成 |
+| **M1** | **Phase 1** | `StructAI.Rhino` + `StructAI.Etabs`（`structai-etabs.exe`）整体链路、3 层框架 / 6 层框剪 / 10×10 网架验证 | 已完成 |
+| **M1.5** | **Phase 1.5 (Grasshopper 1)** | `StructAI.Grasshopper`（`.gha` 原生电池库）、`gh_bridge.py`、`scripts/install-gh.ps1`、`examples/parametric_*.gh` 与 MCP `g1_*` 参数化闭环 | 已完成 |
+| **M2** | Phase 2 | Python VTK / PyVista 三维后处理查看器 v1 与拾取回传 | 计划中 |
+| **M3** | Phase 3 | 整体 → 局部节点下传与 Abaqus 2025 Headless 自动求解回显 | 计划中 |
+| **M4** | Phase 4 | GB 50017 / GB 50011 规范校核与 Word / Markdown 计算书 | 计划中 |
+| **M5** | Phase 5 | `structai-mcp` 编排层、Antigravity 技能打包与端到端发布（v1.0） | 计划中 |
