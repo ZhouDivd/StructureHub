@@ -19,7 +19,9 @@ from structai.viewer.state import (
     ViewerFilter,
     ViewerMode,
     compute_model_bounds,
+    is_light_background,
     model_characteristic_span,
+    resolve_background_color,
 )
 
 try:
@@ -87,8 +89,10 @@ def overlay_chinese_banner(
     title: str = "",
     subtitle: str = "",
     footer: str = "",
+    *,
+    light_theme: bool = False,
 ) -> np.ndarray:
-    """Draw semi-transparent dark header/footer strips with CJK/ASCII text via Pillow."""
+    """Draw semi-transparent header/footer strips with CJK/ASCII text via Pillow."""
     arr = np.asarray(image)
     if arr.ndim != 3 or arr.shape[2] not in (3, 4):
         raise ValueError(f"Expected HxWx3 or HxWx4 image array, got shape {arr.shape}")
@@ -115,24 +119,39 @@ def overlay_chinese_banner(
     pad_x = max(16, width // 64)
     pad_y = max(10, height // 80)
 
+    if light_theme:
+        strip_fill = (248, 250, 252, 232)
+        accent_line = (2, 132, 199, 220)
+        title_color = (15, 23, 42, 255)
+        sub_color = (71, 85, 105, 255)
+        footer_border = (148, 163, 184, 210)
+        footer_color = (30, 41, 59, 255)
+    else:
+        strip_fill = (15, 23, 42, 210)
+        accent_line = (56, 189, 248, 220)
+        title_color = (248, 250, 252, 255)
+        sub_color = (203, 213, 225, 255)
+        footer_border = (100, 116, 139, 200)
+        footer_color = (226, 232, 240, 255)
+
     if title or subtitle:
         lines: list[tuple[str, Any, tuple[int, int, int, int], int]] = []
         total_h = pad_y * 2
         if title:
             bbox = draw.textbbox((0, 0), title, font=title_font)
             th = max(title_size, bbox[3] - bbox[1])
-            lines.append((title, title_font, (248, 250, 252, 255), th))
+            lines.append((title, title_font, title_color, th))
             total_h += th
         if subtitle:
             bbox = draw.textbbox((0, 0), subtitle, font=sub_font)
             sh = max(sub_size, bbox[3] - bbox[1])
             if lines:
                 total_h += 4
-            lines.append((subtitle, sub_font, (203, 213, 225, 255), sh))
+            lines.append((subtitle, sub_font, sub_color, sh))
             total_h += sh
 
-        draw.rectangle([(0, 0), (width, total_h)], fill=(15, 23, 42, 210))
-        draw.line([(0, total_h), (width, total_h)], fill=(56, 189, 248, 220), width=2)
+        draw.rectangle([(0, 0), (width, total_h)], fill=strip_fill)
+        draw.line([(0, total_h), (width, total_h)], fill=accent_line, width=2)
 
         y_cursor = pad_y
         for idx, (text, font, color, line_h) in enumerate(lines):
@@ -144,9 +163,9 @@ def overlay_chinese_banner(
         fh = max(footer_size, bbox[3] - bbox[1])
         strip_h = fh + pad_y * 2
         y_top = max(0, height - strip_h)
-        draw.rectangle([(0, y_top), (width, height)], fill=(15, 23, 42, 205))
-        draw.line([(0, y_top), (width, y_top)], fill=(100, 116, 139, 200), width=1)
-        draw.text((pad_x, y_top + pad_y), footer, font=footer_font, fill=(226, 232, 240, 255))
+        draw.rectangle([(0, y_top), (width, height)], fill=strip_fill)
+        draw.line([(0, y_top), (width, y_top)], fill=footer_border, width=1)
+        draw.text((pad_x, y_top + pad_y), footer, font=footer_font, fill=footer_color)
 
     composited = Image.alpha_composite(base, overlay)
     if not has_alpha:
@@ -226,10 +245,10 @@ def _normalize_clim(scalar_range: tuple[float, float]) -> tuple[float, float] | 
     return (lo, hi)
 
 
-def _scalar_bar_args(title: str) -> dict[str, Any]:
+def _scalar_bar_args(title: str, *, light_bg: bool = False) -> dict[str, Any]:
     return {
         "title": title,
-        "color": "#e2e8f0",
+        "color": "#0f172a" if light_bg else "#e2e8f0",
         "title_font_size": 14,
         "label_font_size": 12,
         "vertical": True,
@@ -250,7 +269,9 @@ def populate_plotter(
     else:
         plotter.clear()
 
-    plotter.set_background(options.background_color)
+    bg_hex = resolve_background_color(options.background_color)
+    light_bg = is_light_background(bg_hex)
+    plotter.set_background(bg_hex)
 
     actors: dict[str, Any] = {}
     scalar_name = scene.scalar_name or ""
@@ -269,8 +290,8 @@ def populate_plotter(
     if _is_nonempty_dataset(scene.ghost_lines):
         actors["ghost"] = plotter.add_mesh(
             scene.ghost_lines,
-            color="#64748b",
-            opacity=0.42 if is_single_line else 0.35,
+            color="#94a3b8" if light_bg else "#64748b",
+            opacity=0.55 if light_bg else (0.42 if is_single_line else 0.35),
             line_width=1.2,
             pickable=False,
             name="ghost_lines",
@@ -287,21 +308,33 @@ def populate_plotter(
                 clim=clim,
                 opacity=area_op,
                 show_edges=is_single_line,
-                edge_color="#334155" if is_single_line else None,
+                edge_color=("#94a3b8" if light_bg else "#334155") if is_single_line else None,
                 show_scalar_bar=show_bar,
-                scalar_bar_args=_scalar_bar_args(scalar_title) if show_bar else None,
+                scalar_bar_args=_scalar_bar_args(scalar_title, light_bg=light_bg)
+                if show_bar
+                else None,
                 pickable=True,
                 name="area_surface",
             )
             if show_bar:
                 scalar_bar_shown = True
         else:
+            area_color = (
+                ("#cbd5e1" if light_bg else "#475569")
+                if is_single_line
+                else "#38bdf8"
+            )
+            area_edge = (
+                ("#94a3b8" if light_bg else "#334155")
+                if is_single_line
+                else "#0284c7"
+            )
             actors["area"] = plotter.add_mesh(
                 scene.area_surface,
-                color="#475569" if is_single_line else "#38bdf8",
+                color=area_color,
                 opacity=min(options.area_opacity, 0.14) if is_single_line else options.area_opacity,
                 show_edges=True,
-                edge_color="#334155" if is_single_line else "#0284c7",
+                edge_color=area_edge,
                 pickable=True,
                 name="area_surface",
             )
@@ -322,7 +355,9 @@ def populate_plotter(
                 clim=clim,
                 line_width=lw,
                 show_scalar_bar=not scalar_bar_shown,
-                scalar_bar_args=_scalar_bar_args(scalar_title) if not scalar_bar_shown else None,
+                scalar_bar_args=_scalar_bar_args(scalar_title, light_bg=light_bg)
+                if not scalar_bar_shown
+                else None,
                 pickable=True,
                 name="member_primary",
             )
@@ -330,10 +365,10 @@ def populate_plotter(
         else:
             actors["member"] = plotter.add_mesh(
                 primary_member_ds,
-                color="#94a3b8",
+                color="#334155" if light_bg else "#94a3b8",
                 line_width=lw,
                 show_edges=is_solid,
-                edge_color="#334155",
+                edge_color="#64748b" if light_bg else "#334155",
                 pickable=True,
                 name="member_primary",
             )
@@ -354,7 +389,9 @@ def populate_plotter(
                 clim=clim,
                 opacity=0.85,
                 show_scalar_bar=show_bar,
-                scalar_bar_args=_scalar_bar_args(scalar_title) if show_bar else None,
+                scalar_bar_args=_scalar_bar_args(scalar_title, light_bg=light_bg)
+                if show_bar
+                else None,
                 pickable=True,
                 name="diagram_mesh",
             )
@@ -372,7 +409,7 @@ def populate_plotter(
     if _is_nonempty_dataset(scene.diagram_outline):
         actors["diagram_outline"] = plotter.add_mesh(
             scene.diagram_outline,
-            color="#f8fafc",
+            color="#1e293b" if light_bg else "#f8fafc",
             line_width=1.5,
             pickable=False,
             name="diagram_outline",
@@ -434,14 +471,16 @@ def populate_plotter(
                 render_points_as_spheres=True,
                 point_size=8.0,
                 show_scalar_bar=show_bar,
-                scalar_bar_args=_scalar_bar_args(scalar_title) if show_bar else None,
+                scalar_bar_args=_scalar_bar_args(scalar_title, light_bg=light_bg)
+                if show_bar
+                else None,
                 pickable=True,
                 name="nodes_cloud",
             )
         else:
             actors["node"] = plotter.add_mesh(
                 scene.nodes_cloud,
-                color="#e2e8f0",
+                color="#0f172a" if light_bg else "#e2e8f0",
                 render_points_as_spheres=True,
                 point_size=8.0,
                 pickable=True,
@@ -465,6 +504,7 @@ def render_snapshot(
 ) -> Path:
     """Render a single offscreen PNG snapshot with optional CJK banner."""
     opts = options or DisplayOptions()
+    light_theme = is_light_background(opts.background_color)
     build_scene_fn = _get_build_scene()
     scene = build_scene_fn(model, opts, flt)
 
@@ -479,7 +519,12 @@ def render_snapshot(
         plotter.close()
 
     if title or subtitle:
-        img = overlay_chinese_banner(img, title=title, subtitle=subtitle)
+        img = overlay_chinese_banner(
+            img,
+            title=title,
+            subtitle=subtitle,
+            light_theme=light_theme,
+        )
 
     Image.fromarray(img).save(out)
     return out
@@ -495,6 +540,7 @@ def render_multiview_grid(
 ) -> Path:
     """Render a 2x2 multiview grid (ISO, TOP, FRONT, RIGHT) into a single PNG."""
     opts = options or DisplayOptions()
+    light_theme = is_light_background(opts.background_color)
     build_scene_fn = _get_build_scene()
     scene = build_scene_fn(model, opts, flt)
     bounds = compute_model_bounds(model)
@@ -518,7 +564,9 @@ def render_multiview_grid(
         for preset, label in panels_spec:
             apply_camera_preset(plotter, preset, bounds)
             img = plotter.screenshot(return_img=True)
-            rendered_panels.append(overlay_chinese_banner(img, footer=label))
+            rendered_panels.append(
+                overlay_chinese_banner(img, footer=label, light_theme=light_theme)
+            )
     finally:
         plotter.close()
 
@@ -527,7 +575,7 @@ def render_multiview_grid(
     grid = np.concatenate([top_row, bottom_row], axis=0)
 
     if title:
-        grid = overlay_chinese_banner(grid, title=title)
+        grid = overlay_chinese_banner(grid, title=title, light_theme=light_theme)
 
     Image.fromarray(grid).save(out)
     return out
@@ -548,6 +596,7 @@ def render_deformed_animation(
     base_opts = (options or DisplayOptions(mode=ViewerMode.DEFORMED)).model_copy()
     if base_opts.mode not in (ViewerMode.DEFORMED, ViewerMode.MODAL):
         base_opts = base_opts.model_copy(update={"mode": ViewerMode.DEFORMED})
+    light_theme = is_light_background(base_opts.background_color)
 
     aligned_w = max(16, (int(width) // 16) * 16)
     aligned_h = max(16, (int(height) // 16) * 16)
@@ -588,6 +637,7 @@ def render_deformed_animation(
                     frame_img,
                     title=title,
                     subtitle=f"Frame {k + 1}/{total_frames} | Scale x{phase:.2f}",
+                    light_theme=light_theme,
                 )
             writer.append_data(frame_img)
     finally:

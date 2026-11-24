@@ -350,7 +350,73 @@ def model_characteristic_span(bounds: tuple[float, float, float, float, float, f
     return span if span > 1e-6 else 1.0
 
 
+_NAMED_CSS_COLORS: dict[str, str] = {
+    "white": "#ffffff",
+    "black": "#000000",
+    "gray": "#808080",
+    "grey": "#808080",
+    "lightgray": "#d3d3d3",
+    "lightgrey": "#d3d3d3",
+    "darkgray": "#404040",
+    "darkgrey": "#404040",
+    "navy": "#0b192c",
+    "blue": "#1d4ed8",
+    "silver": "#c0c0c0",
+}
+
+BACKGROUND_PRESETS: dict[str, str] = {
+    "dark": "#11161f",
+    "white": "#ffffff",
+    "light": "#f1f5f9",
+    "slate": "#1e293b",
+    "black": "#000000",
+    "cad_blue": "#0b192c",
+}
+
+
+def resolve_background_color(color: str | None) -> str:
+    """Resolve a preset name or CSS hex string to a normalized ``#rrggbb`` color."""
+    raw = (color or "").strip().lower()
+    if not raw:
+        return BACKGROUND_PRESETS["dark"]
+    if raw in BACKGROUND_PRESETS:
+        return BACKGROUND_PRESETS[raw]
+    if raw in _NAMED_CSS_COLORS:
+        return _NAMED_CSS_COLORS[raw]
+
+    hex_part = raw[1:] if raw.startswith("#") else raw
+    if len(hex_part) == 3 and all(ch in "0123456789abcdef" for ch in hex_part):
+        expanded = "".join(ch * 2 for ch in hex_part)
+        return f"#{expanded}"
+    if len(hex_part) == 6 and all(ch in "0123456789abcdef" for ch in hex_part):
+        return f"#{hex_part}"
+    return raw
+
+
+def parse_hex_rgb(color: str | None) -> tuple[int, int, int]:
+    """Parse a preset or hex color into ``(r, g, b)`` integers in ``[0, 255]``."""
+    resolved = resolve_background_color(color)
+    if resolved.startswith("#") and len(resolved) == 7:
+        try:
+            return (
+                int(resolved[1:3], 16),
+                int(resolved[3:5], 16),
+                int(resolved[5:7], 16),
+            )
+        except ValueError:
+            pass
+    return (17, 22, 31)
+
+
+def is_light_background(color: str | None) -> bool:
+    """Return ``True`` when the resolved background color has high luminance."""
+    r, g, b = parse_hex_rgb(color)
+    luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+    return luminance >= 0.55
+
+
 __all__ = [
+    "BACKGROUND_PRESETS",
     "CameraPreset",
     "DisplayOptions",
     "ForceComponent",
@@ -365,6 +431,9 @@ __all__ = [
     "filter_members",
     "infer_area_story",
     "infer_member_story",
+    "is_light_background",
     "model_characteristic_span",
+    "parse_hex_rgb",
+    "resolve_background_color",
     "resolve_default_case",
 ]

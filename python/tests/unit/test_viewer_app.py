@@ -272,6 +272,19 @@ def test_window_construction_controls_and_pick(tmp_path: Path) -> None:
         window.mode_spin.setValue(3)
         assert window._options.modal_index == 3
 
+        window.set_background_color("white")
+        assert window._options.background_color == "#ffffff"
+        assert window.bg_combo.currentData() == "#ffffff"
+        assert "#f8fafc" in window.styleSheet()
+
+        window.set_background_color("#2a3b4c")
+        assert window._options.background_color == "#2a3b4c"
+        assert window.bg_combo.currentData() == "__custom__"
+        assert "#0f141c" in window.styleSheet()
+
+        window.set_background_color("dark")
+        assert window._options.background_color == "#11161f"
+
         scene_filtered = window.set_filter(ViewerFilter(roles=["column"]))
 
         pick = PickEvent(
@@ -371,9 +384,13 @@ def test_cli_help_and_parser(tmp_path: Path) -> None:
     assert args.offscreen is True
     assert args.ipc is True
 
-    args_extruded = parser.parse_args(["sample.json", "--extruded"])
+    args_extruded = parser.parse_args(["sample.json", "--extruded", "--bg", "white"])
     assert args_extruded.extruded is True
     assert args_extruded.single_line is False
+    assert args_extruded.background == "white"
+
+    args_hex_bg = parser.parse_args(["sample.json", "--background", "#fafafa"])
+    assert args_hex_bg.background == "#fafafa"
 
     env = dict(os.environ)
     env["QT_QPA_PLATFORM"] = "offscreen"

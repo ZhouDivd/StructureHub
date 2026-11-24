@@ -10,10 +10,11 @@ from typing import Any
 
 import pyvista as pv
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QCloseEvent
+from PySide6.QtGui import QAction, QCloseEvent, QColor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDockWidget,
     QDoubleSpinBox,
@@ -48,6 +49,8 @@ from structai.viewer.state import (
     available_cases,
     compute_model_bounds,
     extract_story_elevations,
+    is_light_background,
+    resolve_background_color,
     resolve_default_case,
 )
 
@@ -144,6 +147,110 @@ QStatusBar {
     border-top: 1px solid #253042;
 }
 """
+
+_LIGHT_ENGINEERING_QSS = """
+QMainWindow, QWidget {
+    background-color: #f8fafc;
+    color: #0f172a;
+    font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    font-size: 12px;
+}
+QMenuBar {
+    background-color: #f1f5f9;
+    color: #0f172a;
+    border-bottom: 1px solid #cbd5e1;
+}
+QMenuBar::item:selected, QMenu::item:selected {
+    background-color: #e2e8f0;
+}
+QMenu {
+    background-color: #ffffff;
+    color: #0f172a;
+    border: 1px solid #cbd5e1;
+}
+QToolBar {
+    background-color: #f1f5f9;
+    border-bottom: 1px solid #cbd5e1;
+    spacing: 4px;
+    padding: 4px 6px;
+}
+QToolButton {
+    background-color: #ffffff;
+    color: #1e293b;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    padding: 4px 8px;
+}
+QToolButton:hover {
+    background-color: #e2e8f0;
+    border-color: #0284c7;
+}
+QToolButton:checked {
+    background-color: #0284c7;
+    border-color: #0369a1;
+    color: #ffffff;
+}
+QDockWidget {
+    titlebar-close-icon: none;
+    color: #0f172a;
+}
+QDockWidget::title {
+    background-color: #f1f5f9;
+    padding: 6px 8px;
+    border-bottom: 1px solid #cbd5e1;
+    font-weight: 600;
+}
+QGroupBox {
+    background-color: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    margin-top: 10px;
+    padding: 10px 8px 8px 8px;
+    font-weight: 600;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 10px;
+    padding: 0 4px;
+    color: #0369a1;
+}
+QFrame#analysisStrip {
+    background-color: #f1f5f9;
+    border-bottom: 1px solid #cbd5e1;
+}
+QComboBox, QSpinBox, QDoubleSpinBox, QListWidget {
+    background-color: #ffffff;
+    color: #0f172a;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    padding: 3px 6px;
+}
+QPushButton {
+    background-color: #ffffff;
+    color: #0f172a;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    padding: 5px 10px;
+}
+QPushButton:hover {
+    background-color: #e2e8f0;
+    border-color: #0284c7;
+}
+QStatusBar {
+    background-color: #f1f5f9;
+    color: #475569;
+    border-top: 1px solid #cbd5e1;
+}
+"""
+
+_BG_PRESET_ITEMS: list[tuple[str, str]] = [
+    ("深蓝工程", "#11161f"),
+    ("纯白报告", "#ffffff"),
+    ("浅灰工程", "#f1f5f9"),
+    ("石板灰", "#1e293b"),
+    ("纯黑", "#000000"),
+    ("CAD 深蓝", "#0b192c"),
+]
 
 _MODE_LABELS: list[tuple[ViewerMode, str]] = [
     (ViewerMode.MODEL, "模型几何 / Model"),
@@ -387,6 +494,11 @@ class StructAIViewerWindow(QMainWindow):
             toolbar.addAction(act)
             view_menu.addAction(act)
 
+        view_menu.addSeparator()
+        self.action_bg_color = QAction("背景颜色...", self)
+        self.action_bg_color.triggered.connect(self._on_pick_background_color)
+        view_menu.addAction(self.action_bg_color)
+
     def _build_central_area(self) -> None:
         central = QWidget(self)
         root_layout = QVBoxLayout(central)
@@ -440,6 +552,19 @@ class StructAIViewerWindow(QMainWindow):
         self.mode_spin.setValue(self._options.modal_index)
         self.mode_spin.valueChanged.connect(self._on_modal_index_changed)
         strip_layout.addWidget(self.mode_spin)
+
+        strip_layout.addWidget(QLabel("背景:", strip))
+        self.bg_combo = QComboBox(strip)
+        for label, hex_val in _BG_PRESET_ITEMS:
+            self.bg_combo.addItem(label, hex_val)
+        self.bg_combo.addItem("自定义...", "__custom__")
+        self.bg_combo.currentIndexChanged.connect(self._on_bg_combo_changed)
+        strip_layout.addWidget(self.bg_combo)
+
+        self.bg_color_btn = QPushButton("选色", strip)
+        self.bg_color_btn.setToolTip("选择任意背景颜色 / Pick custom background color")
+        self.bg_color_btn.clicked.connect(self._on_pick_background_color)
+        strip_layout.addWidget(self.bg_color_btn)
 
         strip_layout.addStretch(1)
         root_layout.addWidget(strip)
@@ -621,6 +746,19 @@ class StructAIViewerWindow(QMainWindow):
         self._options.single_line_contours = bool(enabled)
         self._sync_controls_from_options()
         return self.refresh_scene()
+
+    def set_background_color(self, color: str) -> None:
+        """Switch viewport background color and adapt UI/VTK contrast theme."""
+        bg_hex = resolve_background_color(color)
+        self._options.background_color = bg_hex
+        self._apply_bg_theme(bg_hex)
+        self._sync_bg_controls()
+        try:
+            self.plotter.set_background(bg_hex)
+        except Exception:
+            pass
+        if self._model is not None:
+            self.refresh_scene()
 
     def set_camera(self, preset: CameraPreset | str) -> None:
         """Apply a standard engineering camera preset to the active plotter."""
@@ -810,6 +948,8 @@ class StructAIViewerWindow(QMainWindow):
 
             for attr, action in self.toggle_actions.items():
                 action.setChecked(bool(getattr(self._options, attr)))
+            self._apply_bg_theme(self._options.background_color)
+            self._sync_bg_controls()
         finally:
             self._updating_controls = False
 
@@ -928,6 +1068,54 @@ class StructAIViewerWindow(QMainWindow):
             return
         self._options.modal_index = int(value)
         self.refresh_scene()
+
+    def _apply_bg_theme(self, color: str) -> None:
+        bg_hex = resolve_background_color(color)
+        light = is_light_background(bg_hex)
+        self.setStyleSheet(_LIGHT_ENGINEERING_QSS if light else _DARK_ENGINEERING_QSS)
+        if self._headless and hasattr(self, "viewport_placeholder"):
+            vp_text = "#475569" if light else "#64748b"
+            self.viewport_placeholder.setStyleSheet(
+                f"background-color: {bg_hex}; color: {vp_text}; font-size: 13px;"
+            )
+
+    def _sync_bg_controls(self) -> None:
+        bg_hex = resolve_background_color(self._options.background_color)
+        light = is_light_background(bg_hex)
+        text_color = "#0f172a" if light else "#f8fafc"
+        border_color = "#64748b" if light else "#94a3b8"
+        self.bg_color_btn.setStyleSheet(
+            f"background-color: {bg_hex}; color: {text_color}; "
+            f"border: 1px solid {border_color}; border-radius: 4px; padding: 4px 10px;"
+        )
+        was_updating = self._updating_controls
+        self._updating_controls = True
+        try:
+            idx = self.bg_combo.findData(bg_hex)
+            if idx < 0:
+                idx = self.bg_combo.findData("__custom__")
+            if idx >= 0:
+                self.bg_combo.setCurrentIndex(idx)
+        finally:
+            self._updating_controls = was_updating
+
+    def _on_bg_combo_changed(self) -> None:
+        if self._updating_controls:
+            return
+        data = str(self.bg_combo.currentData() or "")
+        if data == "__custom__":
+            self._on_pick_background_color()
+            return
+        if data:
+            self.set_background_color(data)
+
+    def _on_pick_background_color(self) -> None:
+        current = QColor(resolve_background_color(self._options.background_color))
+        chosen = QColorDialog.getColor(current, self, "选择背景颜色 / Select Background Color")
+        if chosen.isValid():
+            self.set_background_color(chosen.name())
+        else:
+            self._sync_bg_controls()
 
     def _on_filter_widget_changed(self) -> None:
         if self._updating_controls:

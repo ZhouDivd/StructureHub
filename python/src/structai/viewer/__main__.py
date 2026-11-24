@@ -79,6 +79,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Line width in pixels for single-line contour rendering (default: 4.5).",
     )
     parser.add_argument(
+        "--bg",
+        "--background",
+        dest="background",
+        default="#11161f",
+        help="Background color preset (dark, white, light, slate, black, cad_blue) or hex (#rrggbb).",
+    )
+    parser.add_argument(
         "--screenshot",
         default=None,
         metavar="PATH",
@@ -147,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
         ForceComponent,
         ViewerFilter,
         ViewerMode,
+        resolve_background_color,
         resolve_default_case,
     )
 
@@ -170,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         single_line_contours=single_line_contours,
         line_width=max(1.0, min(12.0, float(args.line_width))),
         show_areas=not args.no_areas,
+        background_color=resolve_background_color(args.background),
         camera_preset=CameraPreset(args.camera),
     )
 

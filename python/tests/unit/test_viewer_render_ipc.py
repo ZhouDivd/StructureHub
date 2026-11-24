@@ -44,12 +44,15 @@ from structai.viewer.render import (
     render_snapshot,
 )
 from structai.viewer.state import (
+    BACKGROUND_PRESETS,
     CameraPreset,
     DisplayOptions,
     SceneBuildResult,
     ViewerFilter,
     ViewerMode,
     compute_model_bounds,
+    is_light_background,
+    resolve_background_color,
 )
 
 
@@ -424,3 +427,46 @@ def test_render_snapshot_multiview_and_animation_with_scene_stub(
     )
     assert mp4_path.is_file()
     assert mp4_path.stat().st_size > 500
+
+
+def test_background_color_presets_and_white_theme_render(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert resolve_background_color("white") == BACKGROUND_PRESETS["white"] == "#ffffff"
+    assert resolve_background_color("#abc") == "#aabbcc"
+    assert resolve_background_color("") == "#11161f"
+    assert is_light_background("white") is True
+    assert is_light_background("#f1f5f9") is True
+    assert is_light_background("#11161f") is False
+
+    base_white = np.full((360, 640, 3), 255, dtype=np.uint8)
+    light_banner = overlay_chinese_banner(
+        base_white,
+        title="纯白背景报告图",
+        subtitle="White Background",
+        footer="ISO",
+        light_theme=True,
+    )
+    assert light_banner.shape == (360, 640, 3)
+    assert int(light_banner[200, 320, 0]) == 255
+
+    model = _sample_usm_model()
+    monkeypatch.setattr(
+        render_mod,
+        "build_scene",
+        lambda m, options=None, flt=None: _synthetic_scene(),
+    )
+    white_png = render_snapshot(
+        model,
+        tmp_path / "white_snap.png",
+        options=DisplayOptions(mode=ViewerMode.DEFORMED, background_color="white"),
+        width=640,
+        height=480,
+        title="白底变形云图",
+    )
+    assert white_png.is_file()
+    with Image.open(white_png) as im:
+        arr = np.asarray(im)
+        # Bottom-left background margin should be bright white (~255)
+        assert int(arr[-20, 20].mean()) > 235

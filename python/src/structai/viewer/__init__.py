@@ -6,6 +6,7 @@ import importlib
 from typing import Any
 
 from structai.viewer.state import (
+    BACKGROUND_PRESETS,
     CameraPreset,
     DisplayOptions,
     ForceComponent,
@@ -20,7 +21,10 @@ from structai.viewer.state import (
     filter_members,
     infer_area_story,
     infer_member_story,
+    is_light_background,
     model_characteristic_span,
+    parse_hex_rgb,
+    resolve_background_color,
     resolve_default_case,
 )
 
@@ -66,6 +70,7 @@ def __dir__() -> list[str]:
 
 
 __all__ = [
+    "BACKGROUND_PRESETS",
     "CameraPreset",
     "DisplayOptions",
     "ForceComponent",
@@ -87,12 +92,15 @@ __all__ = [
     "format_pick_summary",
     "infer_area_story",
     "infer_member_story",
+    "is_light_background",
     "launch_viewer",
     "model_characteristic_span",
+    "parse_hex_rgb",
     "populate_plotter",
     "render_deformed_animation",
     "render_multiview_grid",
     "render_snapshot",
+    "resolve_background_color",
     "resolve_default_case",
     "resolve_pick_from_cell",
 ]
