@@ -27,6 +27,7 @@ from structai.usm.schema import (
     load_usm,
     save_usm,
 )
+from structai.usm.sections import parse_section, section_area_m2, section_inertias_m4
 from structai.usm.units import UnitConverter
 from structai.usm.validate import assert_valid_usm, validate_usm
 
@@ -58,6 +59,9 @@ __all__ = [
     "gb_steel",
     "generate_gb50009_combos",
     "load_usm",
+    "parse_section",
     "save_usm",
+    "section_area_m2",
+    "section_inertias_m4",
     "validate_usm",
 ]

@@ -7,19 +7,166 @@ using StructAI.Core;
 namespace StructAI.Etabs;
 
 /// <summary>
-/// Headless ETABS 22 OAPI runner executing USM models and extracting structural results.
+/// Headless ETABS 22 OAPI adapter executing USM models and extracting structural results.
 /// </summary>
-public sealed class EtabsRunner
+public sealed class EtabsRunner : ICsiAdapter
 {
     private const string StageRoot = @"C:\Temp\structai_run";
 
-    public static UsmModel Run(UsmModel model, string? saveEdbPath = null, bool keepOpen = false)
+    private readonly string? _lockPath;
+
+    public EtabsRunner()
+        : this(null)
     {
-        UsmValidator.AssertValid(model);
-        if (!OperatingSystem.IsWindows())
+    }
+
+    public EtabsRunner(string? lockPath)
+    {
+        _lockPath = lockPath;
+    }
+
+    private sealed class EtabsSessionMapping
+    {
+        public Dictionary<string, string> PatMap { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, string> NodeToEtabs { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> MemberToEtabs { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> AreaToEtabs { get; } = new(StringComparer.Ordinal);
+        public List<string> ModalCases { get; } = new();
+    }
+
+    public string Push(UsmModel model, string edbOutputPath, bool keepOpen = false)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        if (string.IsNullOrWhiteSpace(edbOutputPath))
         {
-            throw new PlatformNotSupportedException("ETABS OAPI requires Windows.");
+            throw new ArgumentException("Output .edb path must not be empty.", nameof(edbOutputPath));
         }
+
+        UsmValidator.AssertValid(model);
+        EnsureWindows();
+
+        string destPath = Path.GetFullPath(edbOutputPath);
+        return ExecuteInEtabsSession(model.Meta.Project, keepOpen, (sap, stageEdb) =>
+        {
+            BuildModelInEtabs(sap, model);
+            CheckRet(sap.File.Save(stageEdb), $"File.Save({stageEdb})");
+            CopyFileToDestination(stageEdb, destPath);
+            return destPath;
+        });
+    }
+
+    public UsmModel Run(UsmModel model, string? saveEdbPath = null, bool keepOpen = false)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        UsmValidator.AssertValid(model);
+        EnsureWindows();
+
+        return ExecuteInEtabsSession(model.Meta.Project, keepOpen, (sap, stageEdb) =>
+        {
+            EtabsSessionMapping mapping = BuildModelInEtabs(sap, model);
+
+            CheckRet(sap.File.Save(stageEdb), $"File.Save({stageEdb})");
+            CheckRet(sap.Analyze.RunAnalysis(), "Analyze.RunAnalysis");
+
+            // Extract results BEFORE post-run File.Save because ETABS clears output selection/state on Save.
+            CheckRet(sap.SetPresentUnits(eUnits.kN_m_C), "SetPresentUnits post-run");
+            UsmResults results = ExtractResults(sap, model, mapping);
+
+            if (!string.IsNullOrWhiteSpace(saveEdbPath))
+            {
+                CheckRet(sap.File.Save(stageEdb), $"File.Save post-run ({stageEdb})");
+                CopyFileToDestination(stageEdb, Path.GetFullPath(saveEdbPath));
+            }
+
+            return CloneWithResults(model, results);
+        });
+    }
+
+    public UsmModel Pull(UsmModel baseModel, string edbPath, bool keepOpen = false)
+    {
+        ArgumentNullException.ThrowIfNull(baseModel);
+        if (string.IsNullOrWhiteSpace(edbPath))
+        {
+            throw new ArgumentException("Input .edb path must not be empty.", nameof(edbPath));
+        }
+
+        string fullEdbPath = Path.GetFullPath(edbPath);
+        if (!File.Exists(fullEdbPath))
+        {
+            throw new FileNotFoundException($"ETABS model file not found: {fullEdbPath}", fullEdbPath);
+        }
+
+        UsmValidator.AssertValid(baseModel);
+        EnsureWindows();
+
+        string stageBase = Path.GetFileNameWithoutExtension(fullEdbPath);
+        if (string.IsNullOrWhiteSpace(stageBase))
+        {
+            stageBase = baseModel.Meta.Project;
+        }
+
+        return ExecuteInEtabsSession(stageBase, keepOpen, (sap, stageEdb) =>
+        {
+            CopyEdbWithSidecars(fullEdbPath, stageEdb);
+            CheckRet(sap.File.OpenFile(stageEdb), $"File.OpenFile({stageEdb})");
+
+            string ySidecar = Path.ChangeExtension(stageEdb, ".Y_");
+            if (!File.Exists(ySidecar) || !AreAllCasesFinished(sap))
+            {
+                sap.SetModelIsLocked(false);
+                CheckRet(sap.Analyze.RunAnalysis(), "Analyze.RunAnalysis (pull fallback)");
+            }
+
+            CheckRet(sap.SetPresentUnits(eUnits.kN_m_C), "SetPresentUnits");
+
+            EtabsSessionMapping mapping = ReconstructMapping(sap, baseModel);
+            UsmResults results = ExtractResults(sap, baseModel, mapping);
+            return CloneWithResults(baseModel, results);
+        });
+    }
+
+    private static void CopyEdbWithSidecars(string sourceEdbPath, string stageEdbPath)
+    {
+        File.Copy(sourceEdbPath, stageEdbPath, overwrite: true);
+        string? srcDir = Path.GetDirectoryName(sourceEdbPath);
+        string? dstDir = Path.GetDirectoryName(stageEdbPath);
+        if (string.IsNullOrEmpty(srcDir) || string.IsNullOrEmpty(dstDir))
+        {
+            return;
+        }
+
+        string srcStem = Path.GetFileNameWithoutExtension(sourceEdbPath);
+        string dstStem = Path.GetFileNameWithoutExtension(stageEdbPath);
+        foreach (string sidecar in Directory.GetFiles(srcDir, $"{srcStem}.*"))
+        {
+            string ext = Path.GetExtension(sidecar);
+            if (ext.Equals(".edb", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            string destSidecar = Path.Combine(dstDir, $"{dstStem}{ext}");
+            File.Copy(sidecar, destSidecar, overwrite: true);
+        }
+    }
+
+    private static bool AreAllCasesFinished(cSapModel sap)
+    {
+        int n = 0;
+        string[] caseNames = Array.Empty<string>();
+        int[] statuses = Array.Empty<int>();
+        if (sap.Analyze.GetCaseStatus(ref n, ref caseNames, ref statuses) != 0 || n == 0)
+        {
+            return false;
+        }
+        return statuses.Take(n).All(s => s == 4);
+    }
+
+    private T ExecuteInEtabsSession<T>(
+        string stageBaseName,
+        bool keepOpen,
+        Func<cSapModel, string, T> action)
+    {
+        using ComProcessLock comLock = ComProcessLock.Acquire(_lockPath);
 
         cOAPI? etabs = null;
         bool launchedByUs = false;
@@ -28,7 +175,7 @@ public sealed class EtabsRunner
         Directory.CreateDirectory(StageRoot);
         string runDir = Path.Combine(StageRoot, $"run_{Guid.NewGuid():N}");
         Directory.CreateDirectory(runDir);
-        string safeBase = SanitizeAsciiName(model.Meta.Project);
+        string safeBase = SanitizeAsciiName(stageBaseName);
         string stageEdb = Path.Combine(runDir, $"{safeBase}.edb");
 
         try
@@ -45,7 +192,7 @@ public sealed class EtabsRunner
 
             if (etabs == null)
             {
-                var beforePids = GetEtabsPids();
+                HashSet<int> beforePids = GetEtabsPids();
                 etabs = helper.CreateObjectProgID("CSI.ETABS.API.ETABSObject")
                     ?? throw new InvalidOperationException("Failed to create ETABS COM object.");
                 int startRet = etabs.ApplicationStart();
@@ -57,29 +204,7 @@ public sealed class EtabsRunner
             cSapModel sap = etabs.SapModel
                 ?? throw new InvalidOperationException("ETABS SapModel returned null.");
 
-            BuildModelInEtabs(sap, model);
-
-            CheckRet(sap.File.Save(stageEdb), $"File.Save({stageEdb})");
-            CheckRet(sap.Analyze.RunAnalysis(), "Analyze.RunAnalysis");
-
-            // Extract results BEFORE post-run File.Save because ETABS clears output selection/state on Save.
-            CheckRet(sap.SetPresentUnits(eUnits.kN_m_C), "SetPresentUnits post-run");
-            var results = ExtractResults(sap, model, out _);
-
-            if (!string.IsNullOrWhiteSpace(saveEdbPath))
-            {
-                CheckRet(sap.File.Save(stageEdb), $"File.Save post-run ({stageEdb})");
-                string dest = Path.GetFullPath(saveEdbPath);
-                string? destDir = Path.GetDirectoryName(dest);
-                if (!string.IsNullOrEmpty(destDir))
-                {
-                    Directory.CreateDirectory(destDir);
-                }
-                File.Copy(stageEdb, dest, overwrite: true);
-            }
-
-            var output = CloneWithResults(model, results);
-            return output;
+            return action(sap, stageEdb);
         }
         finally
         {
@@ -93,6 +218,7 @@ public sealed class EtabsRunner
                 {
                     // Ignore exit errors during teardown.
                 }
+
                 try
                 {
                     Marshal.FinalReleaseComObject(etabs);
@@ -105,24 +231,14 @@ public sealed class EtabsRunner
                 WaitForProcessesToExit(spawnedPids, timeoutMs: 20_000);
             }
 
-            if (!launchedByUs || keepOpen)
-            {
-                // Leave staging intact if ETABS remains attached/open.
-            }
-            else
+            if (launchedByUs && !keepOpen)
             {
                 TryDeleteDirectory(runDir);
             }
         }
     }
 
-    private static Dictionary<string, string> _lastPatMap = new(StringComparer.OrdinalIgnoreCase);
-    private static Dictionary<string, string> _lastNodeToEtabs = new(StringComparer.Ordinal);
-    private static Dictionary<string, string> _lastMemberToEtabs = new(StringComparer.Ordinal);
-    private static Dictionary<string, string> _lastAreaToEtabs = new(StringComparer.Ordinal);
-    private static List<string> _lastModalCases = new();
-
-    private static void BuildModelInEtabs(cSapModel sap, UsmModel model)
+    private static EtabsSessionMapping BuildModelInEtabs(cSapModel sap, UsmModel model)
     {
         CheckRet(sap.InitializeNewModel(eUnits.kN_m_C), "InitializeNewModel");
         CheckRet(sap.File.NewBlank(), "File.NewBlank");
@@ -130,25 +246,33 @@ public sealed class EtabsRunner
 
         ConfigureStories(sap, model);
         DefineMaterials(sap, model);
-        DefineSections(sap, model, out var areaPropMap);
+        DefineSections(sap, model, out Dictionary<string, string> areaPropMap);
 
-        var nodeToEtabs = CreateNodes(sap, model);
-        var memberToEtabs = CreateMembers(sap, model, nodeToEtabs);
-        var areaToEtabs = CreateAreas(sap, model, nodeToEtabs, areaPropMap);
+        var mapping = new EtabsSessionMapping();
+        CreateNodes(sap, model, mapping.NodeToEtabs);
+        CreateMembers(sap, model, mapping.MemberToEtabs);
+        CreateAreas(sap, model, areaPropMap, mapping.AreaToEtabs);
 
         // Reconcile joint names via actual ETABS coordinates so merged joints never break mapping.
-        ReconcileNodeNames(sap, model, nodeToEtabs);
-        ApplyRestraints(sap, model, nodeToEtabs);
+        ReconcileNodeNames(sap, model, mapping.NodeToEtabs);
+        ApplyRestraints(sap, model, mapping.NodeToEtabs);
 
-        var patMap = ConfigureLoadPatterns(sap, model);
-        ApplyLoads(sap, model, patMap, nodeToEtabs, memberToEtabs, areaToEtabs);
-        ConfigureCombinations(sap, model, patMap);
+        ConfigureLoadPatterns(sap, model, mapping.PatMap);
+        ApplyLoads(sap, model, mapping);
+        ConfigureCombinations(sap, model, mapping.PatMap);
+        mapping.ModalCases.AddRange(FindModalCases(sap));
 
-        _lastPatMap = patMap;
-        _lastNodeToEtabs = nodeToEtabs;
-        _lastMemberToEtabs = memberToEtabs;
-        _lastAreaToEtabs = areaToEtabs;
-        _lastModalCases = FindModalCases(sap);
+        return mapping;
+    }
+
+    private static EtabsSessionMapping ReconstructMapping(cSapModel sap, UsmModel baseModel)
+    {
+        var mapping = new EtabsSessionMapping();
+        ReconcileNodeNames(sap, baseModel, mapping.NodeToEtabs);
+        ReconcileMemberNames(sap, baseModel, mapping.MemberToEtabs);
+        ReconcileLoadPatterns(sap, baseModel, mapping.PatMap);
+        mapping.ModalCases.AddRange(FindModalCases(sap));
+        return mapping;
     }
 
     private static void ConfigureStories(cSapModel sap, UsmModel model)
@@ -201,7 +325,7 @@ public sealed class EtabsRunner
 
     private static void DefineMaterials(cSapModel sap, UsmModel model)
     {
-        foreach (var mat in model.Materials)
+        foreach (UsmMaterial mat in model.Materials)
         {
             eMatType matType = mat.Type.ToLowerInvariant() switch
             {
@@ -225,7 +349,7 @@ public sealed class EtabsRunner
         areaPropMap = new Dictionary<string, string>(StringComparer.Ordinal);
         var definedSlabs = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var sec in model.Sections)
+        foreach (UsmSection sec in model.Sections)
         {
             string shape = sec.Shape.ToLowerInvariant();
             switch (shape)
@@ -295,7 +419,7 @@ public sealed class EtabsRunner
             }
         }
 
-        foreach (var area in model.Areas)
+        foreach (UsmArea area in model.Areas)
         {
             if (!string.IsNullOrWhiteSpace(area.SectionId) && definedSlabs.Contains(area.SectionId))
             {
@@ -329,10 +453,12 @@ public sealed class EtabsRunner
         }
     }
 
-    private static Dictionary<string, string> CreateNodes(cSapModel sap, UsmModel model)
+    private static void CreateNodes(
+        cSapModel sap,
+        UsmModel model,
+        Dictionary<string, string> nodeToEtabs)
     {
-        var map = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var node in model.Nodes)
+        foreach (UsmNode node in model.Nodes)
         {
             string name = string.Empty;
             CheckRet(
@@ -346,20 +472,18 @@ public sealed class EtabsRunner
                     false,
                     0),
                 $"PointObj.AddCartesian({node.Id})");
-            map[node.Id] = name;
+            nodeToEtabs[node.Id] = name;
         }
-        return map;
     }
 
-    private static Dictionary<string, string> CreateMembers(
+    private static void CreateMembers(
         cSapModel sap,
         UsmModel model,
-        Dictionary<string, string> nodeToEtabs)
+        Dictionary<string, string> memberToEtabs)
     {
-        var nodeCoords = model.Nodes.ToDictionary(n => n.Id, n => n.Xyz);
-        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        var nodeCoords = model.Nodes.ToDictionary(n => n.Id, n => n.Xyz, StringComparer.Ordinal);
 
-        foreach (var m in model.Members)
+        foreach (UsmMember m in model.Members)
         {
             double[] p1 = nodeCoords[m.INode];
             double[] p2 = nodeCoords[m.JNode];
@@ -373,7 +497,7 @@ public sealed class EtabsRunner
                     m.Id,
                     "Global"),
                 $"FrameObj.AddByCoord({m.Id})");
-            map[m.Id] = etabsName;
+            memberToEtabs[m.Id] = etabsName;
 
             if (Math.Abs(m.Beta) > 1.0e-9)
             {
@@ -391,19 +515,17 @@ public sealed class EtabsRunner
                     $"FrameObj.SetReleases({m.Id})");
             }
         }
-        return map;
     }
 
-    private static Dictionary<string, string> CreateAreas(
+    private static void CreateAreas(
         cSapModel sap,
         UsmModel model,
-        Dictionary<string, string> nodeToEtabs,
-        Dictionary<string, string> areaPropMap)
+        Dictionary<string, string> areaPropMap,
+        Dictionary<string, string> areaToEtabs)
     {
-        var nodeCoords = model.Nodes.ToDictionary(n => n.Id, n => n.Xyz);
-        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        var nodeCoords = model.Nodes.ToDictionary(n => n.Id, n => n.Xyz, StringComparer.Ordinal);
 
-        foreach (var area in model.Areas)
+        foreach (UsmArea area in model.Areas)
         {
             int n = area.NodeIds.Count;
             var xs = new double[n];
@@ -422,9 +544,8 @@ public sealed class EtabsRunner
             CheckRet(
                 sap.AreaObj.AddByCoord(n, ref xs, ref ys, ref zs, ref etabsName, propName, area.Id, "Global"),
                 $"AreaObj.AddByCoord({area.Id})");
-            map[area.Id] = etabsName;
+            areaToEtabs[area.Id] = etabsName;
         }
-        return map;
     }
 
     private static void ReconcileNodeNames(
@@ -432,28 +553,152 @@ public sealed class EtabsRunner
         UsmModel model,
         Dictionary<string, string> nodeToEtabs)
     {
+        if (model.Nodes.Count == 0)
+        {
+            return;
+        }
+
         int nPts = 0;
         string[] ptNames = Array.Empty<string>();
         CheckRet(sap.PointObj.GetNameList(ref nPts, ref ptNames), "PointObj.GetNameList");
 
         var coordToPt = new Dictionary<(long, long, long), string>();
+        var exactNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
         for (int i = 0; i < nPts; i++)
         {
+            string ptName = ptNames[i];
+            exactNames[ptName] = ptName;
             double x = 0, y = 0, z = 0;
-            if (sap.PointObj.GetCoordCartesian(ptNames[i], ref x, ref y, ref z, "Global") == 0)
+            if (sap.PointObj.GetCoordCartesian(ptName, ref x, ref y, ref z, "Global") == 0)
             {
-                coordToPt[Quantize(x, y, z)] = ptNames[i];
+                coordToPt[Quantize(x, y, z)] = ptName;
             }
         }
 
-        foreach (var node in model.Nodes)
+        foreach (UsmNode node in model.Nodes)
         {
-            var key = Quantize(node.Xyz[0], node.Xyz[1], node.Xyz[2]);
+            (long, long, long) key = Quantize(node.Xyz[0], node.Xyz[1], node.Xyz[2]);
             if (coordToPt.TryGetValue(key, out string? found))
             {
                 nodeToEtabs[node.Id] = found;
             }
+            else if (exactNames.TryGetValue(node.Id, out string? exact))
+            {
+                nodeToEtabs[node.Id] = exact;
+            }
         }
+    }
+
+    private static void ReconcileMemberNames(
+        cSapModel sap,
+        UsmModel model,
+        Dictionary<string, string> memberToEtabs)
+    {
+        if (model.Members.Count == 0)
+        {
+            return;
+        }
+
+        int nPts = 0;
+        string[] ptNames = Array.Empty<string>();
+        var ptCoords = new Dictionary<string, (long, long, long)>(StringComparer.Ordinal);
+        if (sap.PointObj.GetNameList(ref nPts, ref ptNames) == 0)
+        {
+            for (int i = 0; i < nPts; i++)
+            {
+                double x = 0, y = 0, z = 0;
+                if (sap.PointObj.GetCoordCartesian(ptNames[i], ref x, ref y, ref z, "Global") == 0)
+                {
+                    ptCoords[ptNames[i]] = Quantize(x, y, z);
+                }
+            }
+        }
+
+        int nFrames = 0;
+        string[] frameNames = Array.Empty<string>();
+        CheckRet(sap.FrameObj.GetNameList(ref nFrames, ref frameNames), "FrameObj.GetNameList");
+
+        var exactNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var endpointMap = new Dictionary<((long, long, long), (long, long, long)), string>();
+        var frameEndpoints = new Dictionary<string, ((long, long, long), (long, long, long))>(StringComparer.Ordinal);
+
+        for (int i = 0; i < nFrames; i++)
+        {
+            string frameName = frameNames[i];
+            exactNames[frameName] = frameName;
+
+            string pt1 = string.Empty;
+            string pt2 = string.Empty;
+            if (sap.FrameObj.GetPoints(frameName, ref pt1, ref pt2) == 0
+                && TryGetPointQuantized(sap, pt1, ptCoords, out var q1)
+                && TryGetPointQuantized(sap, pt2, ptCoords, out var q2))
+            {
+                endpointMap.TryAdd((q1, q2), frameName);
+                frameEndpoints[frameName] = (q1, q2);
+            }
+        }
+
+        var nodeCoords = model.Nodes.ToDictionary(
+            n => n.Id,
+            n => Quantize(n.Xyz[0], n.Xyz[1], n.Xyz[2]),
+            StringComparer.Ordinal);
+
+        foreach (UsmMember member in model.Members)
+        {
+            bool hasExact = exactNames.TryGetValue(member.Id, out string? exact);
+            if (!nodeCoords.TryGetValue(member.INode, out var qI) ||
+                !nodeCoords.TryGetValue(member.JNode, out var qJ))
+            {
+                if (hasExact && exact != null)
+                {
+                    memberToEtabs[member.Id] = exact;
+                }
+                continue;
+            }
+
+            if (hasExact && exact != null &&
+                frameEndpoints.TryGetValue(exact, out var eps) &&
+                (eps == (qI, qJ) || eps == (qJ, qI)))
+            {
+                memberToEtabs[member.Id] = exact;
+            }
+            else if (endpointMap.TryGetValue((qI, qJ), out string? forwardMatch))
+            {
+                memberToEtabs[member.Id] = forwardMatch;
+            }
+            else if (endpointMap.TryGetValue((qJ, qI), out string? reverseMatch))
+            {
+                memberToEtabs[member.Id] = reverseMatch;
+            }
+            else if (hasExact && exact != null)
+            {
+                memberToEtabs[member.Id] = exact;
+            }
+        }
+    }
+
+    private static bool TryGetPointQuantized(
+        cSapModel sap,
+        string pointName,
+        Dictionary<string, (long, long, long)> cache,
+        out (long, long, long) quantized)
+    {
+        if (cache.TryGetValue(pointName, out quantized))
+        {
+            return true;
+        }
+
+        double x = 0, y = 0, z = 0;
+        if (sap.PointObj.GetCoordCartesian(pointName, ref x, ref y, ref z, "Global") == 0)
+        {
+            quantized = Quantize(x, y, z);
+            cache[pointName] = quantized;
+            return true;
+        }
+
+        quantized = default;
+        return false;
     }
 
     private static void ApplyRestraints(
@@ -461,40 +706,41 @@ public sealed class EtabsRunner
         UsmModel model,
         Dictionary<string, string> nodeToEtabs)
     {
-        foreach (var node in model.Nodes)
+        foreach (UsmNode node in model.Nodes)
         {
+            string etabsPt = nodeToEtabs[node.Id];
             if (!node.Restraint.Any(r => r))
             {
+                // ETABS auto-pins joints created at Base elevation (Z = baseElev); explicitly clear unrestrained joints.
+                sap.PointObj.DeleteRestraint(etabsPt, eItemType.Objects);
+                bool[] free = new bool[6];
+                CheckRet(
+                    sap.PointObj.SetRestraint(etabsPt, ref free, eItemType.Objects),
+                    $"PointObj.SetRestraint({node.Id})");
                 continue;
             }
             bool[] rest = (bool[])node.Restraint.Clone();
             CheckRet(
-                sap.PointObj.SetRestraint(nodeToEtabs[node.Id], ref rest, eItemType.Objects),
+                sap.PointObj.SetRestraint(etabsPt, ref rest, eItemType.Objects),
                 $"PointObj.SetRestraint({node.Id})");
         }
     }
 
-    private static Dictionary<string, string> ConfigureLoadPatterns(cSapModel sap, UsmModel model)
+    private static void ConfigureLoadPatterns(
+        cSapModel sap,
+        UsmModel model,
+        Dictionary<string, string> patMap)
     {
-        int nPat = 0;
-        string[] existing = Array.Empty<string>();
-        CheckRet(sap.LoadPatterns.GetNameList(ref nPat, ref existing), "LoadPatterns.GetNameList");
+        Dictionary<string, string> existingCaseInsensitive = GetExistingLoadPatterns(sap);
 
-        var existingCaseInsensitive = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < nPat; i++)
-        {
-            existingCaseInsensitive[existing[i]] = existing[i];
-        }
-
-        var usmToEtabs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var pat in model.LoadPatterns)
+        foreach (UsmLoadPattern pat in model.LoadPatterns)
         {
             if (existingCaseInsensitive.TryGetValue(pat.Id, out string? existingName))
             {
                 CheckRet(
                     sap.LoadPatterns.SetSelfWTMultiplier(existingName, pat.SelfWeightFactor),
                     $"LoadPatterns.SetSelfWTMultiplier({existingName})");
-                usmToEtabs[pat.Id] = existingName;
+                patMap[pat.Id] = existingName;
             }
             else
             {
@@ -509,27 +755,52 @@ public sealed class EtabsRunner
                 CheckRet(
                     sap.LoadPatterns.Add(pat.Id, lpType, pat.SelfWeightFactor, true),
                     $"LoadPatterns.Add({pat.Id})");
-                usmToEtabs[pat.Id] = pat.Id;
+                patMap[pat.Id] = pat.Id;
             }
         }
-        return usmToEtabs;
+    }
+
+    private static void ReconcileLoadPatterns(
+        cSapModel sap,
+        UsmModel model,
+        Dictionary<string, string> patMap)
+    {
+        Dictionary<string, string> existingCaseInsensitive = GetExistingLoadPatterns(sap);
+        foreach (UsmLoadPattern pat in model.LoadPatterns)
+        {
+            if (existingCaseInsensitive.TryGetValue(pat.Id, out string? existingName))
+            {
+                patMap[pat.Id] = existingName;
+            }
+        }
+    }
+
+    private static Dictionary<string, string> GetExistingLoadPatterns(cSapModel sap)
+    {
+        int nPat = 0;
+        string[] existing = Array.Empty<string>();
+        CheckRet(sap.LoadPatterns.GetNameList(ref nPat, ref existing), "LoadPatterns.GetNameList");
+
+        var lookup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < nPat; i++)
+        {
+            lookup[existing[i]] = existing[i];
+        }
+        return lookup;
     }
 
     private static void ApplyLoads(
         cSapModel sap,
         UsmModel model,
-        Dictionary<string, string> patMap,
-        Dictionary<string, string> nodeToEtabs,
-        Dictionary<string, string> memberToEtabs,
-        Dictionary<string, string> areaToEtabs)
+        EtabsSessionMapping mapping)
     {
-        foreach (var pl in model.Loads.Point)
+        foreach (PointLoad pl in model.Loads.Point)
         {
             double[] forces = (double[])pl.Forces.Clone();
             CheckRet(
                 sap.PointObj.SetLoadForce(
-                    nodeToEtabs[pl.NodeId],
-                    patMap[pl.Pattern],
+                    mapping.NodeToEtabs[pl.NodeId],
+                    mapping.PatMap[pl.Pattern],
                     ref forces,
                     false,
                     "Global",
@@ -537,13 +808,13 @@ public sealed class EtabsRunner
                 $"PointObj.SetLoadForce({pl.NodeId}, {pl.Pattern})");
         }
 
-        foreach (var ll in model.Loads.Line)
+        foreach (LineLoad ll in model.Loads.Line)
         {
             int dir = MapLoadDirection(ll.Direction);
             CheckRet(
                 sap.FrameObj.SetLoadDistributed(
-                    memberToEtabs[ll.MemberId],
-                    patMap[ll.Pattern],
+                    mapping.MemberToEtabs[ll.MemberId],
+                    mapping.PatMap[ll.Pattern],
                     1,
                     dir,
                     ll.DistI,
@@ -557,13 +828,13 @@ public sealed class EtabsRunner
                 $"FrameObj.SetLoadDistributed({ll.MemberId}, {ll.Pattern})");
         }
 
-        foreach (var al in model.Loads.Area)
+        foreach (AreaLoad al in model.Loads.Area)
         {
             int dir = MapLoadDirection(al.Direction);
             CheckRet(
                 sap.AreaObj.SetLoadUniform(
-                    areaToEtabs[al.AreaId],
-                    patMap[al.Pattern],
+                    mapping.AreaToEtabs[al.AreaId],
+                    mapping.PatMap[al.Pattern],
                     al.Value,
                     dir,
                     false,
@@ -587,10 +858,10 @@ public sealed class EtabsRunner
             caseLookup[caseNames[i]] = caseNames[i];
         }
 
-        foreach (var comb in model.Combinations)
+        foreach (UsmCombination comb in model.Combinations)
         {
             CheckRet(sap.RespCombo.Add(comb.Id, comb.IsEnvelope ? 1 : 0), $"RespCombo.Add({comb.Id})");
-            foreach (var kv in comb.Factors)
+            foreach (KeyValuePair<string, double> kv in comb.Factors)
             {
                 string targetKey = patMap.TryGetValue(kv.Key, out string? mapped) ? mapped : kv.Key;
                 string caseName = caseLookup.TryGetValue(targetKey, out string? cName) ? cName : targetKey;
@@ -614,30 +885,60 @@ public sealed class EtabsRunner
         return names.Take(n).ToList();
     }
 
-    private static UsmResults ExtractResults(cSapModel sap, UsmModel model, out Dictionary<string, string> etabsToUsm)
+    private static List<string> FilterFinishedModalCases(cSapModel sap, List<string> modalCases)
+    {
+        if (modalCases.Count == 0)
+        {
+            return modalCases;
+        }
+
+        int n = 0;
+        string[] caseNames = Array.Empty<string>();
+        int[] statuses = Array.Empty<int>();
+        if (sap.Analyze.GetCaseStatus(ref n, ref caseNames, ref statuses) != 0 || n == 0)
+        {
+            return modalCases;
+        }
+
+        var statusLookup = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < n; i++)
+        {
+            statusLookup[caseNames[i]] = statuses[i];
+        }
+
+        return modalCases
+            .Where(mc => !statusLookup.TryGetValue(mc, out int status) || status == 4)
+            .ToList();
+    }
+
+    private static UsmResults ExtractResults(
+        cSapModel sap,
+        UsmModel model,
+        EtabsSessionMapping mapping)
     {
         var results = new UsmResults();
-        etabsToUsm = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var etabsToUsm = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var pat in model.LoadPatterns)
+        foreach (UsmLoadPattern pat in model.LoadPatterns)
         {
-            if (_lastPatMap.TryGetValue(pat.Id, out string? etabsName))
+            if (mapping.PatMap.TryGetValue(pat.Id, out string? etabsName))
             {
                 etabsToUsm[etabsName] = pat.Id;
             }
         }
-        foreach (var comb in model.Combinations)
+        foreach (UsmCombination comb in model.Combinations)
         {
             etabsToUsm[comb.Id] = comb.Id;
         }
 
-        // 1. Modal periods (select only modal cases first)
+        // 1. Modal periods (select only finished modal cases first)
+        List<string> finishedModalCases = FilterFinishedModalCases(sap, mapping.ModalCases);
         CheckRet(sap.Results.Setup.DeselectAllCasesAndCombosForOutput(), "DeselectAllCasesAndCombosForOutput (modal)");
-        foreach (string modalCase in _lastModalCases)
+        foreach (string modalCase in finishedModalCases)
         {
             sap.Results.Setup.SetCaseSelectedForOutput(modalCase, true);
         }
-        if (_lastModalCases.Count > 0)
+        if (finishedModalCases.Count > 0)
         {
             int nRes = 0;
             string[] lc = Array.Empty<string>();
@@ -663,17 +964,19 @@ public sealed class EtabsRunner
 
         // Select static load cases and combinations for equilibrium, displacements, forces, and drifts.
         CheckRet(sap.Results.Setup.DeselectAllCasesAndCombosForOutput(), "DeselectAllCasesAndCombosForOutput (static/combo)");
-        foreach (string etabsPat in _lastPatMap.Values.Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (string etabsPat in mapping.PatMap.Values.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             sap.Results.Setup.SetCaseSelectedForOutput(etabsPat, true);
         }
-        foreach (var comb in model.Combinations)
+        foreach (UsmCombination comb in model.Combinations)
         {
             sap.Results.Setup.SetComboSelectedForOutput(comb.Id, true);
         }
 
+        bool hasStaticOutputs = mapping.PatMap.Count > 0 || model.Combinations.Count > 0;
+
         // 2. Base reactions
-        if (_lastPatMap.Count > 0 || model.Combinations.Count > 0)
+        if (hasStaticOutputs)
         {
             int nRes = 0;
             string[] lc = Array.Empty<string>();
@@ -711,108 +1014,40 @@ public sealed class EtabsRunner
             }
         }
 
-        // 3. Node displacements
-        foreach (var node in model.Nodes)
+        // 3. Node displacements (bulk via Group "All" -> SelectionElm -> per-node ObjectElm fallback)
+        if (hasStaticOutputs && mapping.NodeToEtabs.Count > 0)
         {
-            if (!_lastNodeToEtabs.TryGetValue(node.Id, out string? etabsPt))
+            Dictionary<string, List<string>> etabsPtToUsmIds = BuildReverseMap(mapping.NodeToEtabs);
+            bool extracted = TryExtractJointDispl(sap, "All", eItemTypeElm.GroupElm, etabsPtToUsmIds, etabsToUsm, results)
+                || RunWithAllSelected(sap, () =>
+                    TryExtractJointDispl(sap, string.Empty, eItemTypeElm.SelectionElm, etabsPtToUsmIds, etabsToUsm, results));
+            if (!extracted)
             {
-                continue;
-            }
-            int nRes = 0;
-            string[] obj = Array.Empty<string>();
-            string[] elm = Array.Empty<string>();
-            string[] lc = Array.Empty<string>();
-            string[] st = Array.Empty<string>();
-            double[] sn = Array.Empty<double>();
-            double[] u1 = Array.Empty<double>();
-            double[] u2 = Array.Empty<double>();
-            double[] u3 = Array.Empty<double>();
-            double[] r1 = Array.Empty<double>();
-            double[] r2 = Array.Empty<double>();
-            double[] r3 = Array.Empty<double>();
-
-            if (sap.Results.JointDispl(
-                etabsPt, eItemTypeElm.ObjectElm,
-                ref nRes, ref obj, ref elm, ref lc, ref st, ref sn,
-                ref u1, ref u2, ref u3, ref r1, ref r2, ref r3) == 0)
-            {
-                for (int i = 0; i < nRes; i++)
+                foreach (string etabsPt in etabsPtToUsmIds.Keys)
                 {
-                    string key = MapOutputCase(lc[i], etabsToUsm);
-                    if (!results.NodeDisplacements.TryGetValue(key, out var nodeMap))
-                    {
-                        nodeMap = new Dictionary<string, DisplacementResult>(StringComparer.Ordinal);
-                        results.NodeDisplacements[key] = nodeMap;
-                    }
-                    if (!nodeMap.ContainsKey(node.Id))
-                    {
-                        nodeMap[node.Id] = new DisplacementResult
-                        {
-                            U1 = u1[i],
-                            U2 = u2[i],
-                            U3 = u3[i],
-                            R1 = r1[i],
-                            R2 = r2[i],
-                            R3 = r3[i],
-                        };
-                    }
+                    TryExtractJointDispl(sap, etabsPt, eItemTypeElm.ObjectElm, etabsPtToUsmIds, etabsToUsm, results);
                 }
             }
         }
 
-        // 4. Member forces
-        foreach (var m in model.Members)
+        // 4. Member forces (bulk via Group "All" -> SelectionElm -> per-member ObjectElm fallback)
+        if (hasStaticOutputs && mapping.MemberToEtabs.Count > 0)
         {
-            if (!_lastMemberToEtabs.TryGetValue(m.Id, out string? etabsFrame))
+            Dictionary<string, List<string>> etabsFrameToUsmIds = BuildReverseMap(mapping.MemberToEtabs);
+            bool extracted = TryExtractFrameForce(sap, "All", eItemTypeElm.GroupElm, etabsFrameToUsmIds, etabsToUsm, results)
+                || RunWithAllSelected(sap, () =>
+                    TryExtractFrameForce(sap, string.Empty, eItemTypeElm.SelectionElm, etabsFrameToUsmIds, etabsToUsm, results));
+            if (!extracted)
             {
-                continue;
-            }
-            int nRes = 0;
-            string[] obj = Array.Empty<string>();
-            double[] objSta = Array.Empty<double>();
-            string[] elm = Array.Empty<string>();
-            double[] elmSta = Array.Empty<double>();
-            string[] lc = Array.Empty<string>();
-            string[] st = Array.Empty<string>();
-            double[] sn = Array.Empty<double>();
-            double[] p = Array.Empty<double>();
-            double[] v2 = Array.Empty<double>();
-            double[] v3 = Array.Empty<double>();
-            double[] t = Array.Empty<double>();
-            double[] m2 = Array.Empty<double>();
-            double[] m3 = Array.Empty<double>();
-
-            if (sap.Results.FrameForce(
-                etabsFrame, eItemTypeElm.ObjectElm,
-                ref nRes, ref obj, ref objSta, ref elm, ref elmSta,
-                ref lc, ref st, ref sn,
-                ref p, ref v2, ref v3, ref t, ref m2, ref m3) == 0)
-            {
-                for (int i = 0; i < nRes; i++)
+                foreach (string etabsFrame in etabsFrameToUsmIds.Keys)
                 {
-                    string key = MapOutputCase(lc[i], etabsToUsm);
-                    if (!results.MemberForces.TryGetValue(key, out var memMap))
-                    {
-                        memMap = new Dictionary<string, MemberForceResult>(StringComparer.Ordinal);
-                        results.MemberForces[key] = memMap;
-                    }
-                    if (!memMap.TryGetValue(m.Id, out var mf))
-                    {
-                        mf = new MemberForceResult();
-                        memMap[m.Id] = mf;
-                    }
-                    mf.Stations.Add(objSta[i]);
-                    mf.P.Add(p[i]);
-                    mf.V2.Add(v2[i]);
-                    mf.V3.Add(v3[i]);
-                    mf.T.Add(t[i]);
-                    mf.M2.Add(m2[i]);
-                    mf.M3.Add(m3[i]);
+                    TryExtractFrameForce(sap, etabsFrame, eItemTypeElm.ObjectElm, etabsFrameToUsmIds, etabsToUsm, results);
                 }
             }
         }
 
-        // 5. Story drifts
+        // 5. Story drifts (guard against empty/unsupported structures such as 2-level space grids)
+        if (hasStaticOutputs)
         {
             int nRes = 0;
             string[] story = Array.Empty<string>();
@@ -828,12 +1063,12 @@ public sealed class EtabsRunner
 
             if (sap.Results.StoryDrifts(
                 ref nRes, ref story, ref lc, ref st, ref sn,
-                ref dir, ref drift, ref label, ref x, ref y, ref z) == 0)
+                ref dir, ref drift, ref label, ref x, ref y, ref z) == 0 && nRes > 0)
             {
                 for (int i = 0; i < nRes; i++)
                 {
                     string key = MapOutputCase(lc[i], etabsToUsm);
-                    if (!results.StoryDrifts.TryGetValue(key, out var driftList))
+                    if (!results.StoryDrifts.TryGetValue(key, out List<StoryDriftResult>? driftList))
                     {
                         driftList = new List<StoryDriftResult>();
                         results.StoryDrifts[key] = driftList;
@@ -853,6 +1088,178 @@ public sealed class EtabsRunner
         }
 
         return results;
+    }
+
+    private static bool RunWithAllSelected(cSapModel sap, Func<bool> action)
+    {
+        try
+        {
+            sap.SelectObj.ClearSelection();
+            if (sap.SelectObj.All(false) != 0)
+            {
+                return false;
+            }
+            return action();
+        }
+        finally
+        {
+            try
+            {
+                sap.SelectObj.ClearSelection();
+            }
+            catch
+            {
+                // Ignore selection cleanup errors.
+            }
+        }
+    }
+
+    private static bool TryExtractJointDispl(
+        cSapModel sap,
+        string name,
+        eItemTypeElm itemType,
+        Dictionary<string, List<string>> etabsPtToUsmIds,
+        Dictionary<string, string> etabsToUsm,
+        UsmResults results)
+    {
+        int nRes = 0;
+        string[] obj = Array.Empty<string>();
+        string[] elm = Array.Empty<string>();
+        string[] lc = Array.Empty<string>();
+        string[] st = Array.Empty<string>();
+        double[] sn = Array.Empty<double>();
+        double[] u1 = Array.Empty<double>();
+        double[] u2 = Array.Empty<double>();
+        double[] u3 = Array.Empty<double>();
+        double[] r1 = Array.Empty<double>();
+        double[] r2 = Array.Empty<double>();
+        double[] r3 = Array.Empty<double>();
+
+        if (sap.Results.JointDispl(
+            name, itemType,
+            ref nRes, ref obj, ref elm, ref lc, ref st, ref sn,
+            ref u1, ref u2, ref u3, ref r1, ref r2, ref r3) != 0 || nRes == 0)
+        {
+            return false;
+        }
+
+        int matched = 0;
+        for (int i = 0; i < nRes; i++)
+        {
+            if (string.IsNullOrEmpty(obj[i]) || !etabsPtToUsmIds.TryGetValue(obj[i], out List<string>? usmNodeIds))
+            {
+                continue;
+            }
+
+            string key = MapOutputCase(lc[i], etabsToUsm);
+            if (!results.NodeDisplacements.TryGetValue(key, out Dictionary<string, DisplacementResult>? nodeMap))
+            {
+                nodeMap = new Dictionary<string, DisplacementResult>(StringComparer.Ordinal);
+                results.NodeDisplacements[key] = nodeMap;
+            }
+
+            foreach (string usmNodeId in usmNodeIds)
+            {
+                if (!nodeMap.ContainsKey(usmNodeId))
+                {
+                    nodeMap[usmNodeId] = new DisplacementResult
+                    {
+                        U1 = u1[i],
+                        U2 = u2[i],
+                        U3 = u3[i],
+                        R1 = r1[i],
+                        R2 = r2[i],
+                        R3 = r3[i],
+                    };
+                    matched++;
+                }
+            }
+        }
+
+        return matched > 0;
+    }
+
+    private static bool TryExtractFrameForce(
+        cSapModel sap,
+        string name,
+        eItemTypeElm itemType,
+        Dictionary<string, List<string>> etabsFrameToUsmIds,
+        Dictionary<string, string> etabsToUsm,
+        UsmResults results)
+    {
+        int nRes = 0;
+        string[] obj = Array.Empty<string>();
+        double[] objSta = Array.Empty<double>();
+        string[] elm = Array.Empty<string>();
+        double[] elmSta = Array.Empty<double>();
+        string[] lc = Array.Empty<string>();
+        string[] st = Array.Empty<string>();
+        double[] sn = Array.Empty<double>();
+        double[] p = Array.Empty<double>();
+        double[] v2 = Array.Empty<double>();
+        double[] v3 = Array.Empty<double>();
+        double[] t = Array.Empty<double>();
+        double[] m2 = Array.Empty<double>();
+        double[] m3 = Array.Empty<double>();
+
+        if (sap.Results.FrameForce(
+            name, itemType,
+            ref nRes, ref obj, ref objSta, ref elm, ref elmSta,
+            ref lc, ref st, ref sn,
+            ref p, ref v2, ref v3, ref t, ref m2, ref m3) != 0 || nRes == 0)
+        {
+            return false;
+        }
+
+        int matched = 0;
+        for (int i = 0; i < nRes; i++)
+        {
+            if (string.IsNullOrEmpty(obj[i]) || !etabsFrameToUsmIds.TryGetValue(obj[i], out List<string>? usmMemberIds))
+            {
+                continue;
+            }
+
+            string key = MapOutputCase(lc[i], etabsToUsm);
+            if (!results.MemberForces.TryGetValue(key, out Dictionary<string, MemberForceResult>? memMap))
+            {
+                memMap = new Dictionary<string, MemberForceResult>(StringComparer.Ordinal);
+                results.MemberForces[key] = memMap;
+            }
+
+            foreach (string usmMemberId in usmMemberIds)
+            {
+                if (!memMap.TryGetValue(usmMemberId, out MemberForceResult? mf))
+                {
+                    mf = new MemberForceResult();
+                    memMap[usmMemberId] = mf;
+                }
+                mf.Stations.Add(objSta[i]);
+                mf.P.Add(p[i]);
+                mf.V2.Add(v2[i]);
+                mf.V3.Add(v3[i]);
+                mf.T.Add(t[i]);
+                mf.M2.Add(m2[i]);
+                mf.M3.Add(m3[i]);
+                matched++;
+            }
+        }
+
+        return matched > 0;
+    }
+
+    private static Dictionary<string, List<string>> BuildReverseMap(Dictionary<string, string> usmToEtabs)
+    {
+        var reverse = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (KeyValuePair<string, string> kv in usmToEtabs)
+        {
+            if (!reverse.TryGetValue(kv.Value, out List<string>? ids))
+            {
+                ids = new List<string>(1);
+                reverse[kv.Value] = ids;
+            }
+            ids.Add(kv.Key);
+        }
+        return reverse;
     }
 
     private static string MapOutputCase(string etabsCase, Dictionary<string, string> etabsToUsm)
@@ -880,6 +1287,24 @@ public sealed class EtabsRunner
     {
         string cleaned = Regex.Replace(input, @"[^A-Za-z0-9_\-]", "_").Trim('_');
         return string.IsNullOrEmpty(cleaned) ? "structai_model" : cleaned;
+    }
+
+    private static void EnsureWindows()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("ETABS OAPI requires Windows.");
+        }
+    }
+
+    private static void CopyFileToDestination(string sourcePath, string destPath)
+    {
+        string? destDir = Path.GetDirectoryName(destPath);
+        if (!string.IsNullOrEmpty(destDir))
+        {
+            Directory.CreateDirectory(destDir);
+        }
+        File.Copy(sourcePath, destPath, overwrite: true);
     }
 
     private static void CheckRet(int ret, string apiCall)
@@ -936,7 +1361,7 @@ public sealed class EtabsRunner
         {
             try
             {
-                using var proc = Process.GetProcessById(pid);
+                using Process proc = Process.GetProcessById(pid);
                 proc.WaitForExit(timeoutMs);
             }
             catch
