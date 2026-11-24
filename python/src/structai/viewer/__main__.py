@@ -56,6 +56,28 @@ def build_parser() -> argparse.ArgumentParser:
         default=1,
         help="1-based modal mode index for modal mode (default: 1).",
     )
+    style_group = parser.add_mutually_exclusive_group()
+    style_group.add_argument(
+        "--single-line",
+        action="store_true",
+        help="Render frame members as single-line sticks in all modes.",
+    )
+    style_group.add_argument(
+        "--extruded",
+        action="store_true",
+        help="Render extruded 3D sections even in contour/deformed modes.",
+    )
+    parser.add_argument(
+        "--no-areas",
+        action="store_true",
+        help="Hide slabs and walls for pure stick-model rendering.",
+    )
+    parser.add_argument(
+        "--line-width",
+        type=float,
+        default=4.5,
+        help="Line width in pixels for single-line contour rendering (default: 4.5).",
+    )
     parser.add_argument(
         "--screenshot",
         default=None,
@@ -129,12 +151,25 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     scale_factor = args.scale if (args.scale is not None and args.scale > 0.0) else None
+    show_extruded = True
+    single_line_contours = True
+    if args.single_line:
+        show_extruded = False
+        single_line_contours = True
+    elif args.extruded:
+        show_extruded = True
+        single_line_contours = False
+
     options = DisplayOptions(
         mode=ViewerMode(args.mode),
         case_name=args.case,
         modal_index=max(1, int(args.modal_index)),
         force_component=ForceComponent(args.component),
         scale_factor=scale_factor,
+        show_extruded_sections=show_extruded,
+        single_line_contours=single_line_contours,
+        line_width=max(1.0, min(12.0, float(args.line_width))),
+        show_areas=not args.no_areas,
         camera_preset=CameraPreset(args.camera),
     )
 

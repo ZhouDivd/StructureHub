@@ -163,6 +163,7 @@ _ROLE_OPTIONS: list[tuple[str, str]] = [
 
 _TOGGLE_SPECS: list[tuple[str, str]] = [
     ("show_extruded_sections", "截面拉伸"),
+    ("single_line_contours", "云图单线图"),
     ("show_undeformed_ghost", "未变形轮廓"),
     ("show_nodes", "节点"),
     ("show_supports", "支座"),
@@ -612,6 +613,12 @@ class StructAIViewerWindow(QMainWindow):
     def set_force_component(self, comp: ForceComponent | str) -> SceneBuildResult | None:
         """Switch the active internal force component and refresh the scene."""
         self._options.force_component = ForceComponent(comp)
+        self._sync_controls_from_options()
+        return self.refresh_scene()
+
+    def set_single_line_contours(self, enabled: bool) -> SceneBuildResult | None:
+        """Toggle single-line contour rendering for post-processing modes."""
+        self._options.single_line_contours = bool(enabled)
         self._sync_controls_from_options()
         return self.refresh_scene()
 

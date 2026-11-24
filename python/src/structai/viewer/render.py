@@ -258,26 +258,36 @@ def populate_plotter(
     clim = _normalize_clim(scene.scalar_range)
     cmap = _select_colormap(scalar_name, options.mode)
     scalar_bar_shown = False
+    is_contour_mode = options.mode in (
+        ViewerMode.DEFORMED,
+        ViewerMode.MODAL,
+        ViewerMode.UTILIZATION,
+        ViewerMode.FORCE_DIAGRAM,
+    )
+    is_single_line = is_contour_mode and options.single_line_contours
 
     if _is_nonempty_dataset(scene.ghost_lines):
         actors["ghost"] = plotter.add_mesh(
             scene.ghost_lines,
             color="#64748b",
-            opacity=0.35,
+            opacity=0.42 if is_single_line else 0.35,
             line_width=1.2,
             pickable=False,
             name="ghost_lines",
         )
 
     if _is_nonempty_dataset(scene.area_surface):
-        if _has_scalar(scene.area_surface, "disp_mm"):
-            show_bar = not scalar_bar_shown and scalar_name == "disp_mm"
+        if scalar_name and _has_scalar(scene.area_surface, scalar_name):
+            show_bar = not scalar_bar_shown
+            area_op = min(options.area_opacity, 0.28) if is_single_line else options.area_opacity
             actors["area"] = plotter.add_mesh(
                 scene.area_surface,
-                scalars="disp_mm",
+                scalars=scalar_name,
                 cmap=cmap,
                 clim=clim,
-                opacity=options.area_opacity,
+                opacity=area_op,
+                show_edges=is_single_line,
+                edge_color="#334155" if is_single_line else None,
                 show_scalar_bar=show_bar,
                 scalar_bar_args=_scalar_bar_args(scalar_title) if show_bar else None,
                 pickable=True,
@@ -288,10 +298,10 @@ def populate_plotter(
         else:
             actors["area"] = plotter.add_mesh(
                 scene.area_surface,
-                color="#38bdf8",
-                opacity=options.area_opacity,
+                color="#475569" if is_single_line else "#38bdf8",
+                opacity=min(options.area_opacity, 0.14) if is_single_line else options.area_opacity,
                 show_edges=True,
-                edge_color="#0284c7",
+                edge_color="#334155" if is_single_line else "#0284c7",
                 pickable=True,
                 name="area_surface",
             )
@@ -303,13 +313,14 @@ def populate_plotter(
     )
     if primary_member_ds is not None:
         is_solid = primary_member_ds is scene.member_solids
+        lw = 1.0 if is_solid else float(options.line_width)
         if _has_scalar(primary_member_ds, scalar_name):
             actors["member"] = plotter.add_mesh(
                 primary_member_ds,
                 scalars=scalar_name,
                 cmap=cmap,
                 clim=clim,
-                line_width=1.0 if is_solid else 3.0,
+                line_width=lw,
                 show_scalar_bar=not scalar_bar_shown,
                 scalar_bar_args=_scalar_bar_args(scalar_title) if not scalar_bar_shown else None,
                 pickable=True,
@@ -320,7 +331,7 @@ def populate_plotter(
             actors["member"] = plotter.add_mesh(
                 primary_member_ds,
                 color="#94a3b8",
-                line_width=1.0 if is_solid else 3.0,
+                line_width=lw,
                 show_edges=is_solid,
                 edge_color="#334155",
                 pickable=True,

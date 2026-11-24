@@ -236,12 +236,14 @@ def test_build_scene_all_five_modes() -> None:
     assert res_model.loads_glyphs is not None and "load_mag" in res_model.loads_glyphs.cell_data
     assert res_model.local_axes_glyphs is not None and res_model.local_axes_glyphs.n_cells == 16 * 3
 
-    # 2. DEFORMED mode
+    # 2. DEFORMED mode (default: single-line contour)
     res_def = build_scene(model, DisplayOptions(mode=ViewerMode.DEFORMED, case_name="WIND_X"))
     assert res_def.scalar_title == "Disp (mm)"
     assert res_def.scalar_title.isascii()
     assert res_def.max_displacement_mm > 0.0
     assert res_def.ghost_lines is not None
+    assert res_def.member_solids is None
+    assert res_def.stats["single_line_contours"] is True
     assert res_def.member_lines is not None and "disp_mm" in res_def.member_lines.point_data
     assert res_def.area_surface is not None and "disp_mm" in res_def.area_surface.point_data
 
@@ -260,23 +262,32 @@ def test_build_scene_all_five_modes() -> None:
     assert res_force.scalar_range == (-45.0, 40.0)
     assert 0.0 in res_force.diagram_mesh.point_data["force_value"]
 
-    # 4. MODAL mode: explicit MODE_1 and synthetic fallback MODE 3 (torsion)
+    # 4. MODAL mode: explicit MODE_1 and synthetic fallback MODE 3 (torsion), single-line by default
     res_modal_1 = build_scene(model, DisplayOptions(mode=ViewerMode.MODAL, modal_index=1))
     assert res_modal_1.scalar_title == "Mode 1 Amp"
     assert res_modal_1.scalar_range == (0.0, 1.0)
-    assert res_modal_1.member_lines is not None
+    assert res_modal_1.member_solids is None
+    assert res_modal_1.member_lines is not None and "mode_amp" in res_modal_1.member_lines.point_data
 
     res_modal_3 = build_scene(model, DisplayOptions(mode=ViewerMode.MODAL, modal_index=3))
     assert res_modal_3.scalar_title == "Mode 3 Amp"
+    assert res_modal_3.member_solids is None
     assert res_modal_3.member_lines is not None and "mode_amp" in res_modal_3.member_lines.point_data
 
-    # 5. UTILIZATION mode
+    # 5. UTILIZATION mode: default single-line and opt-in extruded sections
     res_util = build_scene(model, DisplayOptions(mode=ViewerMode.UTILIZATION, case_name="WIND_X"))
     assert res_util.scalar_title == "D/C Ratio"
     assert res_util.scalar_title.isascii()
-    assert res_util.member_solids is not None
-    assert "dc_ratio" in res_util.member_solids.cell_data
+    assert res_util.member_solids is None
+    assert res_util.member_lines is not None and "dc_ratio" in res_util.member_lines.cell_data
     assert compute_member_utilization(model, model.members[0], "WIND_X") > 0.0
+
+    res_util_extruded = build_scene(
+        model,
+        DisplayOptions(mode=ViewerMode.UTILIZATION, case_name="WIND_X", single_line_contours=False),
+    )
+    assert res_util_extruded.member_solids is not None
+    assert "dc_ratio" in res_util_extruded.member_solids.cell_data
 
 
 def test_viewer_filter_story_and_role() -> None:

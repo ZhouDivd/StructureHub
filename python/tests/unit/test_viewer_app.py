@@ -251,6 +251,19 @@ def test_window_construction_controls_and_pick(tmp_path: Path) -> None:
         window.toggle_actions["show_nodes"].setChecked(True)
         assert window._options.show_nodes is True
 
+        assert "single_line_contours" in window.toggle_actions
+        assert window.toggle_actions["single_line_contours"].isChecked() is True
+        window.set_mode(ViewerMode.DEFORMED)
+        scene_extruded_def = window.set_single_line_contours(False)
+        assert window._options.single_line_contours is False
+        assert window.toggle_actions["single_line_contours"].isChecked() is False
+        if _has_scene_and_render() and scene_extruded_def is not None:
+            assert scene_extruded_def.member_solids is not None
+        scene_single_def = window.set_single_line_contours(True)
+        assert window._options.single_line_contours is True
+        if _has_scene_and_render() and scene_single_def is not None:
+            assert scene_single_def.member_solids is None
+
         window.scale_spin.setValue(50.0)
         assert window._options.scale_factor == 50.0
         window.auto_scale_check.setChecked(True)
@@ -336,6 +349,10 @@ def test_cli_help_and_parser(tmp_path: Path) -> None:
             "25.0",
             "--modal-index",
             "2",
+            "--single-line",
+            "--no-areas",
+            "--line-width",
+            "6.0",
             "--offscreen",
             "--ipc",
         ]
@@ -347,8 +364,16 @@ def test_cli_help_and_parser(tmp_path: Path) -> None:
     assert args.camera == "front"
     assert args.scale == 25.0
     assert args.modal_index == 2
+    assert args.single_line is True
+    assert args.extruded is False
+    assert args.no_areas is True
+    assert args.line_width == 6.0
     assert args.offscreen is True
     assert args.ipc is True
+
+    args_extruded = parser.parse_args(["sample.json", "--extruded"])
+    assert args_extruded.extruded is True
+    assert args_extruded.single_line is False
 
     env = dict(os.environ)
     env["QT_QPA_PLATFORM"] = "offscreen"

@@ -548,6 +548,7 @@ def build_scene(
     )
 
     displaced_positions: dict[str, np.ndarray] | None = None
+    use_extruded_contour = opts.show_extruded_sections and not opts.single_line_contours
 
     if opts.mode == ViewerMode.MODEL:
         role_codes = np.asarray(
@@ -617,7 +618,7 @@ def build_scene(
             scalar_per_node=disp_mm_map,
             scalar_name="disp_mm",
         )
-        if opts.show_extruded_sections:
+        if use_extruded_contour:
             mem_disp = np.asarray(
                 [max(disp_mm_map.get(m.i_node, 0.0), disp_mm_map.get(m.j_node, 0.0)) for m in members],
                 dtype=np.float32,
@@ -675,7 +676,7 @@ def build_scene(
             scalar_per_node=amp_map,
             scalar_name="mode_amp",
         )
-        if opts.show_extruded_sections:
+        if use_extruded_contour:
             mem_amp = np.asarray(
                 [max(amp_map.get(m.i_node, 0.0), amp_map.get(m.j_node, 0.0)) for m in members],
                 dtype=np.float32,
@@ -745,7 +746,7 @@ def build_scene(
             scalar_per_member=dc_ratios,
             scalar_name="dc_ratio",
         )
-        if opts.show_extruded_sections:
+        if use_extruded_contour:
             result.member_solids = build_extruded_members_mesh(
                 members,
                 node_map,
@@ -772,6 +773,7 @@ def build_scene(
         "span_m": span,
         "modal_index": opts.modal_index,
         "force_component": opts.force_component.value,
+        "single_line_contours": opts.single_line_contours,
     }
     return result
 

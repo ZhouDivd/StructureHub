@@ -62,6 +62,8 @@ class DisplayOptions(BaseModel):
     diagram_scale: float | None = None
     show_undeformed_ghost: bool = True
     show_extruded_sections: bool = True
+    single_line_contours: bool = True
+    line_width: float = Field(default=4.5, ge=1.0, le=12.0)
     show_nodes: bool = False
     show_supports: bool = True
     show_loads: bool = False
