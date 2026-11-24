@@ -78,12 +78,13 @@ cd python
 .\.venv\Scripts\pytest.exe -v
 .\.venv\Scripts\ruff.exe check src tests
 
-# 5. 启动三维后处理查看器或离屏导出 PNG / MP4
-.\.venv\Scripts\python.exe -m structai.viewer ..\output\rhino_frame_3story_results.json
+# 5. 启动三维交互式 VTK 工作台 GUI（支持孤立/隐藏/剖切、截面/支座/释放/荷载手动编辑与 Undo/Redo、VTU 云图、后台求解与规范校核）或离屏导出 PNG / MP4
+.\.venv\Scripts\structai-gui.exe ..\output\rhino_frame_3story_results.json
 .\.venv\Scripts\python.exe -m structai.viewer ..\output\rhino_frame_3story_results.json --mode force_diagram --component m3 --offscreen --screenshot ..\output\viewer\m3.png
 
-# 6. 一键安装 Antigravity StructAI Hub 插件并验证 structai-mcp 工具列表
+# 6. 一键安装 Antigravity StructAI Hub 插件并验证 structai-mcp 工具列表（桌面 GUI 也可在仓库根目录运行 .\scripts\launch-gui.ps1）
 cd ..
+.\scripts\launch-gui.ps1 output\rhino_frame_3story_results.json
 .\scripts\install-plugin.ps1
 .\python\.venv\Scripts\structai-mcp.exe --list-tools
 ```

@@ -40,6 +40,9 @@ _SUBMODULE_EXPORTS: dict[str, str] = {
     "render_snapshot": "structai.viewer.render",
     "render_multiview_grid": "structai.viewer.render",
     "render_deformed_animation": "structai.viewer.render",
+    "ModelEditSession": "structai.viewer.editor",
+    "RELEASE_PRESETS": "structai.viewer.editor",
+    "RESTRAINT_PRESETS": "structai.viewer.editor",
     "StructAIViewerWindow": "structai.viewer.app",
     "launch_viewer": "structai.viewer.app",
 }
@@ -47,12 +50,15 @@ _SUBMODULE_EXPORTS: dict[str, str] = {
 _SUBMODULES = {
     "app",
     "diagrams",
+    "editor",
     "glyphs",
     "ipc",
     "picking",
     "render",
     "scene",
     "state",
+    "submodel",
+    "workbench",
 }
 
 
@@ -74,7 +80,10 @@ __all__ = [
     "CameraPreset",
     "DisplayOptions",
     "ForceComponent",
+    "ModelEditSession",
     "PickEvent",
+    "RELEASE_PRESETS",
+    "RESTRAINT_PRESETS",
     "SceneBuildResult",
     "StructAIViewerWindow",
     "ViewerCommand",

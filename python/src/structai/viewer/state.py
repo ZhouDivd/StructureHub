@@ -49,6 +49,9 @@ class ViewerFilter(BaseModel):
     section_ids: list[str] = Field(default_factory=list)
     member_ids: list[str] = Field(default_factory=list)
     area_ids: list[str] = Field(default_factory=list)
+    hidden_member_ids: list[str] = Field(default_factory=list)
+    hidden_area_ids: list[str] = Field(default_factory=list)
+    clip_box: tuple[float, float, float, float, float, float] | None = None
 
 
 class DisplayOptions(BaseModel):
@@ -202,6 +205,21 @@ def infer_area_story(
     return _match_elevation_name(max(zs), story_elevations, tol=tol)
 
 
+def _point_in_clip_box(
+    x: float,
+    y: float,
+    z: float,
+    clip_box: tuple[float, float, float, float, float, float],
+    tol: float = 1e-6,
+) -> bool:
+    xmin, xmax, ymin, ymax, zmin, zmax = clip_box
+    return (
+        (xmin - tol) <= x <= (xmax + tol)
+        and (ymin - tol) <= y <= (ymax + tol)
+        and (zmin - tol) <= z <= (zmax + tol)
+    )
+
+
 def filter_members(
     model: UsmModel,
     flt: ViewerFilter | None = None,
@@ -215,8 +233,10 @@ def filter_members(
     role_set = {r.lower() for r in flt.roles}
     sec_set = set(flt.section_ids)
     id_set = set(flt.member_ids)
+    hidden_set = set(flt.hidden_member_ids)
+    clip_box = flt.clip_box
 
-    if not (story_set or role_set or sec_set or id_set):
+    if not (story_set or role_set or sec_set or id_set or hidden_set or clip_box is not None):
         return list(model.members)
 
     elevations = story_elevations if story_elevations is not None else extract_story_elevations(model)
@@ -224,6 +244,8 @@ def filter_members(
 
     selected: list[Member] = []
     for m in model.members:
+        if m.id in hidden_set:
+            continue
         if id_set and m.id not in id_set:
             continue
         if role_set and m.role.lower() not in role_set:
@@ -234,6 +256,15 @@ def filter_members(
             st = infer_member_story(m, node_map, elevations).lower()
             if st not in story_set:
                 continue
+        if clip_box is not None:
+            ni = node_map.get(m.i_node)
+            nj = node_map.get(m.j_node)
+            if ni is not None and nj is not None:
+                mx = 0.5 * (float(ni.xyz[0]) + float(nj.xyz[0]))
+                my = 0.5 * (float(ni.xyz[1]) + float(nj.xyz[1]))
+                mz = 0.5 * (float(ni.xyz[2]) + float(nj.xyz[2]))
+                if not _point_in_clip_box(mx, my, mz, clip_box):
+                    continue
         selected.append(m)
     return selected
 
@@ -251,8 +282,10 @@ def filter_areas(
     role_set = {r.lower() for r in flt.roles}
     sec_set = set(flt.section_ids)
     id_set = set(flt.area_ids)
+    hidden_set = set(flt.hidden_area_ids)
+    clip_box = flt.clip_box
 
-    if not (story_set or role_set or sec_set or id_set):
+    if not (story_set or role_set or sec_set or id_set or hidden_set or clip_box is not None):
         return list(model.areas)
 
     elevations = story_elevations if story_elevations is not None else extract_story_elevations(model)
@@ -260,6 +293,8 @@ def filter_areas(
 
     selected: list[Area] = []
     for a in model.areas:
+        if a.id in hidden_set:
+            continue
         if id_set and a.id not in id_set:
             continue
         if role_set and a.type.lower() not in role_set:
@@ -270,6 +305,14 @@ def filter_areas(
             st = infer_area_story(a, node_map, elevations).lower()
             if st not in story_set:
                 continue
+        if clip_box is not None:
+            pts = [node_map[nid].xyz for nid in a.node_ids if nid in node_map]
+            if pts:
+                cx = sum(float(p[0]) for p in pts) / len(pts)
+                cy = sum(float(p[1]) for p in pts) / len(pts)
+                cz = sum(float(p[2]) for p in pts) / len(pts)
+                if not _point_in_clip_box(cx, cy, cz, clip_box):
+                    continue
         selected.append(a)
     return selected
 
