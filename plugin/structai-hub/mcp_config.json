@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "structai-hub": {
+      "command": "d:\\AntiGravity项目\\StructAI-Hub\\python\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "structai.mcp_server"],
+      "env": {
+        "QT_QPA_PLATFORM": "offscreen",
+        "PYTHONIOENCODING": "utf-8"
+      }
+    }
+  }
+}

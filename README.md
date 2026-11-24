@@ -17,7 +17,7 @@ StructAI Hub 采用 **“C# 强类型几何与 CSI 引擎层 + Python 有限元�
   - `structai.viewer`：基于 **VTK / PyVista + PySide6** 的统一三维后处理桌面查看器与离屏导出管线，支持模型实体拉伸、单线云图、自由明暗背景切换、弯矩/轴力/剪力包络图、模态振型动画（MP4）、近似 D/C 应力比、构件拾取与全局-局部对比（`submodel.py`）。
   - `structai.abaqus`：整体 → 局部节点内力下传与平衡检查（`handoff.py`）、三大节点参数化 **Abaqus 2025 Python 3.10** 无头模板（焊接空心球 / 圆管相贯 / H 梁-箱形柱带内隔板）、`odb_export.py`（ODB → `.vtu`）、`AbaqusJointRunner` 与 **JGJ 7-2010** 解析对比（`jgj7.py`）。
   - `structai.codes` & `structai.report`：**GB 50017-2017**（钢构件强度/整体稳定 $\varphi$/长细比）、**GB 50011**（周期比/层间位移角/扭转位移比）、**GB 50010** 混凝土设计校核（支持 ETABS 中国规范表解析与 USM 解析兜底），以及自动嵌入白底 VTK 插图与 Abaqus 节点对比的 Word (`.docx`) / Markdown 计算书生成器。
-  - 后续分阶段接入 `structai-mcp` 编排与 Antigravity 插件发布（M5）。
+  - `structai.mcp_server`（`structai-mcp`）& `plugin/structai-hub`：提供 12 个高层 MCP 编排工具（`project_status`、`rhino_export_usm`、`usm_validate`、`etabs_push`、`etabs_run_and_pull`、`viewer_open`、`viewer_render`、`viewer_get_pick`、`node_handoff`、`abaqus_node_run`、`code_check`、`build_report`），并打包为可直接安装到 Antigravity 的标准插件包（`SKILL.md` + `AGENTS.md` + `mcp_config.json` + SVG 图标）。
 
 ## 工程目录
 
@@ -45,10 +45,13 @@ StructAI-Hub/
 │  │  ├─ viewer/                            # VTK / PyVista + PySide6 三维后处理查看器、CLI 与 submodel 对比
 │  │  ├─ abaqus/                            # 节点下传、Abaqus 2025 无头模板、ODB->VTU、Runner 与 JGJ 7 校核
 │  │  ├─ codes/                             # GB 50017 / GB 50011 / GB 50010 规范校核引擎
-│  │  └─ report/                            # Word (.docx) + Markdown 结构计算书自动生成器
+│  │  ├─ report/                            # Word (.docx) + Markdown 结构计算书自动生成器
+│  │  └─ mcp_server/                        # FastMCP stdio 编排服务（structai-mcp, 12 工具）
 │  └─ tests/unit/                           # pytest 单元测试与跨语言一致性测试
+├─ plugin/structai-hub/                     # Antigravity 标准化插件包（MCP / Skill / Rules / SVG）
 ├─ scripts/
-│  └─ install-gh.ps1                        # 一键安装 StructAI.Grasshopper.gha 至 GH Libraries
+│  ├─ install-gh.ps1                        # 一键安装 StructAI.Grasshopper.gha 至 GH Libraries
+│  └─ install-plugin.ps1                    # 一键部署 structai-hub 插件至 ~/.gemini/config/plugins/
 └─ examples/
    ├─ frame_3story.3dm                      # 3 层框架样例
    ├─ wall_frame_6story.3dm                 # 6 层框剪样例
@@ -78,6 +81,11 @@ cd python
 # 5. 启动三维后处理查看器或离屏导出 PNG / MP4
 .\.venv\Scripts\python.exe -m structai.viewer ..\output\rhino_frame_3story_results.json
 .\.venv\Scripts\python.exe -m structai.viewer ..\output\rhino_frame_3story_results.json --mode force_diagram --component m3 --offscreen --screenshot ..\output\viewer\m3.png
+
+# 6. 一键安装 Antigravity StructAI Hub 插件并验证 structai-mcp 工具列表
+cd ..
+.\scripts\install-plugin.ps1
+.\python\.venv\Scripts\structai-mcp.exe --list-tools
 ```
 
 ## 里程碑进度
@@ -90,4 +98,4 @@ cd python
 | **M2** | **Phase 2** | `structai.viewer` 统一 VTK / PyVista + PySide6 三维后处理查看器（五模式、四视图、MP4 动画、拾取与 IPC） | 已完成 |
 | **M3** | **Phase 3** | `structai.abaqus` 整体 → 局部节点下传、三大 Abaqus 2025 无头模板、ODB→VTU、JGJ 7 对比与同屏回显 | 已完成 |
 | **M4** | **Phase 4** | `structai.codes` & `structai.report`（GB 50017 / GB 50011 / GB 50010 校核与 Word / Markdown 计算书） | 已完成 |
-| **M5** | Phase 5 | `structai-mcp` 编排层、Antigravity 技能打包与端到端发布（v1.0） | 计划中 |
+| **M5** | **Phase 5 (v1.0)** | `structai-mcp` 12 工具统一编排、`plugin/structai-hub` 插件打包与全链路端到端验证 | 已完成 |

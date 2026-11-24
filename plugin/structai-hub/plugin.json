@@ -1,0 +1,12 @@
+{
+  "name": "structai-hub",
+  "displayName": "StructAI Hub",
+  "version": "1.0.0",
+  "description": "Cross-software structural engineering hub integrating Rhino 9 / Grasshopper 1 modeling, ETABS 22 global analysis, VTK 3D post-processing, Abaqus 2025 headless joint FEA, GB 50017/50011/50010 code checks, and automated Word/Markdown calculation books.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "把 Rhino 当前模型推到 ETABS 计算，挑最不利节点做 Abaqus 校核并出计算书",
+    "检查当前 StructAI 工作区环境状态并校验 USM 模型的单位、局部轴与静力平衡",
+    "打开 VTK 三维后处理查看器，导出白底变形/内力云图并生成 GB 50017 结构计算书"
+  ]
+}

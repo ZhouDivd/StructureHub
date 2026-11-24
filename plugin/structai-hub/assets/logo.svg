@@ -1,0 +1,60 @@
+<svg width="128" height="128" viewBox="0 0 128 128" version="1.1" xmlns="http://www.w3.org/2000/svg" fill="none">
+  <defs>
+    <linearGradient id="trussGrad" x1="22" y1="24" x2="106" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="55%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <radialGradient id="jointGrad" cx="38%" cy="34%" r="65%">
+      <stop offset="0%" stop-color="#FED7AA"/>
+      <stop offset="35%" stop-color="#FB923C"/>
+      <stop offset="75%" stop-color="#F97316"/>
+      <stop offset="100%" stop-color="#C2410C"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Back 3D frame & spatial depth chords -->
+  <g stroke="#0369A1" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="22" y1="48" x2="64" y2="24"/>
+    <line x1="64" y1="24" x2="106" y2="48"/>
+    <line x1="22" y1="48" x2="22" y2="84"/>
+    <line x1="106" y1="48" x2="106" y2="84"/>
+    <line x1="22" y1="84" x2="64" y2="108"/>
+    <line x1="64" y1="108" x2="106" y2="84"/>
+  </g>
+
+  <!-- Secondary back cross-brace -->
+  <line x1="22" y1="48" x2="106" y2="48" stroke="#0284C7" stroke-width="3" stroke-linecap="round" opacity="0.7"/>
+
+  <!-- Foreground 3D space-truss chords converging to critical joint -->
+  <g stroke="url(#trussGrad)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="64" y1="24" x2="64" y2="62"/>
+    <line x1="22" y1="48" x2="64" y2="62"/>
+    <line x1="106" y1="48" x2="64" y2="62"/>
+    <line x1="22" y1="84" x2="64" y2="62"/>
+    <line x1="106" y1="84" x2="64" y2="62"/>
+    <line x1="64" y1="108" x2="64" y2="62"/>
+  </g>
+
+  <!-- Crisp inner highlight strokes on foreground diagonals -->
+  <g stroke="#7DD3FC" stroke-width="1.6" stroke-linecap="round" opacity="0.85">
+    <line x1="22" y1="48" x2="64" y2="62"/>
+    <line x1="106" y1="48" x2="64" y2="62"/>
+    <line x1="64" y1="24" x2="64" y2="62"/>
+  </g>
+
+  <!-- Perimeter structural nodes -->
+  <g fill="#0284C7" stroke="#BAE6FD" stroke-width="2">
+    <circle cx="64" cy="24" r="5.5"/>
+    <circle cx="106" cy="48" r="5.5"/>
+    <circle cx="106" cy="84" r="5.5"/>
+    <circle cx="64" cy="108" r="5.5"/>
+    <circle cx="22" cy="84" r="5.5"/>
+    <circle cx="22" cy="48" r="5.5"/>
+  </g>
+
+  <!-- Critical joint FEA stress halo & orange/coral sphere -->
+  <circle cx="64" cy="62" r="17" stroke="#FB923C" stroke-width="2" stroke-dasharray="4 3" opacity="0.9"/>
+  <circle cx="64" cy="62" r="11.5" fill="url(#jointGrad)" stroke="#9A3412" stroke-width="1.5"/>
+  <circle cx="60" cy="57.5" r="3" fill="#FFF7ED" opacity="0.9"/>
+</svg>
