@@ -31,6 +31,7 @@ from structai.report.markdown_report import (
     top_rc_checks,
     top_steel_checks,
 )
+from structai.run_manifest import RunManifest, manifest_table_rows
 from structai.usm import UsmModel
 
 _FONT_NAME = "微软雅黑"
@@ -806,6 +807,24 @@ def _add_figures_section(doc: Document, image_paths: dict[str, str | Path] | Non
         )
 
 
+def _add_run_manifest_section(doc: Document, manifest: RunManifest) -> None:
+    """Append the run-traceability appendix (inputs/outputs sha256, solver, equilibrium)."""
+    doc.add_heading("附录 A 运行溯源（Run Traceability）", level=1)
+    _add_styled_table(
+        doc,
+        ["溯源项", "内容"],
+        manifest_table_rows(manifest),
+        font_size_pt=8.5,
+    )
+    _add_styled_paragraph(
+        doc,
+        "本附录将本计算书与一次具体求解运行一一对应；模型内容以 sha256 指纹为准，"
+        "指纹不一致即表示计算书与当前模型不再匹配。",
+        size_pt=9.0,
+        color=_TEXT_MUTED,
+    )
+
+
 def build_docx_report(
     model: UsmModel,
     code_report: CodeCheckReport,
@@ -814,6 +833,7 @@ def build_docx_report(
     image_paths: dict[str, str | Path] | None = None,
     jgj7_report: Jgj7ComparisonReport | None = None,
     title: str = "",
+    run_manifest: RunManifest | None = None,
 ) -> Path:
     """Generate a Chinese Word (.docx) structural engineering calculation book."""
     out = Path(output_path)
@@ -829,6 +849,8 @@ def build_docx_report(
     _add_exceedances_section(doc, code_report)
     _add_jgj7_section(doc, jgj7_report)
     _add_figures_section(doc, image_paths)
+    if run_manifest is not None:
+        _add_run_manifest_section(doc, run_manifest)
 
     doc.save(str(out))
     return out

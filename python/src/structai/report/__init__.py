@@ -11,6 +11,7 @@ from structai.abaqus.jgj7 import Jgj7ComparisonReport
 from structai.codes.models import CodeCheckReport, StructureSystem
 from structai.report.docx_report import build_docx_report
 from structai.report.markdown_report import build_markdown_report, resolve_report_title
+from structai.run_manifest import RunManifest, load_manifest
 from structai.usm import UsmModel
 
 _UNSAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\s]+')
@@ -124,12 +125,23 @@ def generate_calculation_book(
     auto_render: bool = True,
     background_color: str = "white",
     title: str = "",
+    run_manifest: RunManifest | str | Path | None = None,
 ) -> ReportBundle:
-    """Run code checks (if omitted), render figures, and export both .md and .docx books."""
+    """Run code checks (if omitted), render figures, and export both .md and .docx books.
+
+    ``run_manifest`` optionally links the book to a specific solver run; pass either a
+    :class:`RunManifest` or a path to a ``*_run_manifest.json`` file.
+    """
     if code_report is None:
         from structai.codes import run_code_checks
 
         code_report = run_code_checks(model)
+
+    resolved_manifest: RunManifest | None
+    if run_manifest is None or isinstance(run_manifest, RunManifest):
+        resolved_manifest = run_manifest
+    else:
+        resolved_manifest = load_manifest(run_manifest)
 
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -160,6 +172,7 @@ def generate_calculation_book(
         image_paths=image_paths or None,
         jgj7_report=jgj7_report,
         title=resolved_title,
+        run_manifest=resolved_manifest,
     )
     docx_path = build_docx_report(
         model,
@@ -168,6 +181,7 @@ def generate_calculation_book(
         image_paths=image_paths or None,
         jgj7_report=jgj7_report,
         title=resolved_title,
+        run_manifest=resolved_manifest,
     )
 
     return ReportBundle(

@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 import pyvista as pv
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QColor
 from PySide6.QtWidgets import (
     QApplication,
@@ -41,7 +41,9 @@ from PySide6.QtWidgets import (
 )
 
 from structai.usm import UsmModel, UsmResults, load_usm
+from structai.viewer.edit_actions import EditActionsMixin
 from structai.viewer.editor import ModelEditSession
+from structai.viewer.solve_actions import SolveActionsMixin
 from structai.viewer.state import (
     CameraPreset,
     DisplayOptions,
@@ -58,7 +60,8 @@ from structai.viewer.state import (
     resolve_background_color,
     resolve_default_case,
 )
-from structai.viewer.workbench import BackgroundTaskWorker, ManualOpsPanel
+from structai.viewer.tasks import TaskController
+from structai.viewer.workbench import ManualOpsPanel
 
 _DARK_ENGINEERING_QSS = """
 QMainWindow, QWidget {
@@ -314,6 +317,13 @@ _ROLE_OPTIONS: list[tuple[str, str]] = [
     ("slab", "楼板 Slab"),
 ]
 
+# Display labels for the Abaqus VTU scalars the submodel view understands.
+_VTU_SCALAR_LABELS: dict[str, tuple[str, str]] = {
+    "Mises_MPa": ("Mises 应力", "MPa"),
+    "U_mag_mm": ("位移幅值", "mm"),
+    "PEEQ": ("等效塑性应变", ""),
+}
+
 _TOGGLE_SPECS: list[tuple[str, str]] = [
     ("show_extruded_sections", "截面拉伸"),
     ("single_line_contours", "云图单线图"),
@@ -418,7 +428,7 @@ def _infer_actor_kind(actor_name: str) -> str:
     return actor_name
 
 
-class StructAIViewerWindow(QMainWindow):
+class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
     """Interactive PySide6 + VTK/PyVista 3D structural viewer window."""
 
     def __init__(
@@ -458,10 +468,13 @@ class StructAIViewerWindow(QMainWindow):
         self.edit_session: ModelEditSession | None = None
         self._selected_object: tuple[str, str] | None = None
         self._vtu_active_path: Path | None = None
+        self._legend_overlay: Any | None = None
+        self._vtu_legend_spec: Any | None = None
         self._last_code_report: Any | None = None
         self._last_handoff_path: Path | None = None
         self._last_abaqus_result: Any | None = None
-        self._active_workers: list[BackgroundTaskWorker] = []
+        self._active_workers: list[Any] = []  # legacy alias for tests / plugins
+        self._tasks = TaskController(self)
 
         self.camera_actions: dict[CameraPreset, QAction] = {}
         self.toggle_actions: dict[str, QAction] = {}
@@ -480,6 +493,15 @@ class StructAIViewerWindow(QMainWindow):
         self._build_log_dock()
         self._wire_workbench_signals()
         self.setStatusBar(QStatusBar(self))
+        self._tasks.busyChanged.connect(self._on_task_busy_changed)
+        self._tasks.taskFailed.connect(
+            lambda label, err: self.log_message(f"{label} failed: {err}")
+        )
+        self._tasks.taskCancelled.connect(lambda label: self.log_message(f"{label} cancelled"))
+        self._tasks.taskRejected.connect(
+            lambda label: self.log_message(f"{label} 未启动：已有后台任务在运行")
+        )
+        self._install_task_actions()
         self._sync_controls_from_options()
         self._sync_filter_widgets()
 
@@ -654,6 +676,7 @@ class StructAIViewerWindow(QMainWindow):
         root_layout.addWidget(strip)
 
         viewport_container = QWidget(central)
+        self._viewport_container = viewport_container
         vp_layout = QVBoxLayout(viewport_container)
         vp_layout.setContentsMargins(0, 0, 0, 0)
 
@@ -674,8 +697,61 @@ class StructAIViewerWindow(QMainWindow):
             vp_layout.addWidget(self.plotter.interactor)
             self._install_vtk_pick_observer()
 
+        if not self._headless:
+            self._install_legend_overlay(viewport_container)
+
         root_layout.addWidget(viewport_container, stretch=1)
         self.setCentralWidget(central)
+
+    # -- colour legend --------------------------------------------------------
+
+    def _install_legend_overlay(self, container: QWidget) -> None:
+        """Attach the click-through legend card to the viewport container."""
+        overlay_mod = _import_optional("structai.viewer.legend_overlay")
+        if overlay_mod is None or not hasattr(overlay_mod, "create_legend_overlay"):
+            return
+        try:
+            overlay = overlay_mod.create_legend_overlay(container)
+        except Exception as exc:  # pragma: no cover - degraded GUI
+            self.log_message(f"Legend overlay unavailable: {exc}")
+            return
+        self._legend_overlay = overlay
+        container.installEventFilter(self)
+        overlay.setGeometry(container.rect())
+
+    def _legend_theme(self) -> str:
+        bg_hex = resolve_background_color(self._options.background_color)
+        return "light" if is_light_background(bg_hex) else "dark"
+
+    def _current_legend_spec(self) -> Any:
+        """Legend spec for whatever the viewport is currently showing."""
+        legend_mod = _import_optional("structai.viewer.legend")
+        if legend_mod is None:
+            return None
+        if self._vtu_active_path is not None and self._vtu_legend_spec is not None:
+            return self._vtu_legend_spec
+        if self._scene is None:
+            return None
+        return legend_mod.resolve_legend_spec(self._scene, self._options)
+
+    def _update_legend_overlay(self) -> None:
+        if self._legend_overlay is None:
+            return
+        self._legend_overlay.set_legend(self._current_legend_spec(), theme=self._legend_theme())
+
+    def eventFilter(self, obj: Any, event: Any) -> bool:  # noqa: N802 - Qt naming
+        if (
+            self._legend_overlay is not None
+            and obj is getattr(self, "_viewport_container", None)
+            and event.type() == QEvent.Type.Resize
+        ):
+            self._legend_overlay.setGeometry(obj.rect())
+        return super().eventFilter(obj, event)
+
+    def resizeEvent(self, event: Any) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        if self._legend_overlay is not None and self._viewport_container is not None:
+            self._legend_overlay.setGeometry(self._viewport_container.rect())
 
     def _build_filter_dock(self) -> None:
         self.filter_dock = QDockWidget("模型过滤 / Filter", self)
@@ -957,6 +1033,7 @@ class StructAIViewerWindow(QMainWindow):
             self._scene = None
             self.plotter.clear()
             self._update_summary_card(None)
+            self._update_legend_overlay()
             return None
 
         scene_mod = _import_optional("structai.viewer.scene")
@@ -989,6 +1066,7 @@ class StructAIViewerWindow(QMainWindow):
 
         self._update_summary_card(scene)
         self._update_status_bar(scene)
+        self._update_legend_overlay()
         self._emit_ipc_state()
         return scene
 
@@ -997,7 +1075,23 @@ class StructAIViewerWindow(QMainWindow):
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         self.plotter.render()
-        self.plotter.screenshot(str(out))
+        image = np.asarray(self.plotter.screenshot(return_img=True))
+
+        legend_mod = _import_optional("structai.viewer.legend")
+        spec = self._current_legend_spec()
+        if legend_mod is not None and spec is not None:
+            image = legend_mod.draw_legend_pil(
+                image,
+                spec,
+                theme=self._legend_theme(),
+                position="top-right",
+                top_inset=18,
+                bottom_inset=18,
+            )
+
+        from PIL import Image as _PILImage
+
+        _PILImage.fromarray(np.ascontiguousarray(image)).save(str(out))
         return out
 
     def handle_pick_event(self, event: PickEvent) -> None:
@@ -1047,11 +1141,25 @@ class StructAIViewerWindow(QMainWindow):
                 )
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """Cleanly shut down timers, background workers, IPC bridge, and VTK plotter."""
-        for worker in list(self._active_workers):
-            if worker.isRunning():
-                worker.quit()
-                worker.wait(2000)
+        """Cancel background tasks, shut down timers/IPC/VTK, and never kill a live solver silently."""
+        stopped = self._tasks.shutdown(2000)
+        if not stopped:
+            label = self._tasks.current_label or "后台任务"
+            self.log_message(f"{label} 仍在运行，求解子进程无法安全中断")
+            if self._headless:
+                event.ignore()
+                return
+            answer = QMessageBox.question(
+                self,
+                "后台任务仍在运行",
+                f"{label} 尚未结束（商业软件求解进程无法安全中断）。\n"
+                "是否放弃等待并关闭窗口？关闭后可在日志目录继续查看该次运行。",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
         if self._ipc_timer is not None:
             self._ipc_timer.stop()
         if self._ipc_bridge is not None:
@@ -1538,115 +1646,11 @@ class StructAIViewerWindow(QMainWindow):
                     pass
         return center
 
-    def focus_object(self, object_type: str = "", object_id: str = "") -> bool:
-        """Select, highlight, inspect, and focus the camera on a structural object."""
-        if self._model is None or not object_id:
-            return False
-        target_id = object_id.strip()
-        resolved_type = object_type.strip().lower()
-        if not resolved_type:
-            if any(m.id == target_id for m in self._model.members):
-                resolved_type = "member"
-            elif any(n.id == target_id for n in self._model.nodes):
-                resolved_type = "node"
-            elif any(a.id == target_id for a in self._model.areas):
-                resolved_type = "area"
-            else:
-                return False
 
-        center = self._render_focus_highlight(resolved_type, target_id, move_camera=True)
-        if center is None:
-            return False
 
-        story = ""
-        role = ""
-        section_id = ""
-        material_id = ""
-        metrics: dict[str, float | str] = {}
-        if resolved_type == "member":
-            mem = next(m for m in self._model.members if m.id == target_id)
-            role = mem.role
-            section_id = mem.section_id
-            sec = next((s for s in self._model.sections if s.id == mem.section_id), None)
-            material_id = sec.material_id if sec else ""
-            node_map = {n.id: n for n in self._model.nodes}
-            p1 = np.asarray(node_map[mem.i_node].xyz, dtype=np.float64)
-            p2 = np.asarray(node_map[mem.j_node].xyz, dtype=np.float64)
-            metrics["length_m"] = float(np.linalg.norm(p2 - p1))
-        elif resolved_type == "node":
-            role = "joint"
-            node = next(n for n in self._model.nodes if n.id == target_id)
-            metrics["restrained"] = "Yes" if any(node.restraint) else "No"
-        elif resolved_type == "area":
-            area = next(a for a in self._model.areas if a.id == target_id)
-            role = area.type
-            section_id = area.section_id or ""
-            material_id = area.material_id
-            metrics["thickness_m"] = float(area.thickness)
 
-        evt = PickEvent(
-            object_type=resolved_type,  # type: ignore[arg-type]
-            object_id=target_id,
-            label=target_id,
-            role=role,
-            section_id=section_id,
-            material_id=material_id,
-            story=story,
-            world_point=center,
-            metrics=metrics,
-        )
-        self.handle_pick_event(evt)
-        self.log_message(f"Focused {resolved_type} '{target_id}'.")
-        return True
 
-    def _selected_member_ids(self) -> list[str]:
-        if self._last_pick is not None and self._last_pick.object_type == "member":
-            return [self._last_pick.object_id]
-        typed = self.workbench_panel.search_edit.text().strip() if hasattr(self, "workbench_panel") else ""
-        if typed and self._model is not None and any(m.id == typed for m in self._model.members):
-            return [typed]
-        return []
 
-    def _selected_node_ids(self) -> list[str]:
-        if self._last_pick is not None and self._last_pick.object_type == "node":
-            return [self._last_pick.object_id]
-        typed = self.workbench_panel.search_edit.text().strip() if hasattr(self, "workbench_panel") else ""
-        if typed and self._model is not None and any(n.id == typed for n in self._model.nodes):
-            return [typed]
-        return []
-
-    def isolate_selected(self) -> SceneBuildResult | None:
-        """Show only the currently selected member or area."""
-        if self._last_pick is None or self._last_pick.object_type not in ("member", "area"):
-            return None
-        if self._last_pick.object_type == "member":
-            self._filter.member_ids = [self._last_pick.object_id]
-            self._filter.area_ids = ["__NONE__"]
-        else:
-            self._filter.area_ids = [self._last_pick.object_id]
-            self._filter.member_ids = ["__NONE__"]
-        self.log_message(f"Isolated {self._last_pick.object_type} '{self._last_pick.object_id}'.")
-        return self.refresh_scene()
-
-    def hide_selected(self) -> SceneBuildResult | None:
-        """Hide the currently selected member or area from the viewport."""
-        if self._last_pick is None or self._last_pick.object_type not in ("member", "area"):
-            return None
-        if self._last_pick.object_type == "member":
-            if self._last_pick.object_id not in self._filter.hidden_member_ids:
-                self._filter.hidden_member_ids.append(self._last_pick.object_id)
-        else:
-            if self._last_pick.object_id not in self._filter.hidden_area_ids:
-                self._filter.hidden_area_ids.append(self._last_pick.object_id)
-        self.log_message(f"Hid {self._last_pick.object_type} '{self._last_pick.object_id}'.")
-        self.handle_pick_event(PickEvent())
-        return self.refresh_scene()
-
-    def show_all_objects(self) -> SceneBuildResult | None:
-        """Clear isolation, hidden lists, and clip box to restore full visibility."""
-        self._on_reset_filter()
-        self.log_message("Restored visibility of all structural objects.")
-        return self._scene
 
     def set_clip_box(
         self,
@@ -1656,113 +1660,12 @@ class StructAIViewerWindow(QMainWindow):
         self._filter = self._filter.model_copy(update={"clip_box": clip_box})
         return self.refresh_scene()
 
-    def apply_section_to_selected(
-        self,
-        section_spec: str,
-        role: str | None = None,
-        *,
-        member_ids: list[str] | None = None,
-    ) -> bool:
-        """Assign a section (and optionally role) to selected or explicit members."""
-        if self.edit_session is None:
-            return False
-        targets = member_ids if member_ids is not None else self._selected_member_ids()
-        if not targets:
-            self.log_message("No member selected for section assignment.")
-            return False
-        changed = self.edit_session.assign_member_section(targets, section_spec)
-        if role:
-            self.edit_session.assign_member_role(targets, role)
-        if changed > 0:
-            self._sync_after_model_edit(
-                f"Assigned section '{section_spec}' to {changed} member(s)."
-            )
-            return True
-        return False
 
-    def apply_restraint_to_selected(
-        self,
-        restraint: tuple[bool, bool, bool, bool, bool, bool],
-        *,
-        node_ids: list[str] | None = None,
-    ) -> bool:
-        """Assign 6-DOF nodal support restraints to selected or explicit nodes."""
-        if self.edit_session is None:
-            return False
-        targets = node_ids if node_ids is not None else self._selected_node_ids()
-        if not targets:
-            self.log_message("No node selected for restraint assignment.")
-            return False
-        changed = self.edit_session.assign_node_restraint(targets, restraint)
-        if changed > 0:
-            self._sync_after_model_edit(f"Updated support restraint on {changed} node(s).")
-            return True
-        return False
 
-    def apply_releases_to_selected(
-        self,
-        releases_i: tuple[bool, ...],
-        releases_j: tuple[bool, ...],
-        *,
-        member_ids: list[str] | None = None,
-    ) -> bool:
-        """Assign member end-release 6-DOF flags to selected or explicit members."""
-        if self.edit_session is None:
-            return False
-        targets = member_ids if member_ids is not None else self._selected_member_ids()
-        if not targets:
-            self.log_message("No member selected for end release assignment.")
-            return False
-        changed = self.edit_session.assign_member_releases(targets, releases_i, releases_j)
-        if changed > 0:
-            self._sync_after_model_edit(f"Updated end releases on {changed} member(s).")
-            return True
-        return False
 
-    def apply_point_load_to_selected(
-        self,
-        pattern: str,
-        forces: tuple[float, ...],
-        *,
-        node_id: str | None = None,
-    ) -> bool:
-        """Apply a nodal ``PointLoad`` (kN) to the selected or explicit node."""
-        if self.edit_session is None:
-            return False
-        targets = [node_id] if node_id is not None else self._selected_node_ids()
-        if not targets or not targets[0]:
-            self.log_message("No node selected for point load assignment.")
-            return False
-        self.edit_session.add_point_load(targets[0], pattern, forces)
-        self._sync_after_model_edit(f"Applied point load ({pattern}) on node '{targets[0]}'.")
-        return True
 
-    def undo_edit(self) -> bool:
-        """Undo the latest manual model edit in ``ModelEditSession``."""
-        if self.edit_session is None or not self.edit_session.undo():
-            return False
-        self._sync_after_model_edit("Undid last model edit.")
-        return True
 
-    def redo_edit(self) -> bool:
-        """Redo a previously undone manual model edit in ``ModelEditSession``."""
-        if self.edit_session is None or not self.edit_session.redo():
-            return False
-        self._sync_after_model_edit("Redid model edit.")
-        return True
 
-    def save_model(self, path: str | Path | None = None) -> Path:
-        """Save the current edited USM model to disk and return the saved path."""
-        if self.edit_session is None:
-            raise RuntimeError("No active model loaded to save.")
-        target = Path(path) if path is not None else self._model_path
-        if target is None:
-            raise ValueError("Specify an output path to save the USM model.")
-        saved = self.edit_session.save(target)
-        self._model_path = saved
-        self._update_window_title()
-        self.log_message(f"Saved USM model to {saved}")
-        return saved
 
     def run_code_check_interactive(self) -> Any:
         """Run GB 50017 / GB 50011 / GB 50010 code checks and populate the workbench table."""
@@ -1814,98 +1717,52 @@ class StructAIViewerWindow(QMainWindow):
                 cmap=cmap,
                 show_edges=True,
                 edge_color="#64748b" if light_bg else "#1e293b",
-                scalar_bar_args={
-                    "title": chosen_scalar,
-                    "color": "#0f172a" if light_bg else "#e2e8f0",
-                    "vertical": True,
-                },
+                show_scalar_bar=False,
                 name="vtu_submodel",
             )
+            try:
+                lo, hi = mesh_disp.get_data_range(chosen_scalar)
+            except Exception:  # pragma: no cover - defensive
+                lo, hi = 0.0, 1.0
+            legend_mod = _import_optional("structai.viewer.legend")
+            if legend_mod is not None and hasattr(legend_mod, "build_continuous_spec"):
+                title, unit = _VTU_SCALAR_LABELS.get(chosen_scalar, (chosen_scalar, ""))
+                self._vtu_legend_spec = legend_mod.build_continuous_spec(
+                    title=title,
+                    unit=unit,
+                    vmin=float(lo),
+                    vmax=float(hi),
+                    cmap=cmap,
+                )
         else:
             self.plotter.add_mesh(mesh_disp, show_edges=True, name="vtu_submodel")
+            self._vtu_legend_spec = None
 
         self.plotter.add_axes()
         self.plotter.reset_camera()
         self._vtu_active_path = Path(vtu_path)
         self.workbench_panel.exit_vtu_btn.setEnabled(True)
+        self._update_legend_overlay()
         self.log_message(f"Loaded Abaqus VTU '{self._vtu_active_path.name}' ({chosen_scalar or 'geometry'}).")
         return True
 
     def exit_vtu_mode(self) -> None:
         """Return from local Abaqus VTU view back to the global USM structural scene."""
         self._vtu_active_path = None
+        self._vtu_legend_spec = None
         self.workbench_panel.exit_vtu_btn.setEnabled(False)
         self.refresh_scene()
         self.log_message("Returned to global USM model view.")
 
     # Workbench UI slots
-    def _on_locate_clicked(self) -> None:
-        target = self.workbench_panel.search_edit.text().strip()
-        if target and not self.focus_object("", target):
-            self.log_message(f"Object ID '{target}' not found in model.")
 
-    def _on_apply_section_clicked(self) -> None:
-        sec_text = self.workbench_panel.edit_section_combo.currentText().strip()
-        role_val = str(self.workbench_panel.edit_role_combo.currentData() or "") or None
-        try:
-            self.apply_section_to_selected(sec_text, role=role_val)
-        except Exception as exc:
-            self.log_message(f"Section assign error: {exc}")
 
-    def _on_apply_restraint_clicked(self) -> None:
-        self.apply_restraint_to_selected(self.workbench_panel.current_restraint_dof6())
 
-    def _on_apply_release_clicked(self) -> None:
-        ri, rj = self.workbench_panel.current_release_pair()
-        self.apply_releases_to_selected(ri, rj)
 
-    def _on_apply_load_clicked(self) -> None:
-        pat = self.workbench_panel.load_pattern_combo.currentText().strip() or "DEAD"
-        forces = (
-            float(self.workbench_panel.fx_spin.value()),
-            float(self.workbench_panel.fy_spin.value()),
-            float(self.workbench_panel.fz_spin.value()),
-            0.0,
-            0.0,
-            0.0,
-        )
-        self.apply_point_load_to_selected(pat, forces)
 
-    def _on_clear_load_clicked(self) -> None:
-        if self.edit_session is None:
-            return
-        targets = self._selected_node_ids()
-        if not targets:
-            self.log_message("No node selected to clear loads.")
-            return
-        removed = self.edit_session.clear_node_loads(targets[0])
-        if removed > 0:
-            self._sync_after_model_edit(f"Cleared {removed} load(s) on '{targets[0]}'.")
 
-    def _on_validate_clicked(self) -> None:
-        if self.edit_session is None:
-            return
-        issues = self.edit_session.validate()
-        if not issues:
-            self.log_message("USM validation passed: 0 issues.")
-        else:
-            self.log_message(f"USM validation found {len(issues)} issue(s): {issues[0]}")
 
-    def _on_save_usm_action(self) -> None:
-        if self._model_path is None:
-            self._on_save_as_dialog()
-            return
-        self.save_model(self._model_path)
 
-    def _on_save_as_dialog(self) -> None:
-        if self.edit_session is None:
-            return
-        start_dir = str(self._model_path) if self._model_path is not None else "edited_model.json"
-        path_str, _ = QFileDialog.getSaveFileName(
-            self, "保存 USM 模型", start_dir, "USM JSON (*.json)"
-        )
-        if path_str:
-            self.save_model(path_str)
 
     def _on_open_vtu_dialog(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
@@ -1966,134 +1823,6 @@ class StructAIViewerWindow(QMainWindow):
         self._options.area_opacity = float(self.workbench_panel.area_opacity_slider.value()) / 100.0
         self.refresh_scene()
 
-    def _launch_background_task(
-        self,
-        label: str,
-        fn: Any,
-        on_success: Any,
-    ) -> None:
-        self.log_message(f"Starting {label}...")
-        worker = BackgroundTaskWorker(fn, self)
-        self._active_workers.append(worker)
-
-        def _cleanup() -> None:
-            if worker in self._active_workers:
-                self._active_workers.remove(worker)
-            worker.deleteLater()
-
-        worker.succeeded.connect(lambda res: (on_success(res), _cleanup()))
-        worker.failed.connect(lambda err: (self.log_message(f"{label} failed: {err}"), _cleanup()))
-        worker.start()
-
-    def _ensure_saved_usm_path(self) -> Path:
-        if self._model is None:
-            raise RuntimeError("No USM model loaded.")
-        out = self._model_path or Path(r"C:\Temp\structai_run\workbench_input.json")
-        if self.edit_session is not None and (self.edit_session.dirty or self._model_path is None):
-            out = self.save_model(out)
-        return out
-
-    def _on_run_etabs_clicked(self) -> None:
-        try:
-            usm_in = self._ensure_saved_usm_path()
-        except Exception as exc:
-            self.log_message(f"ETABS solve aborted: {exc}")
-            return
-        usm_out = usm_in.with_name(f"{usm_in.stem}_results.json")
-
-        def _task() -> tuple[Path, Any]:
-            from structai.runners import EtabsCliRunner
-
-            summary = EtabsCliRunner().run(usm_in, usm_out)
-            return usm_out, summary
-
-        def _done(payload: tuple[Path, Any]) -> None:
-            out_path, summary = payload
-            self.load_model(load_usm(out_path), path=out_path)
-            eq_ok = getattr(summary.equilibrium, "all_balanced", "N/A")
-            self.log_message(f"ETABS solve completed -> {out_path} (equilibrium ok={eq_ok})")
-
-        self._launch_background_task("ETABS analysis", _task, _done)
-
-    def _on_handoff_clicked(self) -> None:
-        if self._model is None:
-            return
-        from structai.abaqus import extract_joint_handoff, save_handoff_spec, select_critical_joint
-
-        target_node = (
-            self._last_pick.object_id
-            if (self._last_pick is not None and self._last_pick.object_type == "node")
-            else select_critical_joint(self._model, self._options.case_name)
-        )
-        spec = extract_joint_handoff(self._model, target_node, self._options.case_name)
-        out_dir = (self._model_path.parent if self._model_path else Path("output")) / "abaqus"
-        handoff_path = save_handoff_spec(spec, out_dir / f"handoff_{spec.node_id}.json")
-        self._last_handoff_path = handoff_path
-        self.focus_object("node", spec.node_id)
-        self.log_message(
-            f"Joint handoff '{spec.node_id}' ({spec.joint_type.value}) "
-            f"residual={spec.equilibrium.residual_force_ratio:.2e} -> {handoff_path}"
-        )
-
-    def _on_run_abaqus_clicked(self) -> None:
-        if self._model is None:
-            return
-        from structai.abaqus import (
-            AbaqusJointRunner,
-            extract_joint_handoff,
-            select_critical_joint,
-        )
-
-        target_node = (
-            self._last_pick.object_id
-            if (self._last_pick is not None and self._last_pick.object_type == "node")
-            else select_critical_joint(self._model, self._options.case_name)
-        )
-        spec = extract_joint_handoff(self._model, target_node, self._options.case_name)
-        out_dir = (
-            (self._model_path.parent if self._model_path else Path("output"))
-            / "abaqus"
-            / f"{spec.node_id}_{spec.case_name}"
-        )
-
-        def _task() -> Any:
-            return AbaqusJointRunner().run(spec, out_dir)
-
-        def _done(res: Any) -> None:
-            self._last_abaqus_result = res
-            self.load_vtu_file(res.vtu_path, scalar="Mises_MPa")
-            self.log_message(
-                f"Abaqus 2025 converged in {res.elapsed_s:.1f}s: "
-                f"max_mises={res.summary.max_mises_mpa:.1f} MPa"
-            )
-
-        self._launch_background_task(f"Abaqus 2025 solve ({spec.node_id})", _task, _done)
-
-    def _on_build_report_clicked(self) -> None:
-        if self._model is None:
-            return
-        out_dir = (self._model_path.parent if self._model_path else Path("output")) / "reports"
-        model_snap = self._model.model_copy(deep=True)
-        code_rep = self._last_code_report
-        abq_res = self._last_abaqus_result
-        jgj7 = getattr(abq_res, "jgj7_report", None) if abq_res is not None else None
-
-        def _task() -> Any:
-            from structai.report import generate_calculation_book
-
-            return generate_calculation_book(
-                model_snap,
-                out_dir,
-                code_report=code_rep,
-                jgj7_report=jgj7,
-                auto_render=True,
-                background_color="white",
-            )
-
-        def _done(bundle: Any) -> None:
-            self.log_message(f"Calculation book saved: {bundle.docx_path}")
-
-        self._launch_background_task("Calculation book export", _task, _done)
 
     # ------------------------------------------------------------------
     # Optional IPC Integration

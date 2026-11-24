@@ -4,12 +4,23 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from pathlib import Path
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from structai.run_manifest import (
+    finalize_manifest,
+    manifest_path_for,
+    start_manifest,
+    utc_now_iso,
+    write_manifest,
+)
 from structai.usm.schema import ModalResult, ReactionResult, UsmModel, load_usm
 from structai.usm.validate import assert_valid_usm
+
+_ETABS_SOLVER = "ETABS 22"
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 _REL_EXE_CANDIDATES = (
@@ -104,6 +115,53 @@ def _parse_summary_json(stdout: str, cmd: list[str]) -> EtabsRunSummary:
     )
 
 
+def _equilibrium_dict(summary: EtabsRunSummary | None) -> dict[str, Any]:
+    eq = summary.equilibrium if summary is not None else None
+    if eq is None:
+        return {}
+    return {
+        "kind": "etabs_static_equilibrium",
+        "all_passed": bool(eq.all_passed),
+        "max_relative_error": max((c.max_relative_error for c in eq.cases), default=0.0),
+        "case_count": len(eq.cases),
+        "tolerance": max((c.tolerance for c in eq.cases), default=0.0),
+    }
+
+
+def _emit_manifest(
+    *,
+    action: str,
+    started_utc: str,
+    elapsed_s: float,
+    inputs: list[str | Path],
+    outputs: list[str | Path],
+    output_anchor: str | Path,
+    model: UsmModel | None = None,
+    summary: EtabsRunSummary | None = None,
+    status: Literal["succeeded", "failed"] = "succeeded",
+    error: str = "",
+) -> Path:
+    """Write the traceability manifest beside the run's primary output artifact."""
+    manifest = start_manifest(
+        "structai-etabs",
+        action,
+        _ETABS_SOLVER,
+        "kN_m_C",
+        started_utc=started_utc,
+    )
+    finalize_manifest(
+        manifest,
+        inputs=inputs,
+        outputs=outputs,
+        model=model,
+        equilibrium=_equilibrium_dict(summary),
+        status=status,
+        error=error,
+        elapsed_s=elapsed_s,
+    )
+    return write_manifest(manifest, manifest_path_for(output_anchor))
+
+
 class EtabsCliRunner:
     """Invoke the compiled C# ``structai-etabs.exe`` CLI safely from Python."""
 
@@ -128,7 +186,32 @@ class EtabsCliRunner:
         if keep_open:
             cmd.append("--keep-open")
         cmd.append("--json")
-        return self._invoke(cmd, timeout_s=timeout_s)
+        started_utc = utc_now_iso()
+        t0 = time.perf_counter()
+        try:
+            summary = self._invoke(cmd, timeout_s=timeout_s)
+        except Exception as exc:
+            _emit_manifest(
+                action="push",
+                started_utc=started_utc,
+                elapsed_s=time.perf_counter() - t0,
+                inputs=[Path(usm_path)],
+                outputs=[],
+                output_anchor=Path(edb_path),
+                status="failed",
+                error=str(exc)[:800],
+            )
+            raise
+        _emit_manifest(
+            action="push",
+            started_utc=started_utc,
+            elapsed_s=time.perf_counter() - t0,
+            inputs=[Path(usm_path)],
+            outputs=[Path(edb_path)],
+            output_anchor=Path(edb_path),
+            summary=summary,
+        )
+        return summary
 
     def run(
         self,
@@ -154,9 +237,38 @@ class EtabsCliRunner:
             cmd.append("--assert-equilibrium")
         cmd.append("--json")
 
-        summary = self._invoke(cmd, timeout_s=timeout_s)
-        model = load_usm(output_usm_path)
-        assert_valid_usm(model)
+        started_utc = utc_now_iso()
+        t0 = time.perf_counter()
+        try:
+            summary = self._invoke(cmd, timeout_s=timeout_s)
+            model = load_usm(output_usm_path)
+            assert_valid_usm(model)
+        except Exception as exc:
+            _emit_manifest(
+                action="run",
+                started_utc=started_utc,
+                elapsed_s=time.perf_counter() - t0,
+                inputs=[Path(usm_path)],
+                outputs=[],
+                output_anchor=Path(output_usm_path),
+                status="failed",
+                error=str(exc)[:800],
+            )
+            raise
+
+        outputs = [Path(output_usm_path)]
+        if edb_path is not None:
+            outputs.append(Path(edb_path))
+        _emit_manifest(
+            action="run",
+            started_utc=started_utc,
+            elapsed_s=time.perf_counter() - t0,
+            inputs=[Path(usm_path)],
+            outputs=outputs,
+            output_anchor=Path(output_usm_path),
+            model=model,
+            summary=summary,
+        )
         return model, summary
 
     def pull(
@@ -182,9 +294,35 @@ class EtabsCliRunner:
             cmd.append("--assert-equilibrium")
         cmd.append("--json")
 
-        summary = self._invoke(cmd, timeout_s=timeout_s)
-        model = load_usm(output_usm_path)
-        assert_valid_usm(model)
+        started_utc = utc_now_iso()
+        t0 = time.perf_counter()
+        try:
+            summary = self._invoke(cmd, timeout_s=timeout_s)
+            model = load_usm(output_usm_path)
+            assert_valid_usm(model)
+        except Exception as exc:
+            _emit_manifest(
+                action="pull",
+                started_utc=started_utc,
+                elapsed_s=time.perf_counter() - t0,
+                inputs=[Path(base_usm_path), Path(edb_path)],
+                outputs=[],
+                output_anchor=Path(output_usm_path),
+                status="failed",
+                error=str(exc)[:800],
+            )
+            raise
+
+        _emit_manifest(
+            action="pull",
+            started_utc=started_utc,
+            elapsed_s=time.perf_counter() - t0,
+            inputs=[Path(base_usm_path), Path(edb_path)],
+            outputs=[Path(output_usm_path)],
+            output_anchor=Path(output_usm_path),
+            model=model,
+            summary=summary,
+        )
         return model, summary
 
     def _invoke(self, cmd: list[str], timeout_s: float) -> EtabsRunSummary:

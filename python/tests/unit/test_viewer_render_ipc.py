@@ -409,11 +409,24 @@ def test_render_snapshot_multiview_and_animation_with_scene_stub(
         tmp_path / "grid.png",
         panel_size=(400, 300),
         title="四视图总览",
+        legend_gutter=False,
     )
     assert grid_path.is_file()
     with Image.open(grid_path) as im:
         assert im.size == (800, 600)
         assert np.asarray(im).std() > 5.0
+
+    legend_grid_path = render_multiview_grid(
+        model,
+        tmp_path / "grid_legend.png",
+        panel_size=(400, 300),
+        title="四视图总览",
+    )
+    assert legend_grid_path.is_file()
+    with Image.open(legend_grid_path) as im:
+        # panels keep their size, the legend gets its own gutter on the right
+        assert im.size[1] == 600
+        assert im.size[0] > 800
 
     mp4_path = render_deformed_animation(
         model,

@@ -27,6 +27,7 @@ from structai.abaqus.runner import AbaqusJointRunner
 from structai.codes import StructureSystem, run_code_checks
 from structai.mcp_server.state import McpSessionState, format_ok, inspect_workspace_status
 from structai.report import generate_calculation_book
+from structai.run_manifest import find_manifest_for_usm, load_manifest
 from structai.runners.etabs_cli import EtabsCliRunner
 from structai.runners.rhino_bridge import (
     DEFAULT_STAGE_ROOT,
@@ -613,6 +614,7 @@ def _register_tools(
         extra_images_json: str = "",
         auto_render: bool = True,
         background_color: str = "white",
+        run_manifest_path: str = "",
     ) -> dict[str, Any]:
         """Generate Chinese Markdown (.md) and Word (.docx) structural calculation books."""
         try:
@@ -643,6 +645,10 @@ def _register_tools(
                 extra_images = {str(k): str(v) for k, v in parsed.items()}
 
             out_dir = Path(output_dir).resolve()
+            if run_manifest_path and run_manifest_path.strip():
+                manifest = load_manifest(_require_existing_file(run_manifest_path, "Run manifest"))
+            else:
+                manifest = find_manifest_for_usm(resolved_usm)
             bundle = generate_calculation_book(
                 model,
                 out_dir,
@@ -652,6 +658,7 @@ def _register_tools(
                 auto_render=auto_render,
                 background_color=background_color,
                 title=title,
+                run_manifest=manifest,
             )
 
             session.active_usm_path = str(resolved_usm)

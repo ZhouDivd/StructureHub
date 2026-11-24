@@ -1,0 +1,308 @@
+"""Manual editing and selection actions for the workbench window.
+
+Extracted from ``app.py`` so the window module keeps only assembly, viewer
+rendering and control synchronisation.  Every slot here mutates the edit
+session (incremental history) or the scene filter, never the background tasks.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtWidgets import QFileDialog
+
+from structai.viewer.state import PickEvent, SceneBuildResult
+
+
+class EditActionsMixin:
+    """Selection, isolate/hide, edit-apply and save slots."""
+
+    def focus_object(self, object_type: str = "", object_id: str = "") -> bool:
+        """Select, highlight, inspect, and focus the camera on a structural object."""
+        if self._model is None or not object_id:
+            return False
+        target_id = object_id.strip()
+        resolved_type = object_type.strip().lower()
+        if not resolved_type:
+            if any(m.id == target_id for m in self._model.members):
+                resolved_type = "member"
+            elif any(n.id == target_id for n in self._model.nodes):
+                resolved_type = "node"
+            elif any(a.id == target_id for a in self._model.areas):
+                resolved_type = "area"
+            else:
+                return False
+
+        center = self._render_focus_highlight(resolved_type, target_id, move_camera=True)
+        if center is None:
+            return False
+
+        story = ""
+        role = ""
+        section_id = ""
+        material_id = ""
+        metrics: dict[str, float | str] = {}
+        if resolved_type == "member":
+            mem = next(m for m in self._model.members if m.id == target_id)
+            role = mem.role
+            section_id = mem.section_id
+            sec = next((s for s in self._model.sections if s.id == mem.section_id), None)
+            material_id = sec.material_id if sec else ""
+            node_map = {n.id: n for n in self._model.nodes}
+            p1 = np.asarray(node_map[mem.i_node].xyz, dtype=np.float64)
+            p2 = np.asarray(node_map[mem.j_node].xyz, dtype=np.float64)
+            metrics["length_m"] = float(np.linalg.norm(p2 - p1))
+        elif resolved_type == "node":
+            role = "joint"
+            node = next(n for n in self._model.nodes if n.id == target_id)
+            metrics["restrained"] = "Yes" if any(node.restraint) else "No"
+        elif resolved_type == "area":
+            area = next(a for a in self._model.areas if a.id == target_id)
+            role = area.type
+            section_id = area.section_id or ""
+            material_id = area.material_id
+            metrics["thickness_m"] = float(area.thickness)
+
+        evt = PickEvent(
+            object_type=resolved_type,  # type: ignore[arg-type]
+            object_id=target_id,
+            label=target_id,
+            role=role,
+            section_id=section_id,
+            material_id=material_id,
+            story=story,
+            world_point=center,
+            metrics=metrics,
+        )
+        self.handle_pick_event(evt)
+        self.log_message(f"Focused {resolved_type} '{target_id}'.")
+        return True
+
+    def _selected_member_ids(self) -> list[str]:
+        if self._last_pick is not None and self._last_pick.object_type == "member":
+            return [self._last_pick.object_id]
+        typed = self.workbench_panel.search_edit.text().strip() if hasattr(self, "workbench_panel") else ""
+        if typed and self._model is not None and any(m.id == typed for m in self._model.members):
+            return [typed]
+        return []
+
+    def _selected_node_ids(self) -> list[str]:
+        if self._last_pick is not None and self._last_pick.object_type == "node":
+            return [self._last_pick.object_id]
+        typed = self.workbench_panel.search_edit.text().strip() if hasattr(self, "workbench_panel") else ""
+        if typed and self._model is not None and any(n.id == typed for n in self._model.nodes):
+            return [typed]
+        return []
+
+    def isolate_selected(self) -> SceneBuildResult | None:
+        """Show only the currently selected member or area."""
+        if self._last_pick is None or self._last_pick.object_type not in ("member", "area"):
+            return None
+        if self._last_pick.object_type == "member":
+            self._filter.member_ids = [self._last_pick.object_id]
+            self._filter.area_ids = ["__NONE__"]
+        else:
+            self._filter.area_ids = [self._last_pick.object_id]
+            self._filter.member_ids = ["__NONE__"]
+        self.log_message(f"Isolated {self._last_pick.object_type} '{self._last_pick.object_id}'.")
+        return self.refresh_scene()
+
+    def hide_selected(self) -> SceneBuildResult | None:
+        """Hide the currently selected member or area from the viewport."""
+        if self._last_pick is None or self._last_pick.object_type not in ("member", "area"):
+            return None
+        if self._last_pick.object_type == "member":
+            if self._last_pick.object_id not in self._filter.hidden_member_ids:
+                self._filter.hidden_member_ids.append(self._last_pick.object_id)
+        else:
+            if self._last_pick.object_id not in self._filter.hidden_area_ids:
+                self._filter.hidden_area_ids.append(self._last_pick.object_id)
+        self.log_message(f"Hid {self._last_pick.object_type} '{self._last_pick.object_id}'.")
+        self.handle_pick_event(PickEvent())
+        return self.refresh_scene()
+
+    def show_all_objects(self) -> SceneBuildResult | None:
+        """Clear isolation, hidden lists, and clip box to restore full visibility."""
+        self._on_reset_filter()
+        self.log_message("Restored visibility of all structural objects.")
+        return self._scene
+
+    def apply_section_to_selected(
+        self,
+        section_spec: str,
+        role: str | None = None,
+        *,
+        member_ids: list[str] | None = None,
+    ) -> bool:
+        """Assign a section (and optionally role) to selected or explicit members."""
+        if self.edit_session is None:
+            return False
+        targets = member_ids if member_ids is not None else self._selected_member_ids()
+        if not targets:
+            self.log_message("No member selected for section assignment.")
+            return False
+        changed = self.edit_session.assign_member_section(targets, section_spec)
+        if role:
+            self.edit_session.assign_member_role(targets, role)
+        if changed > 0:
+            self._sync_after_model_edit(
+                f"Assigned section '{section_spec}' to {changed} member(s)."
+            )
+            return True
+        return False
+
+    def apply_restraint_to_selected(
+        self,
+        restraint: tuple[bool, bool, bool, bool, bool, bool],
+        *,
+        node_ids: list[str] | None = None,
+    ) -> bool:
+        """Assign 6-DOF nodal support restraints to selected or explicit nodes."""
+        if self.edit_session is None:
+            return False
+        targets = node_ids if node_ids is not None else self._selected_node_ids()
+        if not targets:
+            self.log_message("No node selected for restraint assignment.")
+            return False
+        changed = self.edit_session.assign_node_restraint(targets, restraint)
+        if changed > 0:
+            self._sync_after_model_edit(f"Updated support restraint on {changed} node(s).")
+            return True
+        return False
+
+    def apply_releases_to_selected(
+        self,
+        releases_i: tuple[bool, ...],
+        releases_j: tuple[bool, ...],
+        *,
+        member_ids: list[str] | None = None,
+    ) -> bool:
+        """Assign member end-release 6-DOF flags to selected or explicit members."""
+        if self.edit_session is None:
+            return False
+        targets = member_ids if member_ids is not None else self._selected_member_ids()
+        if not targets:
+            self.log_message("No member selected for end release assignment.")
+            return False
+        changed = self.edit_session.assign_member_releases(targets, releases_i, releases_j)
+        if changed > 0:
+            self._sync_after_model_edit(f"Updated end releases on {changed} member(s).")
+            return True
+        return False
+
+    def apply_point_load_to_selected(
+        self,
+        pattern: str,
+        forces: tuple[float, ...],
+        *,
+        node_id: str | None = None,
+    ) -> bool:
+        """Apply a nodal ``PointLoad`` (kN) to the selected or explicit node."""
+        if self.edit_session is None:
+            return False
+        targets = [node_id] if node_id is not None else self._selected_node_ids()
+        if not targets or not targets[0]:
+            self.log_message("No node selected for point load assignment.")
+            return False
+        self.edit_session.add_point_load(targets[0], pattern, forces)
+        self._sync_after_model_edit(f"Applied point load ({pattern}) on node '{targets[0]}'.")
+        return True
+
+    def undo_edit(self) -> bool:
+        """Undo the latest manual model edit in ``ModelEditSession``."""
+        if self.edit_session is None or not self.edit_session.undo():
+            return False
+        self._sync_after_model_edit("Undid last model edit.")
+        return True
+
+    def redo_edit(self) -> bool:
+        """Redo a previously undone manual model edit in ``ModelEditSession``."""
+        if self.edit_session is None or not self.edit_session.redo():
+            return False
+        self._sync_after_model_edit("Redid model edit.")
+        return True
+
+    def save_model(self, path: str | Path | None = None) -> Path:
+        """Save the current edited USM model to disk and return the saved path."""
+        if self.edit_session is None:
+            raise RuntimeError("No active model loaded to save.")
+        target = Path(path) if path is not None else self._model_path
+        if target is None:
+            raise ValueError("Specify an output path to save the USM model.")
+        saved = self.edit_session.save(target)
+        self._model_path = saved
+        self._update_window_title()
+        self.log_message(f"Saved USM model to {saved}")
+        return saved
+
+    def _on_locate_clicked(self) -> None:
+        target = self.workbench_panel.search_edit.text().strip()
+        if target and not self.focus_object("", target):
+            self.log_message(f"Object ID '{target}' not found in model.")
+
+    def _on_apply_section_clicked(self) -> None:
+        sec_text = self.workbench_panel.edit_section_combo.currentText().strip()
+        role_val = str(self.workbench_panel.edit_role_combo.currentData() or "") or None
+        try:
+            self.apply_section_to_selected(sec_text, role=role_val)
+        except Exception as exc:
+            self.log_message(f"Section assign error: {exc}")
+
+    def _on_apply_restraint_clicked(self) -> None:
+        self.apply_restraint_to_selected(self.workbench_panel.current_restraint_dof6())
+
+    def _on_apply_release_clicked(self) -> None:
+        ri, rj = self.workbench_panel.current_release_pair()
+        self.apply_releases_to_selected(ri, rj)
+
+    def _on_apply_load_clicked(self) -> None:
+        pat = self.workbench_panel.load_pattern_combo.currentText().strip() or "DEAD"
+        forces = (
+            float(self.workbench_panel.fx_spin.value()),
+            float(self.workbench_panel.fy_spin.value()),
+            float(self.workbench_panel.fz_spin.value()),
+            0.0,
+            0.0,
+            0.0,
+        )
+        self.apply_point_load_to_selected(pat, forces)
+
+    def _on_clear_load_clicked(self) -> None:
+        if self.edit_session is None:
+            return
+        targets = self._selected_node_ids()
+        if not targets:
+            self.log_message("No node selected to clear loads.")
+            return
+        removed = self.edit_session.clear_node_loads(targets[0])
+        if removed > 0:
+            self._sync_after_model_edit(f"Cleared {removed} load(s) on '{targets[0]}'.")
+
+    def _on_validate_clicked(self) -> None:
+        if self.edit_session is None:
+            return
+        issues = self.edit_session.validate()
+        if not issues:
+            self.log_message("USM validation passed: 0 issues.")
+        else:
+            self.log_message(f"USM validation found {len(issues)} issue(s): {issues[0]}")
+
+    def _on_save_usm_action(self) -> None:
+        if self._model_path is None:
+            self._on_save_as_dialog()
+            return
+        self.save_model(self._model_path)
+
+    def _on_save_as_dialog(self) -> None:
+        if self.edit_session is None:
+            return
+        start_dir = str(self._model_path) if self._model_path is not None else "edited_model.json"
+        path_str, _ = QFileDialog.getSaveFileName(
+            self, "保存 USM 模型", start_dir, "USM JSON (*.json)"
+        )
+        if path_str:
+            self.save_model(path_str)
+
+
+__all__ = ["EditActionsMixin"]

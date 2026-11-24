@@ -8,15 +8,29 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from structai.abaqus.handoff import JointHandoffSpec, JointType, save_handoff_spec
+from structai.abaqus.handoff import (
+    JointHandoffSpec,
+    JointType,
+    assert_handoff_solvable,
+    equilibrium_exemption,
+    save_handoff_spec,
+)
 from structai.abaqus.jgj7 import Jgj7ComparisonReport, compare_abaqus_vs_jgj7
 from structai.abaqus.odb_export import (
     AbaqusResultSummary,
     generate_odb_export_script,
     load_abaqus_result_summary,
+)
+from structai.run_manifest import (
+    finalize_manifest,
+    manifest_path_for,
+    start_manifest,
+    utc_now_iso,
+    write_manifest,
 )
 
 _ABAQUS_SUCCESS_MARKER = "THE ANALYSIS HAS COMPLETED SUCCESSFULLY"
@@ -56,6 +70,8 @@ class AbaqusRunResult(BaseModel):
     elapsed_s: float
     converged: bool
     log_tail: str = ""
+    equilibrium_note: str = ""
+    manifest_path: str = ""
 
 
 def find_abaqus_executable(explicit_path: str | Path | None = None) -> Path:
@@ -141,6 +157,52 @@ def _clean_stale_job_files(staging_dir: Path, safe_job: str) -> None:
         summary_target.unlink()
 
 
+def _equilibrium_info(spec: JointHandoffSpec, exemption: str | None) -> dict[str, Any]:
+    eq = spec.equilibrium
+    return {
+        "kind": "free_joint_equilibrium",
+        "gate": "exempt" if exemption is not None else "passed",
+        "residual_force_ratio": eq.residual_force_ratio,
+        "residual_moment_ratio": eq.residual_moment_ratio,
+        "tolerance": eq.tolerance,
+        "exemption_reason": exemption,
+        "is_balanced": eq.is_balanced,
+    }
+
+
+def _write_abaqus_manifest(
+    *,
+    spec: JointHandoffSpec,
+    started_utc: str,
+    elapsed_s: float,
+    inputs: list[str | Path],
+    outputs: list[str | Path],
+    anchor: str | Path,
+    equilibrium_info: dict[str, Any],
+    status: Literal["succeeded", "failed"] = "succeeded",
+    error: str = "",
+) -> Path:
+    """Write the traceability manifest for an Abaqus joint run (success or failure)."""
+    manifest = start_manifest(
+        "structai-abaqus",
+        "joint_run",
+        "Abaqus 2025",
+        "N-mm-MPa",
+        started_utc=started_utc,
+    )
+    finalize_manifest(
+        manifest,
+        inputs=inputs,
+        outputs=outputs,
+        equilibrium=equilibrium_info,
+        status=status,
+        error=error,
+        elapsed_s=elapsed_s,
+        notes=f"node={spec.node_id}; case={spec.case_name}; joint={spec.joint_type.value}",
+    )
+    return write_manifest(manifest, manifest_path_for(anchor))
+
+
 class AbaqusJointRunner:
     """Headless Abaqus 2025 submodel builder, solver, and ODB->VTU exporter."""
 
@@ -165,8 +227,22 @@ class AbaqusJointRunner:
         *,
         job_name: str | None = None,
     ) -> AbaqusRunResult:
-        """Stage, solve, export, and collect Abaqus 2025 results for ``spec``."""
+        """Stage, solve, export, and collect Abaqus 2025 results for ``spec``.
+
+        Hard gates applied before any solver launch: free-joint equilibrium residual
+        must be within tolerance, and the staging directory must be pure ASCII.
+        """
         t0 = time.perf_counter()
+        started_utc = utc_now_iso()
+        assert_handoff_solvable(spec)
+        exemption = equilibrium_exemption(spec.equilibrium)
+        equilibrium_info = _equilibrium_info(spec, exemption)
+        if not str(self.staging_root).isascii():
+            raise ValueError(
+                f"Abaqus staging root must be a pure-ASCII path, got '{self.staging_root}'. "
+                "Use e.g. C:\\Temp\\structai_abaqus; never pass a Chinese/non-ASCII path "
+                "to the Abaqus 2025 solver."
+            )
         exe = find_abaqus_executable(self._explicit_exe)
 
         try:
@@ -228,6 +304,17 @@ class AbaqusJointRunner:
             or _ABAQUS_SUCCESS_MARKER not in sta_text
         ):
             diag = _collect_diagnostics(staging_dir, safe_job, cae_proc.stdout, cae_proc.stderr)
+            _write_abaqus_manifest(
+                spec=spec,
+                started_utc=started_utc,
+                elapsed_s=time.perf_counter() - t0,
+                inputs=[stage_handoff],
+                outputs=[],
+                anchor=stage_summary,
+                equilibrium_info=equilibrium_info,
+                status="failed",
+                error=f"Abaqus CAE returncode={cae_proc.returncode}",
+            )
             raise RuntimeError(
                 f"Abaqus CAE job '{safe_job}' failed (returncode={cae_proc.returncode}).\n{diag}"
             )
@@ -245,6 +332,17 @@ class AbaqusJointRunner:
         )
         if exp_proc.returncode != 0 or not stage_vtu.is_file() or not stage_summary.is_file():
             diag = _collect_diagnostics(staging_dir, safe_job, exp_proc.stdout, exp_proc.stderr)
+            _write_abaqus_manifest(
+                spec=spec,
+                started_utc=started_utc,
+                elapsed_s=time.perf_counter() - t0,
+                inputs=[stage_handoff],
+                outputs=[],
+                anchor=stage_summary,
+                equilibrium_info=equilibrium_info,
+                status="failed",
+                error=f"ODB export returncode={exp_proc.returncode}",
+            )
             raise RuntimeError(
                 f"Abaqus ODB export failed for '{safe_job}' (returncode={exp_proc.returncode}).\n{diag}"
             )
@@ -279,6 +377,28 @@ class AbaqusJointRunner:
         )
         elapsed_s = time.perf_counter() - t0
 
+        equilibrium_note = (
+            f"Equilibrium gate EXEMPT ({exemption}): residual force ratio "
+            f"{spec.equilibrium.residual_force_ratio:.3e} is recorded but not a verified "
+            "free-joint balance."
+            if exemption is not None
+            else f"Equilibrium gate PASSED: free-joint residual force ratio "
+            f"{spec.equilibrium.residual_force_ratio:.3e} <= {spec.equilibrium.tolerance:.3f}."
+        )
+
+        manifest_outputs = [out_vtu, out_summary]
+        if out_sta.is_file():
+            manifest_outputs.append(out_sta)
+        manifest_path = _write_abaqus_manifest(
+            spec=spec,
+            started_utc=started_utc,
+            elapsed_s=time.perf_counter() - t0,
+            inputs=[stage_handoff, out_handoff],
+            outputs=manifest_outputs,
+            anchor=out_summary,
+            equilibrium_info=equilibrium_info,
+        )
+
         return AbaqusRunResult(
             job_name=safe_job,
             joint_type=spec.joint_type,
@@ -295,6 +415,8 @@ class AbaqusJointRunner:
             elapsed_s=elapsed_s,
             converged=summary.converged,
             log_tail=log_tail,
+            equilibrium_note=equilibrium_note,
+            manifest_path=str(manifest_path),
         )
 
 

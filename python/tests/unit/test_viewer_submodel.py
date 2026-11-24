@@ -24,6 +24,7 @@ from structai.usm import (
 )
 from structai.viewer.state import DisplayOptions, ViewerMode
 from structai.viewer.submodel import (
+    _draw_node_callout,
     _warp_submodel,
     load_vtu_mesh,
     render_abaqus_joint_snapshot,
@@ -325,3 +326,18 @@ def test_render_global_local_comparison_composite_png(tmp_path: Path) -> None:
         w_arr = np.asarray(im)
         assert float(w_arr[20, 20].mean()) > 235.0
         assert float(w_arr[20, -20].mean()) > 235.0
+
+
+def test_draw_node_callout_light_and_dark_themes() -> None:
+    light_canvas = np.full((480, 640, 3), 255, dtype=np.uint8)
+    annotated_light = _draw_node_callout(light_canvas, (260.0, 220.0), "N_016", light_theme=True)
+    assert annotated_light.shape == (480, 640, 3)
+    assert float(annotated_light[20, 20].mean()) > 250.0
+    assert float(annotated_light[220, 260].mean()) < 200.0
+    assert int(np.count_nonzero(np.any(annotated_light != light_canvas, axis=2))) > 80
+
+    dark_canvas = np.full((480, 640, 3), 17, dtype=np.uint8)
+    annotated_dark = _draw_node_callout(dark_canvas, (40.0, 44.0), "N_999", light_theme=False)
+    assert annotated_dark.shape == (480, 640, 3)
+    assert float(annotated_dark[20, 20].mean()) < 25.0
+    assert int(np.count_nonzero(np.any(annotated_dark != dark_canvas, axis=2))) > 80

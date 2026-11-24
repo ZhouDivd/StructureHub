@@ -8,10 +8,11 @@ from typing import Any
 
 import numpy as np
 import pyvista as pv
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from structai.abaqus.handoff import JointHandoffSpec
 from structai.usm import UsmModel
+from structai.viewer.legend import build_continuous_spec, draw_legend_pil
 from structai.viewer.render import (
     apply_camera_preset,
     overlay_chinese_banner,
@@ -21,8 +22,8 @@ from structai.viewer.scene import build_scene
 from structai.viewer.state import (
     CameraPreset,
     DisplayOptions,
+    SceneBuildResult,
     ViewerMode,
-    compute_model_bounds,
     is_light_background,
     model_characteristic_span,
     resolve_background_color,
@@ -32,6 +33,13 @@ _SUBMODEL_SCALAR_MAP: dict[str, tuple[str, str]] = {
     "Mises_MPa": ("turbo", "Mises (MPa)"),
     "PEEQ": ("plasma", "PEEQ"),
     "U_mag_mm": ("viridis", "Disp (mm)"),
+}
+
+# Chinese legend titles for the Abaqus scalars, keyed by scalar name.
+_SUBMODEL_LEGEND_LABELS: dict[str, tuple[str, str]] = {
+    "Mises_MPa": ("Mises 应力", "MPa"),
+    "PEEQ": ("等效塑性应变", ""),
+    "U_mag_mm": ("位移幅值", "mm"),
 }
 
 
@@ -79,6 +87,7 @@ def _ascii_title(scalar: str) -> str:
 
 
 def _submodel_scalar_bar_args(title: str, *, light_bg: bool) -> dict[str, Any]:
+    """Legacy VTK scalar-bar arguments, kept for external callers/tests."""
     return {
         "title": title,
         "color": "#0f172a" if light_bg else "#e2e8f0",
@@ -116,7 +125,8 @@ def _populate_submodel_plotter(
     scalar: str,
     deform_scale: float | None,
     background_color: str,
-) -> None:
+) -> Any:
+    """Populate the plotter and return the legend spec for the shaded scalar."""
     bg_hex = resolve_background_color(background_color)
     light_bg = is_light_background(bg_hex)
     plotter.set_background(bg_hex)
@@ -136,10 +146,19 @@ def _populate_submodel_plotter(
             clim=clim,
             show_edges=True,
             edge_color=edge_color,
-            show_scalar_bar=True,
-            scalar_bar_args=_submodel_scalar_bar_args(bar_title, light_bg=light_bg),
+            show_scalar_bar=False,
             name="abaqus_submodel",
         )
+        if clim is not None:
+            title, unit = _SUBMODEL_LEGEND_LABELS.get(scalar, (bar_title, ""))
+            return build_continuous_spec(
+                title=title,
+                unit=unit,
+                vmin=float(clim[0]),
+                vmax=float(clim[1]),
+                cmap=cmap,
+            )
+        return None
     else:
         plotter.add_mesh(
             warped,
@@ -151,6 +170,7 @@ def _populate_submodel_plotter(
 
     plotter.add_axes()
     apply_camera_preset(plotter, CameraPreset.ISO, warped.bounds)
+    return None
 
 
 def render_abaqus_joint_snapshot(
@@ -175,7 +195,7 @@ def render_abaqus_joint_snapshot(
 
     plotter = pv.Plotter(off_screen=True, window_size=(int(width), int(height)))
     try:
-        _populate_submodel_plotter(
+        legend_spec = _populate_submodel_plotter(
             plotter,
             mesh,
             scalar=scalar,
@@ -185,6 +205,15 @@ def render_abaqus_joint_snapshot(
         img = plotter.screenshot(return_img=True)
     finally:
         plotter.close()
+
+    img = draw_legend_pil(
+        img,
+        legend_spec,
+        theme="light" if light_bg else "dark",
+        position="top-right",
+        top_inset=88 if (title or subtitle) else 18,
+        bottom_inset=18,
+    )
 
     if title or subtitle:
         img = overlay_chinese_banner(
@@ -196,6 +225,171 @@ def render_abaqus_joint_snapshot(
 
     Image.fromarray(img).save(out)
     return out
+
+
+def _load_callout_font(size: int = 16) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    """Load Microsoft YaHei or fallback sans-serif font for joint ID callouts."""
+    for candidate in (
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+        "msyh.ttc",
+        "arial.ttf",
+    ):
+        try:
+            return ImageFont.truetype(candidate, size=size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def _resolve_joint_display_point(
+    model: UsmModel,
+    spec: JointHandoffSpec,
+    scene: SceneBuildResult,
+    options: DisplayOptions,
+) -> tuple[float, float, float]:
+    """Return the joint's rendered 3D position matching the left global viewport."""
+    x, y, z = (float(spec.node_xyz_m[0]), float(spec.node_xyz_m[1]), float(spec.node_xyz_m[2]))
+    if options.mode != ViewerMode.DEFORMED or model.results is None:
+        return (x, y, z)
+    case_key = scene.case_used or options.case_name or spec.case_name
+    disp_map = model.results.node_displacements.get(case_key, {})
+    disp = disp_map.get(spec.node_id)
+    if disp is None:
+        return (x, y, z)
+    scale = (
+        float(options.scale_factor)
+        if options.scale_factor is not None and options.scale_factor > 0.0
+        else float(scene.auto_scale_used)
+    )
+    return (
+        x + scale * float(disp.u1),
+        y + scale * float(disp.u2),
+        z + scale * float(disp.u3),
+    )
+
+
+def _project_world_to_pixel(
+    plotter: pv.Plotter,
+    point_xyz: tuple[float, float, float],
+    image_shape: tuple[int, int],
+) -> tuple[float, float] | None:
+    """Project a 3D world point onto top-left PIL pixel coordinates in the viewport."""
+    img_h, img_w = int(image_shape[0]), int(image_shape[1])
+    if img_w <= 0 or img_h <= 0:
+        return None
+    renderer = getattr(plotter, "renderer", None)
+    if renderer is None:
+        return None
+
+    renderer.SetWorldPoint(float(point_xyz[0]), float(point_xyz[1]), float(point_xyz[2]), 1.0)
+    renderer.WorldToDisplay()
+    dx, dy, _ = renderer.GetDisplayPoint()
+    if not (math.isfinite(dx) and math.isfinite(dy)):
+        return None
+
+    ren_w, ren_h = renderer.GetSize()
+    scale_x = float(img_w) / float(ren_w) if ren_w and ren_w > 0 else 1.0
+    scale_y = float(img_h) / float(ren_h) if ren_h and ren_h > 0 else 1.0
+    px = float(dx) * scale_x
+    py = float(img_h) - float(dy) * scale_y
+    if not (0.0 <= px <= float(img_w) and 0.0 <= py <= float(img_h)):
+        return None
+    return (px, py)
+
+
+def _draw_node_callout(
+    image: np.ndarray,
+    anchor_px: tuple[float, float],
+    label: str,
+    *,
+    light_theme: bool,
+) -> np.ndarray:
+    """Draw a crisp CAD-style dot + leader line + pill label for a target node ID."""
+    pil_img = Image.fromarray(image).convert("RGBA")
+    img_w, img_h = pil_img.size
+    draw = ImageDraw.Draw(pil_img)
+    font = _load_callout_font(16)
+
+    ax = max(6.0, min(float(img_w - 6), float(anchor_px[0])))
+    ay = max(6.0, min(float(img_h - 6), float(anchor_px[1])))
+
+    text_bbox = draw.textbbox((0, 0), label, font=font)
+    text_w = float(text_bbox[2] - text_bbox[0])
+    text_h = float(text_bbox[3] - text_bbox[1])
+    pad_x, pad_y = 9.0, 5.0
+    pill_w = text_w + 2.0 * pad_x
+    pill_h = max(24.0, text_h + 2.0 * pad_y)
+    shelf_len = 18.0
+
+    # Push callout outward from the viewport center so it clears dense framing.
+    dx_sign = -1.0 if ax < (0.45 * img_w) else 1.0
+    dy_sign = -1.0 if ay <= (0.65 * img_h) else 1.0
+
+    min_x, max_x = 36.0, max(36.0, float(img_w) - 36.0)
+    min_y, max_y = 42.0, max(42.0, float(img_h) - 68.0)
+
+    def _compute_elbow(sx: float, sy: float) -> tuple[float, float]:
+        ex_cand = ax + sx * 52.0
+        ey_cand = ay + sy * 46.0
+        return ex_cand, ey_cand
+
+    ex, ey = _compute_elbow(dx_sign, dy_sign)
+    # Flip direction if needed so the pill fits strictly inside safe margins.
+    if dx_sign < 0 and (ex - shelf_len - pill_w) < min_x:
+        dx_sign = 1.0
+        ex, ey = _compute_elbow(dx_sign, dy_sign)
+    elif dx_sign > 0 and (ex + shelf_len + pill_w) > max_x:
+        dx_sign = -1.0
+        ex, ey = _compute_elbow(dx_sign, dy_sign)
+
+    if dy_sign < 0 and (ey - 0.5 * pill_h) < min_y:
+        dy_sign = 1.0
+        ex, ey = _compute_elbow(dx_sign, dy_sign)
+    elif dy_sign > 0 and (ey + 0.5 * pill_h) > max_y:
+        dy_sign = -1.0
+        ex, ey = _compute_elbow(dx_sign, dy_sign)
+
+    ey = max(min_y + 0.5 * pill_h, min(max_y - 0.5 * pill_h, ey))
+    if dx_sign >= 0:
+        ex = max(min_x, min(max_x - shelf_len - pill_w, ex))
+        shelf_end_x = ex + shelf_len
+        pill_x0, pill_x1 = shelf_end_x, shelf_end_x + pill_w
+    else:
+        ex = max(min_x + shelf_len + pill_w, min(max_x, ex))
+        shelf_end_x = ex - shelf_len
+        pill_x0, pill_x1 = shelf_end_x - pill_w, shelf_end_x
+
+    pill_y0 = ey - 0.5 * pill_h
+    pill_y1 = ey + 0.5 * pill_h
+
+    if light_theme:
+        accent = (220, 38, 38, 255)
+        halo = (255, 255, 255, 240)
+        pill_fill = (255, 255, 255, 245)
+        text_color = (15, 23, 42, 255)
+    else:
+        accent = (248, 113, 113, 255)
+        halo = (17, 22, 31, 240)
+        pill_fill = (21, 28, 40, 242)
+        text_color = (241, 245, 249, 255)
+
+    draw.line([(ax, ay), (ex, ey), (shelf_end_x, ey)], fill=accent, width=2)
+    draw.ellipse([ax - 5.5, ay - 5.5, ax + 5.5, ay + 5.5], fill=halo)
+    draw.ellipse([ax - 4.0, ay - 4.0, ax + 4.0, ay + 4.0], fill=accent)
+
+    draw.rounded_rectangle(
+        [pill_x0, pill_y0, pill_x1, pill_y1],
+        radius=6,
+        fill=pill_fill,
+        outline=accent,
+        width=2,
+    )
+    text_x = pill_x0 + 0.5 * (pill_w - text_w) - float(text_bbox[0])
+    text_y = pill_y0 + 0.5 * (pill_h - text_h) - float(text_bbox[1])
+    draw.text((text_x, text_y), label, font=font, fill=text_color)
+    return np.asarray(pil_img.convert("RGB"))
 
 
 def render_global_local_comparison(
@@ -231,22 +425,24 @@ def render_global_local_comparison(
     panel_w, panel_h = int(panel_size[0]), int(panel_size[1])
 
     scene = build_scene(model, opts)
-    bounds = compute_model_bounds(model)
-    span = model_characteristic_span(bounds)
+    joint_pt = _resolve_joint_display_point(model, spec, scene, opts)
 
     left_plotter = pv.Plotter(off_screen=True, window_size=(panel_w, panel_h))
+    anchor_px: tuple[float, float] | None = None
     try:
         populate_plotter(left_plotter, model, scene, opts)
-        marker = pv.Sphere(radius=0.04 * span, center=spec.node_xyz_m)
-        left_plotter.add_mesh(
-            marker,
-            color="#ef4444",
-            pickable=False,
-            name="joint_highlight",
-        )
         left_img = left_plotter.screenshot(return_img=True)
+        anchor_px = _project_world_to_pixel(left_plotter, joint_pt, left_img.shape[:2])
     finally:
         left_plotter.close()
+
+    if anchor_px is not None:
+        left_img = _draw_node_callout(
+            left_img,
+            anchor_px,
+            spec.node_id,
+            light_theme=light_bg,
+        )
 
     left_img = overlay_chinese_banner(
         left_img,
@@ -257,7 +453,7 @@ def render_global_local_comparison(
     mesh = load_vtu_mesh(vtu_path)
     right_plotter = pv.Plotter(off_screen=True, window_size=(panel_w, panel_h))
     try:
-        _populate_submodel_plotter(
+        submodel_legend = _populate_submodel_plotter(
             right_plotter,
             mesh,
             scalar=scalar,
@@ -268,6 +464,14 @@ def render_global_local_comparison(
     finally:
         right_plotter.close()
 
+    right_img = draw_legend_pil(
+        right_img,
+        submodel_legend,
+        theme="light" if light_bg else "dark",
+        position="top-right",
+        top_inset=18,
+        bottom_inset=48,
+    )
     right_img = overlay_chinese_banner(
         right_img,
         footer=f"Abaqus 2025 局部节点 ({spec.joint_type.value})",

@@ -15,6 +15,7 @@ from structai.codes.models import (
     SteelMemberCheck,
     StructureSystem,
 )
+from structai.run_manifest import RunManifest, manifest_markdown_lines
 from structai.usm import UsmModel
 
 TOP_MEMBER_LIMIT = 30
@@ -540,6 +541,7 @@ def build_markdown_report(
     image_paths: dict[str, str | Path] | None = None,
     jgj7_report: Jgj7ComparisonReport | None = None,
     title: str = "",
+    run_manifest: RunManifest | None = None,
 ) -> Path:
     """Generate a Chinese Markdown (.md) structural engineering calculation book."""
     out = Path(output_path)
@@ -572,6 +574,9 @@ def build_markdown_report(
     lines.extend(_render_jgj7_section(jgj7_report))
     lines.append("")
     lines.extend(_render_figures_section(image_paths, out))
+    if run_manifest is not None:
+        lines.append("")
+        lines.extend(manifest_markdown_lines(run_manifest))
 
     out.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
     return out

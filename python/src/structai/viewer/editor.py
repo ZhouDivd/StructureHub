@@ -1,13 +1,21 @@
-"""Pure-Python USM interactive editing session with Undo/Redo and validation."""
+"""Pure-Python USM interactive editing session with Undo/Redo and validation.
+
+History is stored as *incremental patches* (command objects that know how to
+apply and revert themselves) instead of full-model deep copies.  Every entry
+therefore costs O(number of touched objects) memory rather than O(model), which
+keeps large models (10^5 members) editable with a 40-step history.
+"""
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from structai.usm import (
     LoadPattern,
     PointLoad,
+    Section,
     UsmModel,
     parse_section,
     save_usm,
@@ -66,17 +74,135 @@ def _as_vec6(values: tuple[float, ...] | list[float]) -> tuple[float, float, flo
     raise ValueError(f"Expected 3 or 6 force components, got {len(values)}")
 
 
+# ----------------------------------------------------------------------
+# Incremental edit commands
+# ----------------------------------------------------------------------
+@dataclass
+class _Edit:
+    """Base command: holds only the objects it actually touched."""
+
+    label: str
+
+    def apply(self, model: UsmModel) -> None:  # pragma: no cover - overridden
+        raise NotImplementedError
+
+    def revert(self, model: UsmModel) -> None:  # pragma: no cover - overridden
+        raise NotImplementedError
+
+    @property
+    def weight(self) -> int:
+        """Approximate number of touched objects (used by history statistics)."""
+        return 1
+
+
+@dataclass
+class _IndexedSwap(_Edit):
+    """Replace objects at fixed list indices (used for members / nodes)."""
+
+    collection: str = "members"
+    items: list[tuple[int, Any, Any]] = field(default_factory=list)
+    added_section: Section | None = None
+    removed_section: Section | None = None
+
+    def _target(self, model: UsmModel) -> list[Any]:
+        return model.members if self.collection == "members" else model.nodes
+
+    def apply(self, model: UsmModel) -> None:
+        target = self._target(model)
+        for index, _old, new in self.items:
+            target[index] = new
+        if self.added_section is not None:
+            model.sections.append(self.added_section)
+
+    def revert(self, model: UsmModel) -> None:
+        target = self._target(model)
+        for index, old, _new in self.items:
+            target[index] = old
+        if self.added_section is not None:
+            model.sections = [
+                s for s in model.sections if s.id != self.added_section.id
+            ]
+        if self.removed_section is not None:
+            model.sections.append(self.removed_section)
+
+    @property
+    def weight(self) -> int:
+        return len(self.items) + (1 if self.added_section is not None else 0)
+
+
+@dataclass
+class _LoadEdit(_Edit):
+    """Add/remove nodal point loads (and optionally a freshly created pattern)."""
+
+    removed: list[tuple[int, PointLoad]] = field(default_factory=list)
+    added: list[PointLoad] = field(default_factory=list)
+    added_pattern: LoadPattern | None = None
+
+    def apply(self, model: UsmModel) -> None:
+        if self.added_pattern is not None:
+            model.load_patterns.append(self.added_pattern)
+        if self.removed:
+            drop = {id(pl) for _index, pl in self.removed}
+            model.loads.point = [pl for pl in model.loads.point if id(pl) not in drop]
+        model.loads.point.extend(self.added)
+
+    def revert(self, model: UsmModel) -> None:
+        if self.added:
+            drop = {id(pl) for pl in self.added}
+            model.loads.point = [pl for pl in model.loads.point if id(pl) not in drop]
+        for index, load in sorted(self.removed, key=lambda item: item[0]):
+            model.loads.point.insert(min(index, len(model.loads.point)), load)
+        if self.added_pattern is not None:
+            model.load_patterns = [
+                lp for lp in model.load_patterns if lp.id != self.added_pattern.id
+            ]
+
+    @property
+    def weight(self) -> int:
+        return len(self.removed) + len(self.added) + (1 if self.added_pattern else 0)
+
+
+@dataclass
+class _DeleteMembersEdit(_Edit):
+    """Member deletion together with the line loads that died with them."""
+
+    members: list[tuple[int, Any]] = field(default_factory=list)
+    line_loads: list[tuple[int, Any]] = field(default_factory=list)
+    member_ids: set[str] = field(default_factory=set)
+
+    def apply(self, model: UsmModel) -> None:
+        model.members = [m for m in model.members if m.id not in self.member_ids]
+        model.loads.line = [
+            ll for ll in model.loads.line if ll.member_id not in self.member_ids
+        ]
+
+    def revert(self, model: UsmModel) -> None:
+        for index, member in sorted(self.members, key=lambda item: item[0]):
+            model.members.insert(min(index, len(model.members)), member)
+        for index, load in sorted(self.line_loads, key=lambda item: item[0]):
+            model.loads.line.insert(min(index, len(model.loads.line)), load)
+
+    @property
+    def weight(self) -> int:
+        return len(self.members) + len(self.line_loads)
+
+
 class ModelEditSession:
     """Transactional in-memory editor for a ``UsmModel`` with Undo/Redo history."""
 
     def __init__(self, model: UsmModel, *, max_history: int = 40) -> None:
         self.model: UsmModel = model.model_copy(deep=True)
         self.max_history = max(1, int(max_history))
-        self.undo_stack: list[UsmModel] = []
-        self.redo_stack: list[UsmModel] = []
+        self.undo_stack: list[_Edit] = []
+        self.redo_stack: list[_Edit] = []
         self.history_labels: list[str] = []
         self.dirty: bool = False
+        self._last_undo_label: str | None = None
+        self._last_redo_label: str | None = None
 
+    # ------------------------------------------------------------------
+    # History
+    # ------------------------------------------------------------------
     @property
     def can_undo(self) -> bool:
         return len(self.undo_stack) > 0
@@ -85,20 +211,47 @@ class ModelEditSession:
     def can_redo(self) -> bool:
         return len(self.redo_stack) > 0
 
-    def _push_snapshot(self, label: str) -> None:
-        self.undo_stack.append(self.model.model_copy(deep=True))
+    @property
+    def undo_label(self) -> str | None:
+        """Label of the edit that :meth:`undo` would revert."""
+        return self.undo_stack[-1].label if self.undo_stack else None
+
+    @property
+    def redo_label(self) -> str | None:
+        """Label of the edit that :meth:`redo` would re-apply."""
+        return self.redo_stack[-1].label if self.redo_stack else None
+
+    def history_stats(self) -> dict[str, int]:
+        """Report entry counts and touched-object budget (no model copies involved)."""
+        return {
+            "undo_entries": len(self.undo_stack),
+            "redo_entries": len(self.redo_stack),
+            "touched_objects": sum(e.weight for e in self.undo_stack)
+            + sum(e.weight for e in self.redo_stack),
+            "max_history": self.max_history,
+        }
+
+    def _record(self, edit: _Edit) -> None:
+        edit.apply(self.model)
+        self.undo_stack.append(edit)
         if len(self.undo_stack) > self.max_history:
             self.undo_stack.pop(0)
         self.redo_stack.clear()
-        self.history_labels.append(label)
+        self.history_labels.append(edit.label)
+        if len(self.history_labels) > self.max_history:
+            self.history_labels.pop(0)
         self.dirty = True
 
     def undo(self) -> bool:
         """Revert the most recent edit; returns ``True`` if history changed."""
         if not self.undo_stack:
             return False
-        self.redo_stack.append(self.model.model_copy(deep=True))
-        self.model = self.undo_stack.pop()
+        edit = self.undo_stack.pop()
+        edit.revert(self.model)
+        self.redo_stack.append(edit)
+        self._last_undo_label = edit.label
+        if self.history_labels:
+            self.history_labels.pop()
         self.dirty = True
         return True
 
@@ -106,10 +259,31 @@ class ModelEditSession:
         """Re-apply the most recently undone edit; returns ``True`` if history changed."""
         if not self.redo_stack:
             return False
-        self.undo_stack.append(self.model.model_copy(deep=True))
-        self.model = self.redo_stack.pop()
+        edit = self.redo_stack.pop()
+        edit.apply(self.model)
+        self.undo_stack.append(edit)
+        self.history_labels.append(edit.label)
+        self._last_redo_label = edit.label
         self.dirty = True
         return True
+
+    # ------------------------------------------------------------------
+    # Editing commands
+    # ------------------------------------------------------------------
+    def _swap_members(
+        self,
+        label: str,
+        targets: set[str],
+        **updates: Any,
+    ) -> int:
+        items: list[tuple[int, Any, Any]] = []
+        for index, member in enumerate(self.model.members):
+            if member.id in targets:
+                items.append((index, member, member.model_copy(update=updates)))
+        if not items:
+            return 0
+        self._record(_IndexedSwap(label=label, collection="members", items=items))
+        return len(items)
 
     def assign_member_section(
         self,
@@ -141,18 +315,21 @@ class ModelEditSession:
                 new_sec = None
             target_sec_id = parsed.id
 
-        count = sum(1 for m in self.model.members if m.id in targets)
-        if count == 0:
+        items: list[tuple[int, Any, Any]] = []
+        for index, member in enumerate(self.model.members):
+            if member.id in targets:
+                items.append((index, member, member.model_copy(update={"section_id": target_sec_id})))
+        if not items:
             return 0
-
-        self._push_snapshot(f"Assign section {target_sec_id} ({count} members)")
-        if new_sec is not None:
-            self.model.sections.append(new_sec)
-        self.model.members = [
-            m.model_copy(update={"section_id": target_sec_id}) if m.id in targets else m
-            for m in self.model.members
-        ]
-        return count
+        self._record(
+            _IndexedSwap(
+                label=f"Assign section {target_sec_id} ({len(items)} members)",
+                collection="members",
+                items=items,
+                added_section=new_sec,
+            )
+        )
+        return len(items)
 
     def assign_member_role(
         self,
@@ -164,16 +341,7 @@ class ModelEditSession:
         if role_norm not in _VALID_ROLES:
             raise ValueError(f"Unsupported member role '{role}'. Expected one of {sorted(_VALID_ROLES)}")
         targets = set(member_ids)
-        count = sum(1 for m in self.model.members if m.id in targets)
-        if count == 0:
-            return 0
-
-        self._push_snapshot(f"Assign role {role_norm} ({count} members)")
-        self.model.members = [
-            m.model_copy(update={"role": role_norm}) if m.id in targets else m  # type: ignore[arg-type]
-            for m in self.model.members
-        ]
-        return count
+        return self._swap_members(f"Assign role {role_norm}", targets, role=role_norm)
 
     def assign_member_releases(
         self,
@@ -185,16 +353,9 @@ class ModelEditSession:
         ri = _as_dof6(releases_i)
         rj = _as_dof6(releases_j)
         targets = set(member_ids)
-        count = sum(1 for m in self.model.members if m.id in targets)
-        if count == 0:
-            return 0
-
-        self._push_snapshot(f"Assign releases ({count} members)")
-        self.model.members = [
-            m.model_copy(update={"releases_i": ri, "releases_j": rj}) if m.id in targets else m
-            for m in self.model.members
-        ]
-        return count
+        return self._swap_members(
+            "Assign releases", targets, releases_i=ri, releases_j=rj
+        )
 
     def assign_node_restraint(
         self,
@@ -204,16 +365,20 @@ class ModelEditSession:
         """Assign 6-DOF support restraints ``[U1,U2,U3,R1,R2,R3]`` to ``node_ids``."""
         rest = _as_dof6(restraint)
         targets = set(node_ids)
-        count = sum(1 for n in self.model.nodes if n.id in targets)
-        if count == 0:
+        items: list[tuple[int, Any, Any]] = []
+        for index, node in enumerate(self.model.nodes):
+            if node.id in targets:
+                items.append((index, node, node.model_copy(update={"restraint": rest})))
+        if not items:
             return 0
-
-        self._push_snapshot(f"Assign restraint ({count} nodes)")
-        self.model.nodes = [
-            n.model_copy(update={"restraint": rest}) if n.id in targets else n
-            for n in self.model.nodes
-        ]
-        return count
+        self._record(
+            _IndexedSwap(
+                label=f"Assign restraint ({len(items)} nodes)",
+                collection="nodes",
+                items=items,
+            )
+        )
+        return len(items)
 
     def add_point_load(
         self,
@@ -229,7 +394,7 @@ class ModelEditSession:
         pat_clean = pattern.strip() or "DEAD"
         vec6 = _as_vec6(forces)
 
-        self._push_snapshot(f"Add point load on {node_id} ({pat_clean})")
+        new_pattern: LoadPattern | None = None
         if not any(lp.id == pat_clean for lp in self.model.load_patterns):
             low = pat_clean.lower()
             ptype: Literal["dead", "live", "wind", "seismic", "other"] = (
@@ -243,48 +408,70 @@ class ModelEditSession:
                 if ("eq" in low or "seis" in low)
                 else "other"
             )
-            self.model.load_patterns.append(
-                LoadPattern(id=pat_clean, type=ptype, self_weight_factor=0.0)
-            )
+            new_pattern = LoadPattern(id=pat_clean, type=ptype, self_weight_factor=0.0)
 
+        removed: list[tuple[int, PointLoad]] = []
         if replace_existing:
-            self.model.loads.point = [
-                pl
-                for pl in self.model.loads.point
-                if not (pl.node_id == node_id and pl.pattern == pat_clean)
+            removed = [
+                (index, pl)
+                for index, pl in enumerate(self.model.loads.point)
+                if pl.node_id == node_id and pl.pattern == pat_clean
             ]
-        self.model.loads.point.append(PointLoad(node_id=node_id, pattern=pat_clean, forces=vec6))
+
+        load = PointLoad(node_id=node_id, pattern=pat_clean, forces=vec6)
+        self._record(
+            _LoadEdit(
+                label=f"Add point load on {node_id} ({pat_clean})",
+                removed=removed,
+                added=[load],
+                added_pattern=new_pattern,
+            )
+        )
         return len(self.model.loads.point)
 
     def clear_node_loads(self, node_id: str, pattern: str | None = None) -> int:
         """Remove point loads on ``node_id`` (optionally filtered by ``pattern``)."""
-        before = len(self.model.loads.point)
-        kept = [
-            pl
-            for pl in self.model.loads.point
-            if not (pl.node_id == node_id and (pattern is None or pl.pattern == pattern))
+        removed = [
+            (index, pl)
+            for index, pl in enumerate(self.model.loads.point)
+            if pl.node_id == node_id and (pattern is None or pl.pattern == pattern)
         ]
-        removed = before - len(kept)
-        if removed == 0:
+        if not removed:
             return 0
-        self._push_snapshot(f"Clear {removed} point load(s) on {node_id}")
-        self.model.loads.point = kept
-        return removed
+        self._record(
+            _LoadEdit(
+                label=f"Clear {len(removed)} point load(s) on {node_id}",
+                removed=removed,
+            )
+        )
+        return len(removed)
 
     def delete_members(self, member_ids: list[str]) -> int:
         """Delete ``member_ids`` and associated line loads."""
         targets = set(member_ids)
-        kept_members = [m for m in self.model.members if m.id not in targets]
-        removed = len(self.model.members) - len(kept_members)
-        if removed == 0:
-            return 0
-        self._push_snapshot(f"Delete {removed} member(s)")
-        self.model.members = kept_members
-        self.model.loads.line = [
-            ll for ll in self.model.loads.line if ll.member_id not in targets
+        members = [
+            (index, m) for index, m in enumerate(self.model.members) if m.id in targets
         ]
-        return removed
+        if not members:
+            return 0
+        line_loads = [
+            (index, ll)
+            for index, ll in enumerate(self.model.loads.line)
+            if ll.member_id in targets
+        ]
+        self._record(
+            _DeleteMembersEdit(
+                label=f"Delete {len(members)} member(s)",
+                members=members,
+                line_loads=line_loads,
+                member_ids=targets,
+            )
+        )
+        return len(members)
 
+    # ------------------------------------------------------------------
+    # Validation / persistence
+    # ------------------------------------------------------------------
     def validate(self) -> list[str]:
         """Run full schema and topology consistency checks on the edited model."""
         return validate_usm(self.model)

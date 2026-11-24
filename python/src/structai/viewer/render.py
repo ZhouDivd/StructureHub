@@ -12,6 +12,15 @@ import pyvista as pv
 from PIL import Image, ImageDraw, ImageFont
 
 from structai.usm import UsmModel
+from structai.viewer.legend import (
+    DIVERGING_SCALARS,
+    draw_legend_pil,
+    legend_extent,
+    resolve_legend_spec,
+    role_colormap,
+    symmetric_range,
+    utilization_colormap,
+)
 from structai.viewer.state import (
     CameraPreset,
     DisplayOptions,
@@ -44,20 +53,6 @@ _CJK_FONT_CANDIDATES: tuple[str, ...] = (
     "/System/Library/Fonts/STHeiti Light.ttc",
 )
 
-_FALLBACK_SCALAR_TITLES: dict[str, str] = {
-    "disp_mm": "Disp (mm)",
-    "utilization": "D/C Ratio",
-    "p": "P (kN)",
-    "v2": "V2 (kN)",
-    "v3": "V3 (kN)",
-    "t": "T (kN*m)",
-    "m2": "M2 (kN*m)",
-    "m3": "M3 (kN*m)",
-}
-
-_DIVERGING_SCALARS: frozenset[str] = frozenset({"p", "v2", "v3", "t", "m2", "m3", "force"})
-
-
 def _get_build_scene() -> Any:
     if build_scene is not None:
         return build_scene
@@ -82,6 +77,17 @@ def _load_font(font_path: Path | None, size: int) -> ImageFont.FreeTypeFont | Im
         except OSError:
             pass
     return ImageFont.load_default()
+
+
+def _background_rgb(background_color: str) -> tuple[int, int, int]:
+    """Resolve a background colour string into an RGB triple."""
+    hex_value = resolve_background_color(background_color).lstrip("#")
+    if len(hex_value) == 3:
+        hex_value = "".join(ch * 2 for ch in hex_value)
+    try:
+        return (int(hex_value[0:2], 16), int(hex_value[2:4], 16), int(hex_value[4:6], 16))
+    except ValueError:
+        return (255, 255, 255)
 
 
 def overlay_chinese_banner(
@@ -220,41 +226,27 @@ def _has_scalar(dataset: Any, scalar_name: str) -> bool:
     return scalar_name in dataset.point_data or scalar_name in dataset.cell_data
 
 
-def _ascii_scalar_title(title: str, scalar_name: str) -> str:
-    ascii_only = "".join(ch for ch in (title or "") if 32 <= ord(ch) < 127).strip()
-    if ascii_only:
-        return ascii_only
-    if scalar_name in _FALLBACK_SCALAR_TITLES:
-        return _FALLBACK_SCALAR_TITLES[scalar_name]
-    fallback = "".join(ch for ch in (scalar_name or "") if 32 <= ord(ch) < 127).strip()
-    return fallback or "Value"
-
-
-def _select_colormap(scalar_name: str, mode: ViewerMode) -> str:
-    if mode == ViewerMode.FORCE_DIAGRAM or scalar_name.lower() in _DIVERGING_SCALARS:
+def _select_colormap(scalar_name: str, mode: ViewerMode) -> Any:
+    if scalar_name == "role_code":
+        return role_colormap()
+    if scalar_name == "dc_ratio":
+        return utilization_colormap()
+    if mode == ViewerMode.FORCE_DIAGRAM or scalar_name.lower() in DIVERGING_SCALARS:
         return "coolwarm"
     return "turbo"
 
 
-def _normalize_clim(scalar_range: tuple[float, float]) -> tuple[float, float] | None:
+def _normalize_clim(
+    scalar_range: tuple[float, float], *, diverging: bool = False
+) -> tuple[float, float] | None:
     lo, hi = float(scalar_range[0]), float(scalar_range[1])
     if not (math.isfinite(lo) and math.isfinite(hi)):
         return None
+    if diverging:
+        lo, hi = symmetric_range(lo, hi)
     if hi <= lo:
-        return (lo, lo + 1e-6)
+        return (lo, lo + max(abs(lo) * 1e-3, 1e-6))
     return (lo, hi)
-
-
-def _scalar_bar_args(title: str, *, light_bg: bool = False) -> dict[str, Any]:
-    return {
-        "title": title,
-        "color": "#0f172a" if light_bg else "#e2e8f0",
-        "title_font_size": 14,
-        "label_font_size": 12,
-        "vertical": True,
-        "n_labels": 5,
-        "fmt": "%.2f",
-    }
 
 
 def populate_plotter(
@@ -263,7 +255,12 @@ def populate_plotter(
     scene: SceneBuildResult,
     options: DisplayOptions,
 ) -> dict[str, Any]:
-    """Populate a PyVista plotter with all datasets from ``scene`` and return actors."""
+    """Populate a PyVista plotter with all datasets from ``scene`` and return actors.
+
+    No VTK scalar bar is created here: the colour legend is drawn by the image
+    (Pillow) and Qt back-ends from :func:`resolve_legend_spec`, so exported figures
+    and the live workbench share one layout and one number format.
+    """
     if hasattr(plotter, "clear_actors"):
         plotter.clear_actors()
     else:
@@ -275,10 +272,10 @@ def populate_plotter(
 
     actors: dict[str, Any] = {}
     scalar_name = scene.scalar_name or ""
-    scalar_title = _ascii_scalar_title(scene.scalar_title, scalar_name)
-    clim = _normalize_clim(scene.scalar_range)
+    diverging = scalar_name.lower() in DIVERGING_SCALARS or options.mode == ViewerMode.FORCE_DIAGRAM
+    clim = _normalize_clim(scene.scalar_range, diverging=diverging)
     cmap = _select_colormap(scalar_name, options.mode)
-    scalar_bar_shown = False
+    surface_kwargs: dict[str, Any] = {"cmap": cmap}
     is_contour_mode = options.mode in (
         ViewerMode.DEFORMED,
         ViewerMode.MODAL,
@@ -299,25 +296,19 @@ def populate_plotter(
 
     if _is_nonempty_dataset(scene.area_surface):
         if scalar_name and _has_scalar(scene.area_surface, scalar_name):
-            show_bar = not scalar_bar_shown
             area_op = min(options.area_opacity, 0.28) if is_single_line else options.area_opacity
             actors["area"] = plotter.add_mesh(
                 scene.area_surface,
                 scalars=scalar_name,
-                cmap=cmap,
                 clim=clim,
                 opacity=area_op,
                 show_edges=is_single_line,
                 edge_color=("#94a3b8" if light_bg else "#334155") if is_single_line else None,
-                show_scalar_bar=show_bar,
-                scalar_bar_args=_scalar_bar_args(scalar_title, light_bg=light_bg)
-                if show_bar
-                else None,
+                show_scalar_bar=False,
                 pickable=True,
                 name="area_surface",
+                **surface_kwargs,
             )
-            if show_bar:
-                scalar_bar_shown = True
         else:
             area_color = (
                 ("#cbd5e1" if light_bg else "#475569")
@@ -351,17 +342,13 @@ def populate_plotter(
             actors["member"] = plotter.add_mesh(
                 primary_member_ds,
                 scalars=scalar_name,
-                cmap=cmap,
                 clim=clim,
                 line_width=lw,
-                show_scalar_bar=not scalar_bar_shown,
-                scalar_bar_args=_scalar_bar_args(scalar_title, light_bg=light_bg)
-                if not scalar_bar_shown
-                else None,
+                show_scalar_bar=False,
                 pickable=True,
                 name="member_primary",
+                **surface_kwargs,
             )
-            scalar_bar_shown = True
         else:
             actors["member"] = plotter.add_mesh(
                 primary_member_ds,
@@ -381,22 +368,16 @@ def populate_plotter(
                     diag_scalar = candidate
                     break
         if diag_scalar:
-            show_bar = not scalar_bar_shown
             actors["diagram"] = plotter.add_mesh(
                 scene.diagram_mesh,
                 scalars=diag_scalar,
                 cmap="coolwarm",
                 clim=clim,
                 opacity=0.85,
-                show_scalar_bar=show_bar,
-                scalar_bar_args=_scalar_bar_args(scalar_title, light_bg=light_bg)
-                if show_bar
-                else None,
+                show_scalar_bar=False,
                 pickable=True,
                 name="diagram_mesh",
             )
-            if show_bar:
-                scalar_bar_shown = True
         else:
             actors["diagram"] = plotter.add_mesh(
                 scene.diagram_mesh,
@@ -462,20 +443,16 @@ def populate_plotter(
 
     if _is_nonempty_dataset(scene.nodes_cloud):
         if _has_scalar(scene.nodes_cloud, scalar_name):
-            show_bar = not scalar_bar_shown
             actors["node"] = plotter.add_mesh(
                 scene.nodes_cloud,
                 scalars=scalar_name,
-                cmap=cmap,
                 clim=clim,
                 render_points_as_spheres=True,
                 point_size=8.0,
-                show_scalar_bar=show_bar,
-                scalar_bar_args=_scalar_bar_args(scalar_title, light_bg=light_bg)
-                if show_bar
-                else None,
+                show_scalar_bar=False,
                 pickable=True,
                 name="nodes_cloud",
+                **surface_kwargs,
             )
         else:
             actors["node"] = plotter.add_mesh(
@@ -518,6 +495,15 @@ def render_snapshot(
     finally:
         plotter.close()
 
+    img = draw_legend_pil(
+        img,
+        resolve_legend_spec(scene, opts),
+        theme="light" if light_theme else "dark",
+        position="right",
+        top_inset=76 if (title or subtitle) else 18,
+        bottom_inset=18,
+    )
+
     if title or subtitle:
         img = overlay_chinese_banner(
             img,
@@ -537,8 +523,14 @@ def render_multiview_grid(
     flt: ViewerFilter | None = None,
     panel_size: tuple[int, int] = (900, 620),
     title: str = "",
+    legend_gutter: bool = True,
 ) -> Path:
-    """Render a 2x2 multiview grid (ISO, TOP, FRONT, RIGHT) into a single PNG."""
+    """Render a 2x2 multiview grid (ISO, TOP, FRONT, RIGHT) into a single PNG.
+
+    With ``legend_gutter`` the canvas is widened on the right so the colour
+    legend sits in its own strip instead of covering a panel; the four panels
+    keep their requested size.
+    """
     opts = options or DisplayOptions()
     light_theme = is_light_background(opts.background_color)
     build_scene_fn = _get_build_scene()
@@ -573,6 +565,31 @@ def render_multiview_grid(
     top_row = np.concatenate([rendered_panels[0], rendered_panels[1]], axis=1)
     bottom_row = np.concatenate([rendered_panels[2], rendered_panels[3]], axis=1)
     grid = np.concatenate([top_row, bottom_row], axis=0)
+
+    spec = resolve_legend_spec(scene, opts)
+    theme = "light" if light_theme else "dark"
+    if spec is not None and (spec.entries or spec.ticks):
+        if legend_gutter:
+            # Reserve a gutter on the right so the card never covers a panel.
+            scale = max(0.8, min(1.5, grid.shape[0] / 900.0))
+            card_w, _card_h = legend_extent(spec, image_height=int(grid.shape[0]), theme=theme)
+            gutter = card_w + int(round(42 * scale))
+            channels = grid.shape[2] if grid.ndim == 3 else 1
+            strip = np.empty((grid.shape[0], gutter, channels), dtype=grid.dtype)
+            strip[:, :] = np.asarray(_background_rgb(opts.background_color), dtype=grid.dtype).reshape(
+                1, 1, channels
+            )
+            grid = np.concatenate([grid, strip], axis=1)
+
+    grid = draw_legend_pil(
+        grid,
+        spec,
+        theme=theme,
+        position="right",
+        top_inset=84 if title else 20,
+        bottom_inset=20,
+        max_height=int(panel_h * 0.92),
+    )
 
     if title:
         grid = overlay_chinese_banner(grid, title=title, light_theme=light_theme)
@@ -632,6 +649,14 @@ def render_deformed_animation(
             frame_scene = build_scene_fn(model, frame_opts, flt)
             populate_plotter(plotter, model, frame_scene, frame_opts)
             frame_img = plotter.screenshot(return_img=True)
+            frame_img = draw_legend_pil(
+                frame_img,
+                resolve_legend_spec(frame_scene, frame_opts),
+                theme="light" if light_theme else "dark",
+                position="right",
+                top_inset=76 if title else 18,
+                bottom_inset=18,
+            )
             if title:
                 frame_img = overlay_chinese_banner(
                     frame_img,

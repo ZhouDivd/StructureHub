@@ -45,6 +45,14 @@ class StubLoad(BaseModel):
     moment_at_stub_end_Nmm: tuple[float, float, float]
 
 
+BALANCE_TOLERANCE = 0.005
+"""Maximum allowed free-joint residual force ratio before a handoff may be solved."""
+
+# Reasons a joint is exempt from the free-joint residual gate.
+EXEMPTION_ATTACHED_AREAS = "attached_areas"
+EXEMPTION_RESTRAINED_NODE = "restrained_node"
+
+
 class EquilibriumCheck(BaseModel):
     """Force and moment equilibrium residual summary at the extracted joint center."""
 
@@ -58,6 +66,49 @@ class EquilibriumCheck(BaseModel):
     residual_moment_ratio: float
     has_attached_areas: bool
     is_balanced: bool
+    is_restrained: bool = False
+    exemption_reason: str | None = None
+    tolerance: float = BALANCE_TOLERANCE
+
+
+def equilibrium_exemption(eq: EquilibriumCheck) -> str | None:
+    """Return the exemption reason for a joint, including legacy specs without the field."""
+    if eq.exemption_reason:
+        return eq.exemption_reason
+    if eq.has_attached_areas:
+        return EXEMPTION_ATTACHED_AREAS
+    if eq.is_restrained:
+        return EXEMPTION_RESTRAINED_NODE
+    return None
+
+
+def equilibrium_blocker(spec: JointHandoffSpec) -> str | None:
+    """Return why ``spec`` must not be sent to Abaqus, or ``None`` when it is solvable.
+
+    Free joints (no attached areas, no support restraint) must close their 6-component
+    force balance to within ``EquilibriumCheck.tolerance`` (default 0.5%). Joints with
+    attached areas are exempt because slab/wall forces are not part of the member-force
+    summation; restrained joints are exempt because support reactions close the balance.
+    """
+    eq = spec.equilibrium
+    if equilibrium_exemption(eq) is not None:
+        return None
+    if eq.residual_force_ratio <= eq.tolerance:
+        return None
+    return (
+        f"Joint handoff '{spec.node_id}' (case '{spec.case_name}') is NOT in equilibrium: "
+        f"free-joint residual force ratio {eq.residual_force_ratio:.4%} exceeds the "
+        f"{eq.tolerance:.2%} tolerance (residual moment ratio {eq.residual_moment_ratio:.4%}). "
+        "Solve aborted before Abaqus launch. Check the global model results, member releases, "
+        "rigid-end offsets and the selected load case, then re-extract the handoff."
+    )
+
+
+def assert_handoff_solvable(spec: JointHandoffSpec) -> None:
+    """Raise ``ValueError`` if the handoff violates the free-joint equilibrium invariant."""
+    reason = equilibrium_blocker(spec)
+    if reason is not None:
+        raise ValueError(reason)
 
 
 class JointHandoffSpec(BaseModel):
@@ -525,7 +576,17 @@ def extract_joint_handoff(
     m_ratio = res_m_norm / m_denom
     has_areas = any(node_id in a.node_ids for a in model.areas)
     is_restrained = any(target_node.restraint)
-    is_balanced = True if (has_areas or is_restrained) else (f_ratio <= 0.005)
+    # Exemption rationale: slab/wall forces are not part of the member-force summation,
+    # and support reactions close the balance at restrained nodes. Exemption is recorded
+    # explicitly so downstream reports never present it as a verified free-joint balance.
+    exemption = (
+        EXEMPTION_ATTACHED_AREAS
+        if has_areas
+        else EXEMPTION_RESTRAINED_NODE
+        if is_restrained
+        else None
+    )
+    is_balanced = True if exemption is not None else (f_ratio <= BALANCE_TOLERANCE)
 
     anchor_stub = max(
         final_stubs,
@@ -546,6 +607,9 @@ def extract_joint_handoff(
         residual_moment_ratio=m_ratio,
         has_attached_areas=has_areas,
         is_balanced=is_balanced,
+        is_restrained=is_restrained,
+        exemption_reason=exemption,
+        tolerance=BALANCE_TOLERANCE,
     )
 
     return JointHandoffSpec(

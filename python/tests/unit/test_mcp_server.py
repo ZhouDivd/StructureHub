@@ -7,6 +7,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -624,20 +626,51 @@ def test_cli_list_tools_and_stdio_jsonrpc_handshake() -> None:
         ]
     ) + "\n"
 
-    stdio_proc = subprocess.run(
+    stdio_proc = subprocess.Popen(
         [sys.executable, "-m", "structai.mcp_server"],
-        input=requests,
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
-        timeout=15,
-        check=False,
         env=env,
     )
-    assert stdio_proc.returncode == 0, stdio_proc.stderr
+    assert stdio_proc.stdin is not None and stdio_proc.stdout is not None
+    lines: list[str] = []
+
+    def _reader() -> None:
+        for line in stdio_proc.stdout:
+            if line.strip():
+                lines.append(line)
+
+    reader_thread = threading.Thread(target=_reader, daemon=True)
+    reader_thread.start()
+    stdio_proc.stdin.write(requests)
+    stdio_proc.stdin.flush()
+
+    # Keep stdin open until both replies arrive: FastMCP's stdio transport
+    # stops on EOF, so closing stdin immediately can drop buffered requests.
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline:
+        ids = set()
+        for line in lines:
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(msg, dict) and "id" in msg:
+                ids.add(int(msg["id"]))
+        if {1, 2} <= ids:
+            break
+        time.sleep(0.05)
+
+    stdio_proc.stdin.close()
+    stdio_proc.wait(timeout=15)
+    stderr_text = stdio_proc.stderr.read() if stdio_proc.stderr is not None else ""
+    assert stdio_proc.returncode == 0, stderr_text
 
     responses: dict[int, dict[str, object]] = {}
-    for line in stdio_proc.stdout.splitlines():
+    for line in lines:
         stripped = line.strip()
         if not stripped:
             continue
