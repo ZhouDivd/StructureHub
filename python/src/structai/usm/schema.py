@@ -1,0 +1,213 @@
+"""Pydantic v2 models matching schemas/usm.schema.json (USM v0.1)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Meta(_StrictModel):
+    usm_version: Literal["0.1"] = "0.1"
+    project: str
+    units: Literal["kN_m_C"] = "kN_m_C"
+    source: str = "structai"
+    created_by: str = "structai-hub"
+
+
+class Material(_StrictModel):
+    id: str
+    type: Literal["concrete", "steel", "other"]
+    grade: str
+    e: float = Field(gt=0.0)
+    nu: float = Field(ge=0.0, le=0.5)
+    density: float = Field(ge=0.0)
+    fy: float | None = None
+    fc: float | None = None
+
+
+class Section(_StrictModel):
+    id: str
+    shape: Literal["rect", "i_section", "pipe", "box", "slab", "wall", "user"]
+    dims: dict[str, float]
+    material_id: str
+
+
+class Node(_StrictModel):
+    id: str
+    xyz: tuple[float, float, float]
+    restraint: tuple[bool, bool, bool, bool, bool, bool] = (
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+    )
+    tags: list[str] = Field(default_factory=list)
+
+
+class LocalAxes(_StrictModel):
+    e1: tuple[float, float, float]
+    e2: tuple[float, float, float]
+    e3: tuple[float, float, float]
+
+
+class Member(_StrictModel):
+    id: str
+    i_node: str
+    j_node: str
+    section_id: str
+    role: Literal["column", "beam", "brace", "truss", "other"]
+    local_axes: LocalAxes
+    beta: float = 0.0
+    releases_i: tuple[bool, bool, bool, bool, bool, bool] = (
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+    )
+    releases_j: tuple[bool, bool, bool, bool, bool, bool] = (
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+    )
+    group: str | None = None
+
+
+class Area(_StrictModel):
+    id: str
+    node_ids: list[str] = Field(min_length=3)
+    type: Literal["slab", "wall", "membrane"]
+    thickness: float = Field(gt=0.0)
+    material_id: str
+    section_id: str | None = None
+
+
+class LoadPattern(_StrictModel):
+    id: str
+    type: Literal["dead", "live", "wind", "seismic", "other"]
+    self_weight_factor: float = Field(ge=0.0)
+
+
+class PointLoad(_StrictModel):
+    node_id: str
+    pattern: str
+    forces: tuple[float, float, float, float, float, float]
+
+
+class LineLoad(_StrictModel):
+    member_id: str
+    pattern: str
+    direction: str = "gravity"
+    val_i: float
+    val_j: float
+    dist_i: float = Field(default=0.0, ge=0.0, le=1.0)
+    dist_j: float = Field(default=1.0, ge=0.0, le=1.0)
+
+
+class AreaLoad(_StrictModel):
+    area_id: str
+    pattern: str
+    direction: str = "gravity"
+    value: float
+
+
+class Loads(_StrictModel):
+    point: list[PointLoad] = Field(default_factory=list)
+    line: list[LineLoad] = Field(default_factory=list)
+    area: list[AreaLoad] = Field(default_factory=list)
+
+
+class Combination(_StrictModel):
+    id: str
+    factors: dict[str, float]
+    code: str | None = None
+    is_envelope: bool = False
+
+
+class ModalResult(_StrictModel):
+    mode: int = Field(ge=1)
+    period_s: float = Field(ge=0.0)
+    frequency_hz: float = Field(ge=0.0)
+
+
+class ReactionResult(_StrictModel):
+    fx: float
+    fy: float
+    fz: float
+    mx: float
+    my: float
+    mz: float
+
+
+class DisplacementResult(_StrictModel):
+    u1: float
+    u2: float
+    u3: float
+    r1: float
+    r2: float
+    r3: float
+
+
+class MemberForceResult(_StrictModel):
+    stations: list[float]
+    p: list[float]
+    v2: list[float]
+    v3: list[float]
+    t: list[float]
+    m2: list[float]
+    m3: list[float]
+
+
+class StoryDriftResult(_StrictModel):
+    story: str
+    direction: str
+    drift: float
+    label: str = ""
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+
+
+class UsmResults(_StrictModel):
+    modal: list[ModalResult] = Field(default_factory=list)
+    base_reactions: dict[str, ReactionResult] = Field(default_factory=dict)
+    node_displacements: dict[str, dict[str, DisplacementResult]] = Field(default_factory=dict)
+    member_forces: dict[str, dict[str, MemberForceResult]] = Field(default_factory=dict)
+    story_drifts: dict[str, list[StoryDriftResult]] = Field(default_factory=dict)
+
+
+class UsmModel(_StrictModel):
+    meta: Meta
+    materials: list[Material] = Field(default_factory=list)
+    sections: list[Section] = Field(default_factory=list)
+    nodes: list[Node] = Field(default_factory=list)
+    members: list[Member] = Field(default_factory=list)
+    areas: list[Area] = Field(default_factory=list)
+    load_patterns: list[LoadPattern] = Field(default_factory=list)
+    loads: Loads = Field(default_factory=Loads)
+    combinations: list[Combination] = Field(default_factory=list)
+    results: UsmResults | None = None
+
+
+def load_usm(path: Path | str) -> UsmModel:
+    """Read and parse a USM JSON file."""
+    return UsmModel.model_validate_json(Path(path).read_text(encoding="utf-8"))
+
+
+def save_usm(model: UsmModel, path: Path | str) -> None:
+    """Serialize a USM model to formatted UTF-8 JSON."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(model.model_dump_json(indent=2), encoding="utf-8")

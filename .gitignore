@@ -1,0 +1,40 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# .NET / Visual Studio / Rider
+bin/
+obj/
+.vs/
+*.user
+*.suo
+TestResults/
+
+# Structural Solver Outputs & Temp Files
+*.edb
+*.$et
+*.odb
+*.cae
+*.jnl
+*.rpy*
+*.sta
+*.msg
+*.dat
+*.prt
+*.log
+*.com
+*.sim
+output/
+tmp/
+
+# OS / IDE
+.DS_Store
+Thumbs.db

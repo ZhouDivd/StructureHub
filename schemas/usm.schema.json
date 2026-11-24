@@ -1,0 +1,354 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://structai.local/schemas/usm.schema.json",
+  "title": "Unified Structural Model (USM) v0.1",
+  "type": "object",
+  "required": [
+    "meta",
+    "materials",
+    "sections",
+    "nodes",
+    "members",
+    "areas",
+    "load_patterns",
+    "loads",
+    "combinations"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["usm_version", "project", "units", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "usm_version": { "type": "string", "const": "0.1" },
+        "project": { "type": "string", "minLength": 1 },
+        "units": { "type": "string", "const": "kN_m_C" },
+        "source": { "type": "string" },
+        "created_by": { "type": "string" }
+      }
+    },
+    "materials": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "type", "grade", "e", "nu", "density"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "type": { "type": "string", "enum": ["concrete", "steel", "other"] },
+          "grade": { "type": "string" },
+          "e": { "type": "number", "exclusiveMinimum": 0 },
+          "nu": { "type": "number", "minimum": 0, "maximum": 0.5 },
+          "density": { "type": "number", "minimum": 0 },
+          "fy": { "type": ["number", "null"] },
+          "fc": { "type": ["number", "null"] }
+        }
+      }
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "shape", "dims", "material_id"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "shape": {
+            "type": "string",
+            "enum": ["rect", "i_section", "pipe", "box", "slab", "wall", "user"]
+          },
+          "dims": {
+            "type": "object",
+            "additionalProperties": { "type": "number" }
+          },
+          "material_id": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "xyz", "restraint"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "xyz": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "restraint": {
+            "type": "array",
+            "items": { "type": "boolean" },
+            "minItems": 6,
+            "maxItems": 6
+          },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string" },
+            "default": []
+          }
+        }
+      }
+    },
+    "members": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "i_node", "j_node", "section_id", "role", "local_axes"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "i_node": { "type": "string", "minLength": 1 },
+          "j_node": { "type": "string", "minLength": 1 },
+          "section_id": { "type": "string", "minLength": 1 },
+          "role": { "type": "string", "enum": ["column", "beam", "brace", "truss", "other"] },
+          "local_axes": { "$ref": "#/$defs/local_axes" },
+          "beta": { "type": "number", "default": 0.0 },
+          "releases_i": {
+            "type": "array",
+            "items": { "type": "boolean" },
+            "minItems": 6,
+            "maxItems": 6,
+            "default": [false, false, false, false, false, false]
+          },
+          "releases_j": {
+            "type": "array",
+            "items": { "type": "boolean" },
+            "minItems": 6,
+            "maxItems": 6,
+            "default": [false, false, false, false, false, false]
+          },
+          "group": { "type": ["string", "null"], "default": null }
+        }
+      }
+    },
+    "areas": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "node_ids", "type", "thickness", "material_id"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "node_ids": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "minItems": 3
+          },
+          "type": { "type": "string", "enum": ["slab", "wall", "membrane"] },
+          "thickness": { "type": "number", "exclusiveMinimum": 0 },
+          "material_id": { "type": "string", "minLength": 1 },
+          "section_id": { "type": ["string", "null"], "default": null }
+        }
+      }
+    },
+    "load_patterns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "type", "self_weight_factor"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "type": { "type": "string", "enum": ["dead", "live", "wind", "seismic", "other"] },
+          "self_weight_factor": { "type": "number", "minimum": 0 }
+        }
+      }
+    },
+    "loads": {
+      "type": "object",
+      "required": ["point", "line", "area"],
+      "additionalProperties": false,
+      "properties": {
+        "point": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["node_id", "pattern", "forces"],
+            "additionalProperties": false,
+            "properties": {
+              "node_id": { "type": "string", "minLength": 1 },
+              "pattern": { "type": "string", "minLength": 1 },
+              "forces": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 6,
+                "maxItems": 6
+              }
+            }
+          }
+        },
+        "line": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["member_id", "pattern", "direction", "val_i", "val_j"],
+            "additionalProperties": false,
+            "properties": {
+              "member_id": { "type": "string", "minLength": 1 },
+              "pattern": { "type": "string", "minLength": 1 },
+              "direction": { "type": "string" },
+              "val_i": { "type": "number" },
+              "val_j": { "type": "number" },
+              "dist_i": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.0 },
+              "dist_j": { "type": "number", "minimum": 0, "maximum": 1, "default": 1.0 }
+            }
+          }
+        },
+        "area": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["area_id", "pattern", "direction", "value"],
+            "additionalProperties": false,
+            "properties": {
+              "area_id": { "type": "string", "minLength": 1 },
+              "pattern": { "type": "string", "minLength": 1 },
+              "direction": { "type": "string", "default": "gravity" },
+              "value": { "type": "number" }
+            }
+          }
+        }
+      }
+    },
+    "combinations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "factors"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "factors": {
+            "type": "object",
+            "additionalProperties": { "type": "number" }
+          },
+          "code": { "type": ["string", "null"], "default": null },
+          "is_envelope": { "type": "boolean", "default": false }
+        }
+      }
+    },
+    "results": {
+      "type": ["object", "null"],
+      "default": null,
+      "additionalProperties": false,
+      "properties": {
+        "modal": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["mode", "period_s", "frequency_hz"],
+            "additionalProperties": false,
+            "properties": {
+              "mode": { "type": "integer", "minimum": 1 },
+              "period_s": { "type": "number", "minimum": 0 },
+              "frequency_hz": { "type": "number", "minimum": 0 }
+            }
+          },
+          "default": []
+        },
+        "base_reactions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["fx", "fy", "fz", "mx", "my", "mz"],
+            "additionalProperties": false,
+            "properties": {
+              "fx": { "type": "number" },
+              "fy": { "type": "number" },
+              "fz": { "type": "number" },
+              "mx": { "type": "number" },
+              "my": { "type": "number" },
+              "mz": { "type": "number" }
+            }
+          },
+          "default": {}
+        },
+        "node_displacements": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": ["u1", "u2", "u3", "r1", "r2", "r3"],
+              "additionalProperties": false,
+              "properties": {
+                "u1": { "type": "number" },
+                "u2": { "type": "number" },
+                "u3": { "type": "number" },
+                "r1": { "type": "number" },
+                "r2": { "type": "number" },
+                "r3": { "type": "number" }
+              }
+            }
+          },
+          "default": {}
+        },
+        "member_forces": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": ["stations", "p", "v2", "v3", "t", "m2", "m3"],
+              "additionalProperties": false,
+              "properties": {
+                "stations": { "type": "array", "items": { "type": "number" } },
+                "p": { "type": "array", "items": { "type": "number" } },
+                "v2": { "type": "array", "items": { "type": "number" } },
+                "v3": { "type": "array", "items": { "type": "number" } },
+                "t": { "type": "array", "items": { "type": "number" } },
+                "m2": { "type": "array", "items": { "type": "number" } },
+                "m3": { "type": "array", "items": { "type": "number" } }
+              }
+            }
+          },
+          "default": {}
+        },
+        "story_drifts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["story", "direction", "drift"],
+              "additionalProperties": false,
+              "properties": {
+                "story": { "type": "string" },
+                "direction": { "type": "string" },
+                "drift": { "type": "number" },
+                "label": { "type": "string" },
+                "x": { "type": "number" },
+                "y": { "type": "number" },
+                "z": { "type": "number" }
+              }
+            }
+          },
+          "default": {}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "local_axes": {
+      "type": "object",
+      "required": ["e1", "e2", "e3"],
+      "additionalProperties": false,
+      "properties": {
+        "e1": { "$ref": "#/$defs/vec3" },
+        "e2": { "$ref": "#/$defs/vec3" },
+        "e3": { "$ref": "#/$defs/vec3" }
+      }
+    }
+  }
+}
