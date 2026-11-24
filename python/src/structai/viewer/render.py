@@ -1,0 +1,597 @@
+"""VTK/PyVista scene population, camera presets, CJK banner overlay, and offscreen export."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any
+
+import imageio
+import numpy as np
+import pyvista as pv
+from PIL import Image, ImageDraw, ImageFont
+
+from structai.usm import UsmModel
+from structai.viewer.state import (
+    CameraPreset,
+    DisplayOptions,
+    SceneBuildResult,
+    ViewerFilter,
+    ViewerMode,
+    compute_model_bounds,
+    model_characteristic_span,
+)
+
+try:
+    from structai.viewer.scene import build_scene
+except ImportError:  # pragma: no cover - allows unit tests when scene.py is built concurrently
+    build_scene = None  # type: ignore[assignment]
+
+
+_CJK_FONT_CANDIDATES: tuple[str, ...] = (
+    r"C:\Windows\Fonts\msyh.ttc",
+    r"C:\Windows\Fonts\simhei.ttf",
+    r"C:\Windows\Fonts\Deng.ttf",
+    r"C:\Windows\Fonts\simsun.ttc",
+    r"C:\Windows\Fonts\msyhbd.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/STHeiti Light.ttc",
+)
+
+_FALLBACK_SCALAR_TITLES: dict[str, str] = {
+    "disp_mm": "Disp (mm)",
+    "utilization": "D/C Ratio",
+    "p": "P (kN)",
+    "v2": "V2 (kN)",
+    "v3": "V3 (kN)",
+    "t": "T (kN*m)",
+    "m2": "M2 (kN*m)",
+    "m3": "M3 (kN*m)",
+}
+
+_DIVERGING_SCALARS: frozenset[str] = frozenset({"p", "v2", "v3", "t", "m2", "m3", "force"})
+
+
+def _get_build_scene() -> Any:
+    if build_scene is not None:
+        return build_scene
+    from structai.viewer.scene import build_scene as imported_build_scene
+
+    return imported_build_scene
+
+
+def find_cjk_font_path() -> Path | None:
+    """Locate an installed TrueType/OpenType font with CJK glyph support."""
+    for raw_path in _CJK_FONT_CANDIDATES:
+        candidate = Path(raw_path)
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _load_font(font_path: Path | None, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    if font_path is not None:
+        try:
+            return ImageFont.truetype(str(font_path), size=size)
+        except OSError:
+            pass
+    return ImageFont.load_default()
+
+
+def overlay_chinese_banner(
+    image: np.ndarray,
+    title: str = "",
+    subtitle: str = "",
+    footer: str = "",
+) -> np.ndarray:
+    """Draw semi-transparent dark header/footer strips with CJK/ASCII text via Pillow."""
+    arr = np.asarray(image)
+    if arr.ndim != 3 or arr.shape[2] not in (3, 4):
+        raise ValueError(f"Expected HxWx3 or HxWx4 image array, got shape {arr.shape}")
+
+    has_alpha = arr.shape[2] == 4
+    arr_u8 = arr.astype(np.uint8, copy=False)
+    if not (title or subtitle or footer):
+        return arr_u8.copy()
+
+    base = Image.fromarray(arr_u8, mode="RGBA" if has_alpha else "RGB").convert("RGBA")
+    width, height = base.size
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    font_path = find_cjk_font_path()
+    title_size = max(18, min(32, height // 30))
+    sub_size = max(13, min(22, height // 44))
+    footer_size = max(12, min(18, height // 50))
+
+    title_font = _load_font(font_path, title_size)
+    sub_font = _load_font(font_path, sub_size)
+    footer_font = _load_font(font_path, footer_size)
+
+    pad_x = max(16, width // 64)
+    pad_y = max(10, height // 80)
+
+    if title or subtitle:
+        lines: list[tuple[str, Any, tuple[int, int, int, int], int]] = []
+        total_h = pad_y * 2
+        if title:
+            bbox = draw.textbbox((0, 0), title, font=title_font)
+            th = max(title_size, bbox[3] - bbox[1])
+            lines.append((title, title_font, (248, 250, 252, 255), th))
+            total_h += th
+        if subtitle:
+            bbox = draw.textbbox((0, 0), subtitle, font=sub_font)
+            sh = max(sub_size, bbox[3] - bbox[1])
+            if lines:
+                total_h += 4
+            lines.append((subtitle, sub_font, (203, 213, 225, 255), sh))
+            total_h += sh
+
+        draw.rectangle([(0, 0), (width, total_h)], fill=(15, 23, 42, 210))
+        draw.line([(0, total_h), (width, total_h)], fill=(56, 189, 248, 220), width=2)
+
+        y_cursor = pad_y
+        for idx, (text, font, color, line_h) in enumerate(lines):
+            draw.text((pad_x, y_cursor), text, font=font, fill=color)
+            y_cursor += line_h + (4 if idx == 0 and len(lines) > 1 else 0)
+
+    if footer:
+        bbox = draw.textbbox((0, 0), footer, font=footer_font)
+        fh = max(footer_size, bbox[3] - bbox[1])
+        strip_h = fh + pad_y * 2
+        y_top = max(0, height - strip_h)
+        draw.rectangle([(0, y_top), (width, height)], fill=(15, 23, 42, 205))
+        draw.line([(0, y_top), (width, y_top)], fill=(100, 116, 139, 200), width=1)
+        draw.text((pad_x, y_top + pad_y), footer, font=footer_font, fill=(226, 232, 240, 255))
+
+    composited = Image.alpha_composite(base, overlay)
+    if not has_alpha:
+        composited = composited.convert("RGB")
+    return np.asarray(composited, dtype=np.uint8)
+
+
+def apply_camera_preset(
+    plotter: Any,
+    preset: CameraPreset,
+    bounds: tuple[float, float, float, float, float, float],
+) -> None:
+    """Position the VTK camera for a standard engineering preset and frame ``bounds``."""
+    cx = 0.5 * (bounds[0] + bounds[1])
+    cy = 0.5 * (bounds[2] + bounds[3])
+    cz = 0.5 * (bounds[4] + bounds[5])
+    span = model_characteristic_span(bounds)
+    dist = max(span * 1.8, 1.0)
+    focal = (cx, cy, cz)
+
+    if preset == CameraPreset.TOP:
+        pos = (cx, cy, cz + dist)
+        view_up = (0.0, 1.0, 0.0)
+    elif preset == CameraPreset.FRONT:
+        pos = (cx, cy + dist, cz)
+        view_up = (0.0, 0.0, 1.0)
+    elif preset == CameraPreset.RIGHT:
+        pos = (cx + dist, cy, cz)
+        view_up = (0.0, 0.0, 1.0)
+    else:
+        norm = math.sqrt(1.0 + 1.0 + 0.75 * 0.75)
+        pos = (
+            cx + dist / norm,
+            cy - dist / norm,
+            cz + 0.75 * dist / norm,
+        )
+        view_up = (0.0, 0.0, 1.0)
+
+    plotter.camera_position = [pos, focal, view_up]
+    plotter.reset_camera(bounds=bounds)
+
+
+def _is_nonempty_dataset(dataset: Any) -> bool:
+    return dataset is not None and (
+        getattr(dataset, "n_points", 0) > 0 or getattr(dataset, "n_cells", 0) > 0
+    )
+
+
+def _has_scalar(dataset: Any, scalar_name: str) -> bool:
+    if not scalar_name or dataset is None:
+        return False
+    return scalar_name in dataset.point_data or scalar_name in dataset.cell_data
+
+
+def _ascii_scalar_title(title: str, scalar_name: str) -> str:
+    ascii_only = "".join(ch for ch in (title or "") if 32 <= ord(ch) < 127).strip()
+    if ascii_only:
+        return ascii_only
+    if scalar_name in _FALLBACK_SCALAR_TITLES:
+        return _FALLBACK_SCALAR_TITLES[scalar_name]
+    fallback = "".join(ch for ch in (scalar_name or "") if 32 <= ord(ch) < 127).strip()
+    return fallback or "Value"
+
+
+def _select_colormap(scalar_name: str, mode: ViewerMode) -> str:
+    if mode == ViewerMode.FORCE_DIAGRAM or scalar_name.lower() in _DIVERGING_SCALARS:
+        return "coolwarm"
+    return "turbo"
+
+
+def _normalize_clim(scalar_range: tuple[float, float]) -> tuple[float, float] | None:
+    lo, hi = float(scalar_range[0]), float(scalar_range[1])
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        return None
+    if hi <= lo:
+        return (lo, lo + 1e-6)
+    return (lo, hi)
+
+
+def _scalar_bar_args(title: str) -> dict[str, Any]:
+    return {
+        "title": title,
+        "color": "#e2e8f0",
+        "title_font_size": 14,
+        "label_font_size": 12,
+        "vertical": True,
+        "n_labels": 5,
+        "fmt": "%.2f",
+    }
+
+
+def populate_plotter(
+    plotter: Any,
+    model: UsmModel,
+    scene: SceneBuildResult,
+    options: DisplayOptions,
+) -> dict[str, Any]:
+    """Populate a PyVista plotter with all datasets from ``scene`` and return actors."""
+    if hasattr(plotter, "clear_actors"):
+        plotter.clear_actors()
+    else:
+        plotter.clear()
+
+    plotter.set_background(options.background_color)
+
+    actors: dict[str, Any] = {}
+    scalar_name = scene.scalar_name or ""
+    scalar_title = _ascii_scalar_title(scene.scalar_title, scalar_name)
+    clim = _normalize_clim(scene.scalar_range)
+    cmap = _select_colormap(scalar_name, options.mode)
+    scalar_bar_shown = False
+
+    if _is_nonempty_dataset(scene.ghost_lines):
+        actors["ghost"] = plotter.add_mesh(
+            scene.ghost_lines,
+            color="#64748b",
+            opacity=0.35,
+            line_width=1.2,
+            pickable=False,
+            name="ghost_lines",
+        )
+
+    if _is_nonempty_dataset(scene.area_surface):
+        if _has_scalar(scene.area_surface, "disp_mm"):
+            show_bar = not scalar_bar_shown and scalar_name == "disp_mm"
+            actors["area"] = plotter.add_mesh(
+                scene.area_surface,
+                scalars="disp_mm",
+                cmap=cmap,
+                clim=clim,
+                opacity=options.area_opacity,
+                show_scalar_bar=show_bar,
+                scalar_bar_args=_scalar_bar_args(scalar_title) if show_bar else None,
+                pickable=True,
+                name="area_surface",
+            )
+            if show_bar:
+                scalar_bar_shown = True
+        else:
+            actors["area"] = plotter.add_mesh(
+                scene.area_surface,
+                color="#38bdf8",
+                opacity=options.area_opacity,
+                show_edges=True,
+                edge_color="#0284c7",
+                pickable=True,
+                name="area_surface",
+            )
+
+    primary_member_ds = (
+        scene.member_solids
+        if _is_nonempty_dataset(scene.member_solids)
+        else (scene.member_lines if _is_nonempty_dataset(scene.member_lines) else None)
+    )
+    if primary_member_ds is not None:
+        is_solid = primary_member_ds is scene.member_solids
+        if _has_scalar(primary_member_ds, scalar_name):
+            actors["member"] = plotter.add_mesh(
+                primary_member_ds,
+                scalars=scalar_name,
+                cmap=cmap,
+                clim=clim,
+                line_width=1.0 if is_solid else 3.0,
+                show_scalar_bar=not scalar_bar_shown,
+                scalar_bar_args=_scalar_bar_args(scalar_title) if not scalar_bar_shown else None,
+                pickable=True,
+                name="member_primary",
+            )
+            scalar_bar_shown = True
+        else:
+            actors["member"] = plotter.add_mesh(
+                primary_member_ds,
+                color="#94a3b8",
+                line_width=1.0 if is_solid else 3.0,
+                show_edges=is_solid,
+                edge_color="#334155",
+                pickable=True,
+                name="member_primary",
+            )
+
+    if _is_nonempty_dataset(scene.diagram_mesh):
+        diag_scalar = scalar_name if _has_scalar(scene.diagram_mesh, scalar_name) else ""
+        if not diag_scalar:
+            for candidate in scene.diagram_mesh.point_data.keys():
+                if candidate != "member_index":
+                    diag_scalar = candidate
+                    break
+        if diag_scalar:
+            show_bar = not scalar_bar_shown
+            actors["diagram"] = plotter.add_mesh(
+                scene.diagram_mesh,
+                scalars=diag_scalar,
+                cmap="coolwarm",
+                clim=clim,
+                opacity=0.85,
+                show_scalar_bar=show_bar,
+                scalar_bar_args=_scalar_bar_args(scalar_title) if show_bar else None,
+                pickable=True,
+                name="diagram_mesh",
+            )
+            if show_bar:
+                scalar_bar_shown = True
+        else:
+            actors["diagram"] = plotter.add_mesh(
+                scene.diagram_mesh,
+                color="#f43f5e",
+                opacity=0.85,
+                pickable=True,
+                name="diagram_mesh",
+            )
+
+    if _is_nonempty_dataset(scene.diagram_outline):
+        actors["diagram_outline"] = plotter.add_mesh(
+            scene.diagram_outline,
+            color="#f8fafc",
+            line_width=1.5,
+            pickable=False,
+            name="diagram_outline",
+        )
+
+    if _is_nonempty_dataset(scene.supports_glyphs):
+        actors["supports"] = plotter.add_mesh(
+            scene.supports_glyphs,
+            color="#22c55e",
+            pickable=False,
+            name="supports_glyphs",
+        )
+
+    if _is_nonempty_dataset(scene.loads_glyphs):
+        actors["loads"] = plotter.add_mesh(
+            scene.loads_glyphs,
+            color="#f97316",
+            pickable=False,
+            name="loads_glyphs",
+        )
+
+    if _is_nonempty_dataset(scene.local_axes_glyphs):
+        rgb_key = next(
+            (
+                key
+                for key in ("colors", "RGB", "axis_color")
+                if key in scene.local_axes_glyphs.point_data
+                or key in scene.local_axes_glyphs.cell_data
+            ),
+            "",
+        )
+        if rgb_key:
+            actors["local_axes"] = plotter.add_mesh(
+                scene.local_axes_glyphs,
+                scalars=rgb_key,
+                rgb=True,
+                line_width=2.0,
+                show_scalar_bar=False,
+                pickable=False,
+                name="local_axes_glyphs",
+            )
+        else:
+            actors["local_axes"] = plotter.add_mesh(
+                scene.local_axes_glyphs,
+                color="#eab308",
+                line_width=2.0,
+                pickable=False,
+                name="local_axes_glyphs",
+            )
+
+    if _is_nonempty_dataset(scene.nodes_cloud):
+        if _has_scalar(scene.nodes_cloud, scalar_name):
+            show_bar = not scalar_bar_shown
+            actors["node"] = plotter.add_mesh(
+                scene.nodes_cloud,
+                scalars=scalar_name,
+                cmap=cmap,
+                clim=clim,
+                render_points_as_spheres=True,
+                point_size=8.0,
+                show_scalar_bar=show_bar,
+                scalar_bar_args=_scalar_bar_args(scalar_title) if show_bar else None,
+                pickable=True,
+                name="nodes_cloud",
+            )
+        else:
+            actors["node"] = plotter.add_mesh(
+                scene.nodes_cloud,
+                color="#e2e8f0",
+                render_points_as_spheres=True,
+                point_size=8.0,
+                pickable=True,
+                name="nodes_cloud",
+            )
+
+    plotter.add_axes()
+    apply_camera_preset(plotter, options.camera_preset, compute_model_bounds(model))
+    return {k: v for k, v in actors.items() if v is not None}
+
+
+def render_snapshot(
+    model: UsmModel,
+    output_path: str | Path,
+    options: DisplayOptions | None = None,
+    flt: ViewerFilter | None = None,
+    width: int = 1600,
+    height: int = 1000,
+    title: str = "",
+    subtitle: str = "",
+) -> Path:
+    """Render a single offscreen PNG snapshot with optional CJK banner."""
+    opts = options or DisplayOptions()
+    build_scene_fn = _get_build_scene()
+    scene = build_scene_fn(model, opts, flt)
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    plotter = pv.Plotter(off_screen=True, window_size=(width, height))
+    try:
+        populate_plotter(plotter, model, scene, opts)
+        img = plotter.screenshot(return_img=True)
+    finally:
+        plotter.close()
+
+    if title or subtitle:
+        img = overlay_chinese_banner(img, title=title, subtitle=subtitle)
+
+    Image.fromarray(img).save(out)
+    return out
+
+
+def render_multiview_grid(
+    model: UsmModel,
+    output_path: str | Path,
+    options: DisplayOptions | None = None,
+    flt: ViewerFilter | None = None,
+    panel_size: tuple[int, int] = (900, 620),
+    title: str = "",
+) -> Path:
+    """Render a 2x2 multiview grid (ISO, TOP, FRONT, RIGHT) into a single PNG."""
+    opts = options or DisplayOptions()
+    build_scene_fn = _get_build_scene()
+    scene = build_scene_fn(model, opts, flt)
+    bounds = compute_model_bounds(model)
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    panels_spec: tuple[tuple[CameraPreset, str], ...] = (
+        (CameraPreset.ISO, "等轴测 ISO"),
+        (CameraPreset.TOP, "平面 TOP"),
+        (CameraPreset.FRONT, "正立面 FRONT"),
+        (CameraPreset.RIGHT, "侧立面 RIGHT"),
+    )
+
+    panel_w, panel_h = int(panel_size[0]), int(panel_size[1])
+    rendered_panels: list[np.ndarray] = []
+
+    plotter = pv.Plotter(off_screen=True, window_size=(panel_w, panel_h))
+    try:
+        populate_plotter(plotter, model, scene, opts)
+        for preset, label in panels_spec:
+            apply_camera_preset(plotter, preset, bounds)
+            img = plotter.screenshot(return_img=True)
+            rendered_panels.append(overlay_chinese_banner(img, footer=label))
+    finally:
+        plotter.close()
+
+    top_row = np.concatenate([rendered_panels[0], rendered_panels[1]], axis=1)
+    bottom_row = np.concatenate([rendered_panels[2], rendered_panels[3]], axis=1)
+    grid = np.concatenate([top_row, bottom_row], axis=0)
+
+    if title:
+        grid = overlay_chinese_banner(grid, title=title)
+
+    Image.fromarray(grid).save(out)
+    return out
+
+
+def render_deformed_animation(
+    model: UsmModel,
+    output_path: str | Path,
+    options: DisplayOptions | None = None,
+    flt: ViewerFilter | None = None,
+    n_frames: int = 24,
+    fps: int = 15,
+    width: int = 1280,
+    height: int = 720,
+    title: str = "",
+) -> Path:
+    """Render a deformed or modal phase animation to MP4 (or GIF)."""
+    base_opts = (options or DisplayOptions(mode=ViewerMode.DEFORMED)).model_copy()
+    if base_opts.mode not in (ViewerMode.DEFORMED, ViewerMode.MODAL):
+        base_opts = base_opts.model_copy(update={"mode": ViewerMode.DEFORMED})
+
+    aligned_w = max(16, (int(width) // 16) * 16)
+    aligned_h = max(16, (int(height) // 16) * 16)
+    total_frames = max(2, int(n_frames))
+
+    build_scene_fn = _get_build_scene()
+    ref_scene = build_scene_fn(model, base_opts, flt)
+    base_scale = (
+        float(base_opts.scale_factor)
+        if base_opts.scale_factor is not None
+        else float(ref_scene.auto_scale_used or 1.0)
+    )
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    is_gif = out.suffix.lower() == ".gif"
+
+    writer = (
+        imageio.get_writer(str(out), mode="I", fps=fps, loop=0)
+        if is_gif
+        else imageio.get_writer(str(out), fps=fps, codec="libx264", macro_block_size=1)
+    )
+    plotter = pv.Plotter(off_screen=True, window_size=(aligned_w, aligned_h))
+    try:
+        for k in range(total_frames):
+            angle = 2.0 * math.pi * k / total_frames
+            phase = (
+                math.sin(angle)
+                if base_opts.mode == ViewerMode.MODAL
+                else 0.5 * (1.0 - math.cos(angle))
+            )
+            frame_opts = base_opts.model_copy(update={"scale_factor": base_scale * phase})
+            frame_scene = build_scene_fn(model, frame_opts, flt)
+            populate_plotter(plotter, model, frame_scene, frame_opts)
+            frame_img = plotter.screenshot(return_img=True)
+            if title:
+                frame_img = overlay_chinese_banner(
+                    frame_img,
+                    title=title,
+                    subtitle=f"Frame {k + 1}/{total_frames} | Scale x{phase:.2f}",
+                )
+            writer.append_data(frame_img)
+    finally:
+        plotter.close()
+        writer.close()
+
+    return out
+
+
+__all__ = [
+    "apply_camera_preset",
+    "find_cjk_font_path",
+    "overlay_chinese_banner",
+    "populate_plotter",
+    "render_deformed_animation",
+    "render_multiview_grid",
+    "render_snapshot",
+]

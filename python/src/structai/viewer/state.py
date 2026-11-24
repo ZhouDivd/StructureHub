@@ -1,0 +1,368 @@
+"""Shared state models, enums, and pure filtering helpers for the StructAI 3D viewer."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from structai.usm import Area, Member, Node, UsmModel
+
+
+class ViewerMode(str, Enum):
+    """Display modes supported by the StructAI VTK viewer."""
+
+    MODEL = "model"
+    DEFORMED = "deformed"
+    FORCE_DIAGRAM = "force_diagram"
+    MODAL = "modal"
+    UTILIZATION = "utilization"
+
+
+class ForceComponent(str, Enum):
+    """Internal force components stored in ``MemberForceResult``."""
+
+    P = "p"
+    V2 = "v2"
+    V3 = "v3"
+    T = "t"
+    M2 = "m2"
+    M3 = "m3"
+
+
+class CameraPreset(str, Enum):
+    """Standard engineering camera views."""
+
+    ISO = "iso"
+    TOP = "top"
+    FRONT = "front"
+    RIGHT = "right"
+
+
+class ViewerFilter(BaseModel):
+    """Declarative visibility filter applied before building scene meshes."""
+
+    stories: list[str] = Field(default_factory=list)
+    roles: list[str] = Field(default_factory=list)
+    section_ids: list[str] = Field(default_factory=list)
+    member_ids: list[str] = Field(default_factory=list)
+    area_ids: list[str] = Field(default_factory=list)
+
+
+class DisplayOptions(BaseModel):
+    """Rendering and post-processing options for a viewer scene build."""
+
+    mode: ViewerMode = ViewerMode.MODEL
+    case_name: str = ""
+    modal_index: int = 1
+    force_component: ForceComponent = ForceComponent.M3
+    scale_factor: float | None = None
+    diagram_scale: float | None = None
+    show_undeformed_ghost: bool = True
+    show_extruded_sections: bool = True
+    show_nodes: bool = False
+    show_supports: bool = True
+    show_loads: bool = False
+    show_local_axes: bool = False
+    show_areas: bool = True
+    area_opacity: float = Field(default=0.55, ge=0.0, le=1.0)
+    background_color: str = "#11161f"
+    camera_preset: CameraPreset = CameraPreset.ISO
+
+
+class PickEvent(BaseModel):
+    """Payload emitted when the user selects a structural object in VTK."""
+
+    object_type: Literal["member", "area", "node", "none"] = "none"
+    object_id: str = ""
+    source_guid: str | None = None
+    label: str = ""
+    role: str = ""
+    section_id: str = ""
+    material_id: str = ""
+    story: str = ""
+    world_point: tuple[float, float, float] | None = None
+    metrics: dict[str, float | str] = Field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class SceneBuildResult:
+    """Container of PyVista datasets and scalar metadata produced by ``build_scene``."""
+
+    member_lines: Any | None = None
+    member_solids: Any | None = None
+    area_surface: Any | None = None
+    ghost_lines: Any | None = None
+    nodes_cloud: Any | None = None
+    supports_glyphs: Any | None = None
+    loads_glyphs: Any | None = None
+    local_axes_glyphs: Any | None = None
+    diagram_mesh: Any | None = None
+    diagram_outline: Any | None = None
+    member_ids_rendered: list[str] = field(default_factory=list)
+    area_ids_rendered: list[str] = field(default_factory=list)
+    node_ids_rendered: list[str] = field(default_factory=list)
+    scalar_name: str = ""
+    scalar_title: str = ""
+    scalar_range: tuple[float, float] = (0.0, 1.0)
+    auto_scale_used: float = 1.0
+    max_displacement_mm: float = 0.0
+    case_used: str = ""
+    stats: dict[str, Any] = field(default_factory=dict)
+
+
+def extract_story_elevations(
+    model: UsmModel,
+    tol: float = 0.05,
+) -> list[tuple[str, float]]:
+    """Return sorted ``(story_name, elevation_m)`` pairs for the model.
+
+    Prefers ``results.story_drifts`` when available because it preserves ETABS story
+    names cleanly; falls back to clustering distinct node Z elevations.
+    """
+    story_z: dict[str, float] = {}
+    for drift_rows in model.results.story_drifts.values():
+        for row in drift_rows:
+            if row.story and row.story not in story_z:
+                story_z[row.story] = float(row.z)
+    if story_z:
+        return sorted(story_z.items(), key=lambda item: item[1])
+
+    if not model.nodes:
+        return []
+
+    zs = sorted(float(n.xyz[2]) for n in model.nodes)
+    clusters: list[float] = []
+    for z in zs:
+        if not clusters or abs(z - clusters[-1]) > tol:
+            clusters.append(z)
+        else:
+            clusters[-1] = 0.5 * (clusters[-1] + z)
+
+    if len(clusters) > 1:
+        positive = [z for z in clusters if z > clusters[0] + tol]
+        return [(f"Story{i}", z) for i, z in enumerate(positive, start=1)]
+    return [("Level1", clusters[0])]
+
+
+def _match_elevation_name(
+    z: float,
+    story_elevations: list[tuple[str, float]],
+    tol: float = 0.2,
+) -> str:
+    best_name = ""
+    best_dist = tol
+    for name, elev in story_elevations:
+        dist = abs(z - elev)
+        if dist <= best_dist:
+            best_dist = dist
+            best_name = name
+    return best_name
+
+
+def infer_member_story(
+    member: Member,
+    node_map: dict[str, Node],
+    story_elevations: list[tuple[str, float]],
+    tol: float = 0.2,
+) -> str:
+    """Infer the story label of a frame member from top-end elevation or group."""
+    ni = node_map.get(member.i_node)
+    nj = node_map.get(member.j_node)
+    if ni is not None and nj is not None and story_elevations:
+        top_z = max(float(ni.xyz[2]), float(nj.xyz[2]))
+        matched = _match_elevation_name(top_z, story_elevations, tol=tol)
+        if matched:
+            return matched
+
+    grp = (member.group or "").strip()
+    if grp:
+        for name, _ in story_elevations:
+            if name.lower() == grp.lower():
+                return name
+        if grp.lower().startswith("story"):
+            return grp
+    return ""
+
+
+def infer_area_story(
+    area: Area,
+    node_map: dict[str, Node],
+    story_elevations: list[tuple[str, float]],
+    tol: float = 0.2,
+) -> str:
+    """Infer the story label of a shell area from the maximum Z of its boundary nodes."""
+    zs = [float(node_map[nid].xyz[2]) for nid in area.node_ids if nid in node_map]
+    if not zs or not story_elevations:
+        return ""
+    return _match_elevation_name(max(zs), story_elevations, tol=tol)
+
+
+def filter_members(
+    model: UsmModel,
+    flt: ViewerFilter | None = None,
+    story_elevations: list[tuple[str, float]] | None = None,
+) -> list[Member]:
+    """Return members matching ``flt`` (empty criteria mean include all)."""
+    if flt is None:
+        return list(model.members)
+
+    story_set = {s.lower() for s in flt.stories}
+    role_set = {r.lower() for r in flt.roles}
+    sec_set = set(flt.section_ids)
+    id_set = set(flt.member_ids)
+
+    if not (story_set or role_set or sec_set or id_set):
+        return list(model.members)
+
+    elevations = story_elevations if story_elevations is not None else extract_story_elevations(model)
+    node_map = {n.id: n for n in model.nodes}
+
+    selected: list[Member] = []
+    for m in model.members:
+        if id_set and m.id not in id_set:
+            continue
+        if role_set and m.role.lower() not in role_set:
+            continue
+        if sec_set and m.section_id not in sec_set:
+            continue
+        if story_set:
+            st = infer_member_story(m, node_map, elevations).lower()
+            if st not in story_set:
+                continue
+        selected.append(m)
+    return selected
+
+
+def filter_areas(
+    model: UsmModel,
+    flt: ViewerFilter | None = None,
+    story_elevations: list[tuple[str, float]] | None = None,
+) -> list[Area]:
+    """Return area elements matching ``flt`` (empty criteria mean include all)."""
+    if flt is None:
+        return list(model.areas)
+
+    story_set = {s.lower() for s in flt.stories}
+    role_set = {r.lower() for r in flt.roles}
+    sec_set = set(flt.section_ids)
+    id_set = set(flt.area_ids)
+
+    if not (story_set or role_set or sec_set or id_set):
+        return list(model.areas)
+
+    elevations = story_elevations if story_elevations is not None else extract_story_elevations(model)
+    node_map = {n.id: n for n in model.nodes}
+
+    selected: list[Area] = []
+    for a in model.areas:
+        if id_set and a.id not in id_set:
+            continue
+        if role_set and a.type.lower() not in role_set:
+            continue
+        if sec_set and a.section_id not in sec_set:
+            continue
+        if story_set:
+            st = infer_area_story(a, node_map, elevations).lower()
+            if st not in story_set:
+                continue
+        selected.append(a)
+    return selected
+
+
+def available_cases(model: UsmModel) -> list[str]:
+    """Collect distinct result/load case names in a stable deterministic order."""
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def _add(name: str) -> None:
+        if name and name not in seen:
+            seen.add(name)
+            ordered.append(name)
+
+    results = model.results
+    if results is not None:
+        for key in results.node_displacements:
+            _add(key)
+        for key in results.member_forces:
+            _add(key)
+        for key in results.story_drifts:
+            _add(key)
+        for key in results.base_reactions:
+            _add(key)
+    for combo in model.combinations:
+        _add(combo.id)
+    for lp in model.load_patterns:
+        _add(lp.id)
+    return ordered
+
+
+def resolve_default_case(model: UsmModel, requested: str = "") -> str:
+    """Resolve an active result/load case, preferring sensible engineering defaults."""
+    cases = available_cases(model)
+    if requested and requested in cases:
+        return requested
+
+    result_cases = list(
+        dict.fromkeys(
+            list(model.results.node_displacements.keys())
+            + list(model.results.member_forces.keys())
+        )
+    )
+    if requested and requested in result_cases:
+        return requested
+
+    preferred = (
+        "WIND_X",
+        "SLS_1.0D_1.0W",
+        "ULS_1.3D_1.5W",
+        "ULS_1.3D_1.5L",
+        "LIVE",
+        "DEAD",
+    )
+    pool = result_cases or cases
+    for candidate in preferred:
+        if candidate in pool:
+            return candidate
+    return pool[0] if pool else ""
+
+
+def compute_model_bounds(model: UsmModel) -> tuple[float, float, float, float, float, float]:
+    """Return ``(xmin, xmax, ymin, ymax, zmin, zmax)`` across all model nodes."""
+    if not model.nodes:
+        return (0.0, 1.0, 0.0, 1.0, 0.0, 1.0)
+    xs = [float(n.xyz[0]) for n in model.nodes]
+    ys = [float(n.xyz[1]) for n in model.nodes]
+    zs = [float(n.xyz[2]) for n in model.nodes]
+    return (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))
+
+
+def model_characteristic_span(bounds: tuple[float, float, float, float, float, float]) -> float:
+    """Return the bounding-box diagonal (or ``1.0`` for degenerate single-point models)."""
+    dx = bounds[1] - bounds[0]
+    dy = bounds[3] - bounds[2]
+    dz = bounds[5] - bounds[4]
+    span = (dx * dx + dy * dy + dz * dz) ** 0.5
+    return span if span > 1e-6 else 1.0
+
+
+__all__ = [
+    "CameraPreset",
+    "DisplayOptions",
+    "ForceComponent",
+    "PickEvent",
+    "SceneBuildResult",
+    "ViewerFilter",
+    "ViewerMode",
+    "available_cases",
+    "compute_model_bounds",
+    "extract_story_elevations",
+    "filter_areas",
+    "filter_members",
+    "infer_area_story",
+    "infer_member_story",
+    "model_characteristic_span",
+    "resolve_default_case",
+]

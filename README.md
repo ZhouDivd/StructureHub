@@ -14,7 +14,8 @@ StructAI Hub 采用 **“C# 强类型几何与 CSI 引擎层 + Python 有限元�
   - `StructAI.Etabs`：强类型调用 `ETABSv1.dll`（`structai-etabs.exe`），支持 COM 文件锁串行访问与 ASCII 暂存求解。
 - **Python 科学计算与编排层（`Python 3.15`）**：
   - `structai.usm`（Pydantic v2 契约模型，与 C# 保持零误差往返一致）与 `structai.runners`（`etabs_cli.py`、`rhino_bridge.py`、`gh_bridge.py`）。
-  - 后续分阶段接入 VTK 查看器（M2）、Abaqus 节点下传（M3）、规范校核与计算书（M4）及 `structai-mcp` 编排（M5）。
+  - `structai.viewer`：基于 **VTK / PyVista + PySide6** 的统一三维后处理桌面查看器与离屏导出管线，支持模型实体拉伸、三次 Hermite 变形云图、弯矩/轴力/剪力包络图、模态振型动画（MP4）、近似 D/C 应力比及构件拾取/IPC 回传。
+  - 后续分阶段接入 Abaqus 节点下传（M3）、规范校核与计算书（M4）及 `structai-mcp` 编排（M5）。
 
 ## 工程目录
 
@@ -38,7 +39,8 @@ StructAI-Hub/
 │  ├─ pyproject.toml
 │  ├─ src/structai/
 │  │  ├─ usm/                               # Pydantic USM、单位、局部轴、国标截面/材料/组合
-│  │  └─ runners/                           # etabs_cli.py / rhino_bridge.py / gh_bridge.py
+│  │  ├─ runners/                           # etabs_cli.py / rhino_bridge.py / gh_bridge.py
+│  │  └─ viewer/                            # VTK / PyVista + PySide6 三维后处理查看器 & CLI
 │  └─ tests/unit/                           # pytest 单元测试与跨语言一致性测试
 ├─ scripts/
 │  └─ install-gh.ps1                        # 一键安装 StructAI.Grasshopper.gha 至 GH Libraries
@@ -62,10 +64,15 @@ dotnet test StructAI.sln --configuration Release
 # 3. 安装 Grasshopper 1 原生电池库（.gha）到本机 GH Libraries 目录
 .\scripts\install-gh.ps1
 
-# 4. 运行 Python 单元测试与代码检查
+# 4. 安装 Viewer 可选依赖并运行 Python 单元测试与代码检查
 cd python
+.\.venv\Scripts\pip.exe install -e ".[viewer]"
 .\.venv\Scripts\pytest.exe -v
 .\.venv\Scripts\ruff.exe check src tests
+
+# 5. 启动三维后处理查看器或离屏导出 PNG / MP4
+.\.venv\Scripts\python.exe -m structai.viewer ..\output\rhino_frame_3story_results.json
+.\.venv\Scripts\python.exe -m structai.viewer ..\output\rhino_frame_3story_results.json --mode force_diagram --component m3 --offscreen --screenshot ..\output\viewer\m3.png
 ```
 
 ## 里程碑进度
@@ -75,7 +82,7 @@ cd python
 | **M0** | **Phase 0** | 双语言 Monorepo、`StructAI.sln`、`usm.schema.json`、C#/Python USM v0.1 跨语言互读与局部轴单测 | 已完成 |
 | **M1** | **Phase 1** | `StructAI.Rhino` + `StructAI.Etabs`（`structai-etabs.exe`）整体链路、3 层框架 / 6 层框剪 / 10×10 网架验证 | 已完成 |
 | **M1.5** | **Phase 1.5 (Grasshopper 1)** | `StructAI.Grasshopper`（`.gha` 原生电池库）、`gh_bridge.py`、`scripts/install-gh.ps1`、`examples/parametric_*.gh` 与 MCP `g1_*` 参数化闭环 | 已完成 |
-| **M2** | Phase 2 | Python VTK / PyVista 三维后处理查看器 v1 与拾取回传 | 计划中 |
+| **M2** | **Phase 2** | `structai.viewer` 统一 VTK / PyVista + PySide6 三维后处理查看器（五模式、四视图、MP4 动画、拾取与 IPC） | 已完成 |
 | **M3** | Phase 3 | 整体 → 局部节点下传与 Abaqus 2025 Headless 自动求解回显 | 计划中 |
 | **M4** | Phase 4 | GB 50017 / GB 50011 规范校核与 Word / Markdown 计算书 | 计划中 |
 | **M5** | Phase 5 | `structai-mcp` 编排层、Antigravity 技能打包与端到端发布（v1.0） | 计划中 |
