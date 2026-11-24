@@ -1,0 +1,599 @@
+"""Global-to-local joint force extraction, coordinate transformation, and equilibrium check."""
+
+from __future__ import annotations
+
+import json
+import math
+from enum import Enum
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+from pydantic import BaseModel, Field
+
+from structai.usm import Material, Member, Node, Section, UsmModel, compute_csi_axes
+
+
+class JointType(str, Enum):
+    """Supported Abaqus local structural joint templates."""
+
+    WELDED_HOLLOW_SPHERE = "welded_hollow_sphere"
+    TUBULAR_CH_BRACE = "tubular_ch_brace"
+    BEAM_COLUMN_BOX = "beam_column_box"
+
+
+class StubLoad(BaseModel):
+    """Statically equivalent loads and local orientation for one connected member stub."""
+
+    member_id: str
+    end: Literal["i", "j"]
+    role: str
+    section_id: str
+    shape: str
+    dims_mm: dict[str, float]
+    material_id: str
+    direction_global: tuple[float, float, float]
+    local_e1: tuple[float, float, float]
+    local_e2: tuple[float, float, float]
+    local_e3: tuple[float, float, float]
+    station_m: float
+    stub_length_mm: float
+    forces_local_kN_kNm: dict[str, float]
+    force_on_joint_global_N: tuple[float, float, float]
+    moment_on_joint_global_Nmm: tuple[float, float, float]
+    force_at_stub_end_N: tuple[float, float, float]
+    moment_at_stub_end_Nmm: tuple[float, float, float]
+
+
+class EquilibriumCheck(BaseModel):
+    """Force and moment equilibrium residual summary at the extracted joint center."""
+
+    sum_member_force_N: tuple[float, float, float]
+    external_point_load_N: tuple[float, float, float]
+    residual_force_N: tuple[float, float, float]
+    residual_force_ratio: float
+    sum_member_moment_Nmm: tuple[float, float, float]
+    external_point_moment_Nmm: tuple[float, float, float]
+    residual_moment_Nmm: tuple[float, float, float]
+    residual_moment_ratio: float
+    has_attached_areas: bool
+    is_balanced: bool
+
+
+class JointHandoffSpec(BaseModel):
+    """Complete submodel handoff package in Abaqus ``N-mm-MPa`` engineering units."""
+
+    project: str
+    node_id: str
+    joint_type: JointType
+    case_name: str
+    node_xyz_m: tuple[float, float, float]
+    node_xyz_mm: tuple[float, float, float]
+    unit_system: Literal["N-mm-MPa"] = "N-mm-MPa"
+    material_e_mpa: float
+    material_nu: float
+    material_fy_mpa: float
+    material_fu_mpa: float
+    geometry_params_mm: dict[str, float] = Field(default_factory=dict)
+    stubs: list[StubLoad] = Field(default_factory=list)
+    equilibrium: EquilibriumCheck
+    anchor_stub_member_id: str
+    external_point_load_N: tuple[float, float, float]
+    external_point_moment_Nmm: tuple[float, float, float] = (0.0, 0.0, 0.0)
+
+
+def _member_axes_arrays(
+    member: Member,
+    p_i: np.ndarray,
+    p_j: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    ax = member.local_axes
+    if ax is None:
+        ax = compute_csi_axes(
+            (float(p_i[0]), float(p_i[1]), float(p_i[2])),
+            (float(p_j[0]), float(p_j[1]), float(p_j[2])),
+            beta=float(member.beta),
+        )
+    return (
+        np.asarray(ax.e1, dtype=np.float64),
+        np.asarray(ax.e2, dtype=np.float64),
+        np.asarray(ax.e3, dtype=np.float64),
+    )
+
+
+def csi_end_forces_on_joint(
+    p_kn: float,
+    v2_kn: float,
+    v3_kn: float,
+    t_knm: float,
+    m2_knm: float,
+    m3_knm: float,
+    end: Literal["i", "j"],
+    e1: np.ndarray,
+    e2: np.ndarray,
+    e3: np.ndarray,
+    station_offset_m: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Convert CSI/ETABS member-end internal forces to global forces/moments acting ON the joint.
+
+    Verified against ETABS OAPI output where ``dM3/dx = -V2`` and ``dM2/dx = -V3``:
+      * At ``i``-end: ``F = +P*e1 + V2*e2 + V3*e3``, ``M_sta = +T*e1 - M2*e2 + M3*e3``
+      * At ``j``-end: negated relative to ``i``-end
+      * Rigid-offset transfer to joint center: ``M_joint = M_sta + r_offset x F``
+
+    Returns ``(force_N, moment_Nmm)`` in Abaqus ``N-mm`` units.
+    """
+    sign = 1.0 if end == "i" else -1.0
+    f_kn = sign * (p_kn * e1 + v2_kn * e2 + v3_kn * e3)
+    m_sta_knm = sign * (t_knm * e1 - m2_knm * e2 + m3_knm * e3)
+    if station_offset_m is not None:
+        m_joint_knm = m_sta_knm + np.cross(station_offset_m, f_kn)
+    else:
+        m_joint_knm = m_sta_knm
+    return f_kn * 1000.0, m_joint_knm * 1.0e6
+
+
+def _resolve_force_case(model: UsmModel, requested: str = "") -> str:
+    forces = model.results.member_forces if model.results is not None else {}
+    if not forces:
+        raise ValueError("Model does not contain any member_forces results for handoff.")
+    if requested:
+        if requested in forces:
+            return requested
+        raise ValueError(
+            f"Requested case '{requested}' not found in member_forces: {list(forces.keys())}"
+        )
+    for cand in ("ULS_1.3D_1.5L", "ULS_1.3D_1.5W", "WIND_X", "SLS_1.0D_1.0L", "LIVE", "DEAD"):
+        if cand in forces:
+            return cand
+    return next(iter(forces))
+
+
+def _factored_external_point_load(
+    model: UsmModel,
+    node_id: str,
+    case_name: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    combo_map = {c.id: c for c in model.combinations}
+    factors: dict[str, float]
+    if case_name in combo_map:
+        factors = dict(combo_map[case_name].factors)
+    else:
+        factors = {case_name: 1.0}
+
+    f_kn = np.zeros(3, dtype=np.float64)
+    m_knm = np.zeros(3, dtype=np.float64)
+    for pl in model.loads.point:
+        if pl.node_id != node_id:
+            continue
+        fac = factors.get(pl.pattern)
+        if fac is None:
+            continue
+        f_kn += fac * np.asarray(pl.forces[:3], dtype=np.float64)
+        m_knm += fac * np.asarray(pl.forces[3:6], dtype=np.float64)
+    return f_kn * 1000.0, m_knm * 1.0e6
+
+
+def _extract_steel_material(
+    members: list[Member],
+    sections: dict[str, Section],
+    materials: dict[str, Material],
+) -> tuple[float, float, float, float]:
+    chosen: Material | None = None
+    for m in members:
+        sec = sections.get(m.section_id)
+        if sec is None:
+            continue
+        mat = materials.get(sec.material_id)
+        if mat is not None and mat.type == "steel":
+            chosen = mat
+            break
+    if chosen is None:
+        for mat in materials.values():
+            if mat.type == "steel":
+                chosen = mat
+                break
+
+    if chosen is None:
+        return 206000.0, 0.3, 345.0, 470.0
+
+    # USM stores stress/modulus in kPa (e.g. 2.06e8 kPa -> 206000 MPa)
+    e_mpa = float(chosen.e) * 1e-3 if chosen.e > 1e6 else float(chosen.e)
+    nu = float(chosen.nu)
+    if chosen.fy is not None and chosen.fy > 0.0:
+        fy_mpa = float(chosen.fy) * 1e-3 if chosen.fy > 1e4 else float(chosen.fy)
+    else:
+        fy_mpa = 345.0
+    fu_mpa = max(fy_mpa * 1.35, 470.0 if fy_mpa >= 340.0 else 375.0)
+    return e_mpa, nu, fy_mpa, fu_mpa
+
+
+def _infer_joint_type(
+    connected: list[tuple[Member, Literal["i", "j"]]],
+    sections: dict[str, Section],
+) -> JointType:
+    shapes = [
+        sections[m.section_id].shape if m.section_id in sections else "rect"
+        for m, _ in connected
+    ]
+    roles = {m.role for m, _ in connected}
+    n_pipes = sum(1 for s in shapes if s == "pipe")
+    if n_pipes == len(connected):
+        if len(connected) >= 5 or "truss" in roles:
+            return JointType.WELDED_HOLLOW_SPHERE
+        return JointType.TUBULAR_CH_BRACE
+    if any(s in ("i_section", "box", "rect") for s in shapes):
+        return JointType.BEAM_COLUMN_BOX
+    return JointType.WELDED_HOLLOW_SPHERE
+
+
+def _size_welded_sphere(
+    stubs_dirs: list[np.ndarray],
+    max_od_mm: float,
+    max_tw_mm: float,
+    stub_length_mm: float,
+) -> dict[str, float]:
+    standard_diameters = (200.0, 250.0, 300.0, 350.0, 400.0, 450.0, 500.0, 550.0, 600.0, 700.0, 800.0)
+    min_theta = math.pi
+    for i in range(len(stubs_dirs)):
+        for j in range(i + 1, len(stubs_dirs)):
+            dot = float(np.clip(np.dot(stubs_dirs[i], stubs_dirs[j]), -1.0, 1.0))
+            theta = math.acos(dot)
+            if theta > 0.05:
+                min_theta = min(min_theta, theta)
+
+    chosen_d = standard_diameters[-1]
+    for d_cand in standard_diameters:
+        if d_cand < max(2.6 * max_od_mm, 200.0):
+            continue
+        # Surface clearance between adjacent pipes of diameter <= max_od_mm
+        chord_clear = d_cand * math.sin(0.5 * min_theta) - max_od_mm
+        if chord_clear >= 10.0 or len(stubs_dirs) <= 1:
+            chosen_d = d_cand
+            break
+
+    t_raw = max(10.0, chosen_d / 32.0, 1.5 * max_tw_mm)
+    t_mm = float(math.ceil(t_raw / 2.0) * 2.0)
+    has_rib = 1.0 if chosen_d >= 500.0 else 0.0
+    return {
+        "D_mm": chosen_d,
+        "t_mm": t_mm,
+        "has_rib": has_rib,
+        "rib_t_mm": t_mm,
+        "stub_length_mm": float(stub_length_mm),
+    }
+
+
+def _default_geometry_params(
+    joint_type: JointType,
+    stubs: list[StubLoad],
+    stub_length_mm: float,
+) -> dict[str, float]:
+    if joint_type == JointType.WELDED_HOLLOW_SPHERE:
+        ods = [s.dims_mm.get("od", 89.0) for s in stubs]
+        tws = [s.dims_mm.get("tw", 6.0) for s in stubs]
+        dirs = [np.asarray(s.direction_global, dtype=np.float64) for s in stubs]
+        return _size_welded_sphere(dirs, max(ods, default=89.0), max(tws, default=6.0), stub_length_mm)
+
+    if joint_type == JointType.TUBULAR_CH_BRACE:
+        ods = [s.dims_mm.get("od", 168.0) for s in stubs]
+        tws = [s.dims_mm.get("tw", 8.0) for s in stubs]
+        return {
+            "chord_od_mm": max(ods, default=168.0),
+            "chord_tw_mm": max(tws, default=8.0),
+            "chord_half_length_mm": 600.0,
+            "stub_length_mm": float(stub_length_mm),
+        }
+
+    # BEAM_COLUMN_BOX
+    col_hs = [s.dims_mm.get("h", 400.0) for s in stubs if s.role == "column"]
+    col_bs = [s.dims_mm.get("b", s.dims_mm.get("bf", 400.0)) for s in stubs if s.role == "column"]
+    col_ts = [s.dims_mm.get("tw", 16.0) for s in stubs if s.role == "column"]
+    return {
+        "col_h_mm": max(col_hs, default=400.0),
+        "col_b_mm": max(col_bs, default=400.0),
+        "col_t_mm": max(col_ts, default=16.0),
+        "col_half_height_mm": 900.0,
+        "diaphragm_t_mm": 16.0,
+        "stub_length_mm": max(float(stub_length_mm), 500.0),
+    }
+
+
+def select_critical_joint(
+    model: UsmModel,
+    case_name: str = "",
+    *,
+    prefer_unrestrained: bool = True,
+) -> str:
+    """Select the joint ID carrying the highest total member-end force/moment demand."""
+    resolved_case = _resolve_force_case(model, case_name)
+    mf = model.results.member_forces[resolved_case] if model.results else {}
+    node_map: dict[str, Node] = {n.id: n for n in model.nodes}
+
+    degree: dict[str, int] = {}
+    score: dict[str, float] = {}
+    for m in model.members:
+        fr = mf.get(m.id)
+        if fr is None or not fr.p:
+            continue
+        for nid, idx in ((m.i_node, 0), (m.j_node, -1)):
+            degree[nid] = degree.get(nid, 0) + 1
+            demand = (
+                abs(fr.p[idx])
+                + abs(fr.v2[idx])
+                + abs(fr.v3[idx])
+                + 0.5 * (abs(fr.m2[idx]) + abs(fr.m3[idx]))
+            )
+            score[nid] = score.get(nid, 0.0) + demand
+
+    if not score:
+        raise ValueError(f"No member forces mapped to nodes for case '{resolved_case}'.")
+
+    candidates = [nid for nid in score if degree.get(nid, 0) >= 2] or list(score.keys())
+    if prefer_unrestrained:
+        free = [
+            nid
+            for nid in candidates
+            if nid in node_map and not any(node_map[nid].restraint)
+        ]
+        if free:
+            candidates = free
+
+    return max(candidates, key=lambda nid: (score[nid], degree.get(nid, 0)))
+
+
+def extract_joint_handoff(
+    model: UsmModel,
+    node_id: str,
+    case_name: str = "",
+    *,
+    joint_type: JointType | str | None = None,
+    geometry_overrides: dict[str, float] | None = None,
+    stub_length_mm: float = 400.0,
+) -> JointHandoffSpec:
+    """Extract a balanced, unit-converted ``N-mm-MPa`` submodel handoff spec at ``node_id``."""
+    node_map = {n.id: n for n in model.nodes}
+    if node_id not in node_map:
+        raise ValueError(f"Node '{node_id}' does not exist in USM model.")
+    target_node = node_map[node_id]
+
+    resolved_case = _resolve_force_case(model, case_name)
+    mf_case = model.results.member_forces.get(resolved_case, {}) if model.results else {}
+
+    connected: list[tuple[Member, Literal["i", "j"]]] = []
+    for m in model.members:
+        if m.i_node == node_id:
+            connected.append((m, "i"))
+        elif m.j_node == node_id:
+            connected.append((m, "j"))
+
+    if not connected:
+        raise ValueError(f"Node '{node_id}' has no connected frame members.")
+
+    section_map = {s.id: s for s in model.sections}
+    material_map = {m.id: m for m in model.materials}
+
+    resolved_type = (
+        JointType(joint_type)
+        if joint_type is not None
+        else _infer_joint_type(connected, section_map)
+    )
+    e_mpa, nu, fy_mpa, fu_mpa = _extract_steel_material(
+        [m for m, _ in connected], section_map, material_map
+    )
+
+    p_joint_m = np.asarray(target_node.xyz, dtype=np.float64)
+    preliminary_stubs: list[StubLoad] = []
+    sum_f_N = np.zeros(3, dtype=np.float64)
+    sum_m_Nmm = np.zeros(3, dtype=np.float64)
+    sum_abs_f_N = 0.0
+    sum_abs_m_Nmm = 0.0
+
+    for member, end in connected:
+        ni = node_map.get(member.i_node)
+        nj = node_map.get(member.j_node)
+        if ni is None or nj is None:
+            continue
+        p_i = np.asarray(ni.xyz, dtype=np.float64)
+        p_j = np.asarray(nj.xyz, dtype=np.float64)
+        e1, e2, e3 = _member_axes_arrays(member, p_i, p_j)
+
+        # Unit vector pointing outward from the joint along the stub centerline
+        dir_global = e1 if end == "i" else -e1
+
+        fr = mf_case.get(member.id)
+        if fr is not None and fr.stations:
+            idx = 0 if end == "i" else -1
+            sta_m = float(fr.stations[idx])
+            p_kn = float(fr.p[idx])
+            v2_kn = float(fr.v2[idx])
+            v3_kn = float(fr.v3[idx])
+            t_knm = float(fr.t[idx])
+            m2_knm = float(fr.m2[idx])
+            m3_knm = float(fr.m3[idx])
+            p_sta_m = p_i + sta_m * e1
+            offset_m = p_sta_m - p_joint_m
+        else:
+            sta_m = 0.0
+            p_kn = v2_kn = v3_kn = t_knm = m2_knm = m3_knm = 0.0
+            offset_m = np.zeros(3, dtype=np.float64)
+
+        f_joint_N, m_joint_Nmm = csi_end_forces_on_joint(
+            p_kn,
+            v2_kn,
+            v3_kn,
+            t_knm,
+            m2_knm,
+            m3_knm,
+            end,
+            e1,
+            e2,
+            e3,
+            station_offset_m=offset_m,
+        )
+
+        # Statically equivalent load applied at outer end of stub (r_rp = L_stub * dir_global)
+        r_rp_mm = float(stub_length_mm) * dir_global
+        f_rp_N = f_joint_N.copy()
+        m_rp_Nmm = m_joint_Nmm - np.cross(r_rp_mm, f_rp_N)
+
+        sum_f_N += f_joint_N
+        sum_m_Nmm += m_joint_Nmm
+        sum_abs_f_N += float(np.linalg.norm(f_joint_N))
+        sum_abs_m_Nmm += float(np.linalg.norm(m_joint_Nmm))
+
+        sec = section_map.get(member.section_id)
+        dims_mm = {k: float(v) * 1000.0 for k, v in sec.dims.items()} if sec is not None else {}
+        preliminary_stubs.append(
+            StubLoad(
+                member_id=member.id,
+                end=end,
+                role=member.role,
+                section_id=member.section_id,
+                shape=sec.shape if sec is not None else "user",
+                dims_mm=dims_mm,
+                material_id=sec.material_id if sec is not None else "",
+                direction_global=(
+                    float(dir_global[0]),
+                    float(dir_global[1]),
+                    float(dir_global[2]),
+                ),
+                local_e1=(float(e1[0]), float(e1[1]), float(e1[2])),
+                local_e2=(float(e2[0]), float(e2[1]), float(e2[2])),
+                local_e3=(float(e3[0]), float(e3[1]), float(e3[2])),
+                station_m=sta_m,
+                stub_length_mm=float(stub_length_mm),
+                forces_local_kN_kNm={
+                    "P": p_kn,
+                    "V2": v2_kn,
+                    "V3": v3_kn,
+                    "T": t_knm,
+                    "M2": m2_knm,
+                    "M3": m3_knm,
+                },
+                force_on_joint_global_N=(
+                    float(f_joint_N[0]),
+                    float(f_joint_N[1]),
+                    float(f_joint_N[2]),
+                ),
+                moment_on_joint_global_Nmm=(
+                    float(m_joint_Nmm[0]),
+                    float(m_joint_Nmm[1]),
+                    float(m_joint_Nmm[2]),
+                ),
+                force_at_stub_end_N=(float(f_rp_N[0]), float(f_rp_N[1]), float(f_rp_N[2])),
+                moment_at_stub_end_Nmm=(
+                    float(m_rp_Nmm[0]),
+                    float(m_rp_Nmm[1]),
+                    float(m_rp_Nmm[2]),
+                ),
+            )
+        )
+
+    geom_params = _default_geometry_params(resolved_type, preliminary_stubs, stub_length_mm)
+    if geometry_overrides:
+        geom_params.update({k: float(v) for k, v in geometry_overrides.items()})
+
+    eff_stub_len = float(geom_params.get("stub_length_mm", stub_length_mm))
+    final_stubs: list[StubLoad] = []
+    for stub in preliminary_stubs:
+        if abs(eff_stub_len - stub.stub_length_mm) > 1e-6:
+            d_vec = np.asarray(stub.direction_global, dtype=np.float64)
+            f_j = np.asarray(stub.force_on_joint_global_N, dtype=np.float64)
+            m_j = np.asarray(stub.moment_on_joint_global_Nmm, dtype=np.float64)
+            m_rp = m_j - np.cross(eff_stub_len * d_vec, f_j)
+            stub = stub.model_copy(
+                update={
+                    "stub_length_mm": eff_stub_len,
+                    "moment_at_stub_end_Nmm": (
+                        float(m_rp[0]),
+                        float(m_rp[1]),
+                        float(m_rp[2]),
+                    ),
+                }
+            )
+        final_stubs.append(stub)
+
+    ext_f_N, ext_m_Nmm = _factored_external_point_load(model, node_id, resolved_case)
+    res_f_N = sum_f_N + ext_f_N
+    res_m_Nmm = sum_m_Nmm + ext_m_Nmm
+    res_f_norm = float(np.linalg.norm(res_f_N))
+    res_m_norm = float(np.linalg.norm(res_m_Nmm))
+    f_denom = max(sum_abs_f_N + float(np.linalg.norm(ext_f_N)), 1.0)
+    m_denom = max(sum_abs_m_Nmm + float(np.linalg.norm(ext_m_Nmm)), 1.0)
+    f_ratio = res_f_norm / f_denom
+    m_ratio = res_m_norm / m_denom
+    has_areas = any(node_id in a.node_ids for a in model.areas)
+    is_restrained = any(target_node.restraint)
+    is_balanced = True if (has_areas or is_restrained) else (f_ratio <= 0.005)
+
+    anchor_stub = max(
+        final_stubs,
+        key=lambda s: (
+            1 if (resolved_type == JointType.BEAM_COLUMN_BOX and s.role == "column" and s.end == "j") else 0,
+            float(np.linalg.norm(s.force_on_joint_global_N)),
+        ),
+    )
+
+    equilibrium = EquilibriumCheck(
+        sum_member_force_N=(float(sum_f_N[0]), float(sum_f_N[1]), float(sum_f_N[2])),
+        external_point_load_N=(float(ext_f_N[0]), float(ext_f_N[1]), float(ext_f_N[2])),
+        residual_force_N=(float(res_f_N[0]), float(res_f_N[1]), float(res_f_N[2])),
+        residual_force_ratio=f_ratio,
+        sum_member_moment_Nmm=(float(sum_m_Nmm[0]), float(sum_m_Nmm[1]), float(sum_m_Nmm[2])),
+        external_point_moment_Nmm=(float(ext_m_Nmm[0]), float(ext_m_Nmm[1]), float(ext_m_Nmm[2])),
+        residual_moment_Nmm=(float(res_m_Nmm[0]), float(res_m_Nmm[1]), float(res_m_Nmm[2])),
+        residual_moment_ratio=m_ratio,
+        has_attached_areas=has_areas,
+        is_balanced=is_balanced,
+    )
+
+    return JointHandoffSpec(
+        project=model.meta.project,
+        node_id=node_id,
+        joint_type=resolved_type,
+        case_name=resolved_case,
+        node_xyz_m=target_node.xyz,
+        node_xyz_mm=(
+            float(target_node.xyz[0]) * 1000.0,
+            float(target_node.xyz[1]) * 1000.0,
+            float(target_node.xyz[2]) * 1000.0,
+        ),
+        material_e_mpa=e_mpa,
+        material_nu=nu,
+        material_fy_mpa=fy_mpa,
+        material_fu_mpa=fu_mpa,
+        geometry_params_mm=geom_params,
+        stubs=final_stubs,
+        equilibrium=equilibrium,
+        anchor_stub_member_id=anchor_stub.member_id,
+        external_point_load_N=(float(ext_f_N[0]), float(ext_f_N[1]), float(ext_f_N[2])),
+        external_point_moment_Nmm=(float(ext_m_Nmm[0]), float(ext_m_Nmm[1]), float(ext_m_Nmm[2])),
+    )
+
+
+def save_handoff_spec(spec: JointHandoffSpec, path: str | Path) -> Path:
+    """Serialize ``JointHandoffSpec`` cleanly as UTF-8 JSON."""
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(spec.model_dump_json(indent=2), encoding="utf-8")
+    return out
+
+
+def load_handoff_spec(path: str | Path) -> JointHandoffSpec:
+    """Load and validate a ``JointHandoffSpec`` from JSON."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return JointHandoffSpec.model_validate(data)
+
+
+__all__ = [
+    "EquilibriumCheck",
+    "JointHandoffSpec",
+    "JointType",
+    "StubLoad",
+    "csi_end_forces_on_joint",
+    "extract_joint_handoff",
+    "load_handoff_spec",
+    "save_handoff_spec",
+    "select_critical_joint",
+]
