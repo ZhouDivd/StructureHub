@@ -302,11 +302,12 @@ def resolve_pick_from_cell(
         return PickEvent(object_type="none")
 
     active_case = _safe_active_case(model, scene, case_name)
-    if actor_kind == "member":
+    kind = str(actor_kind).lower()
+    if kind in ("member", "member_primary", "member_solids", "member_lines", "diagram_mesh"):
         return _resolve_member_pick(model, scene, cell_or_point_id, world_point, active_case)
-    if actor_kind == "area":
+    if kind in ("area", "area_surface"):
         return _resolve_area_pick(model, scene, cell_or_point_id, world_point, active_case)
-    if actor_kind == "node":
+    if kind in ("node", "nodes_cloud"):
         return _resolve_node_pick(model, scene, cell_or_point_id, world_point, active_case)
     return PickEvent(object_type="none")
 

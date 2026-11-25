@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import math
 import os
 import sys
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Any
 
 import numpy as np
 import pyvista as pv
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QColor
 from PySide6.QtWidgets import (
     QApplication,
@@ -32,8 +33,11 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSlider,
     QSpinBox,
+    QStackedWidget,
     QStatusBar,
+    QStyle,
     QTabWidget,
     QToolBar,
     QVBoxLayout,
@@ -43,9 +47,12 @@ from PySide6.QtWidgets import (
 from structai.usm import UsmModel, UsmResults, load_usm
 from structai.viewer.edit_actions import EditActionsMixin
 from structai.viewer.editor import ModelEditSession
+from structai.viewer.multi_viewport import MultiViewportGrid
+from structai.viewer.panels_p2 import ModelTreePanel, PlanElevationPanel, ResultsTablePanel
 from structai.viewer.solve_actions import SolveActionsMixin
 from structai.viewer.state import (
     CameraPreset,
+    ColorBy,
     DisplayOptions,
     ForceComponent,
     PickEvent,
@@ -84,20 +91,21 @@ QMenu {
 }
 QToolBar {
     background-color: #161e2b;
+    border: none;
     border-bottom: 1px solid #253042;
     spacing: 4px;
-    padding: 4px 6px;
+    padding: 4px;
 }
 QToolButton {
     background-color: #1c2636;
     color: #dbe4ef;
     border: 1px solid #2b384d;
-    border-radius: 4px;
+    border-radius: 6px;
     padding: 4px 8px;
 }
 QToolButton:hover {
-    background-color: #253348;
-    border-color: #3b82f6;
+    background-color: rgba(56, 189, 248, 0.20);
+    border-color: #38bdf8;
 }
 QToolButton:checked {
     background-color: #1e3a5f;
@@ -110,34 +118,43 @@ QDockWidget {
 }
 QDockWidget::title {
     background-color: #161e2b;
-    padding: 6px 8px;
+    padding: 6px;
     border-bottom: 1px solid #253042;
     font-weight: 600;
 }
 QGroupBox {
     background-color: #161e2b;
     border: 1px solid #253042;
-    border-radius: 6px;
-    margin-top: 10px;
+    border-radius: 8px;
+    margin-top: 14px;
     padding: 10px 8px 8px 8px;
+    padding-top: 6px;
     font-weight: 600;
 }
 QGroupBox::title {
     subcontrol-origin: margin;
-    left: 10px;
+    left: 8px;
     padding: 0 4px;
     color: #7dd3fc;
+    font-weight: 600;
 }
 QFrame#analysisStrip {
     background-color: #161e2b;
     border-bottom: 1px solid #253042;
 }
+QFrame#animationBar {
+    background-color: #161e2b;
+    border-top: 1px solid #253042;
+}
 QComboBox, QSpinBox, QDoubleSpinBox, QListWidget, QLineEdit, QPlainTextEdit, QTableWidget {
     background-color: #0f141c;
     color: #e6edf3;
     border: 1px solid #2b384d;
-    border-radius: 4px;
-    padding: 3px 6px;
+    border-radius: 5px;
+    padding: 2px 6px;
+}
+QComboBox, QSpinBox, QDoubleSpinBox {
+    min-height: 22px;
 }
 QHeaderView::section {
     background-color: #1c2636;
@@ -151,8 +168,10 @@ QTabWidget::pane {
 QTabBar::tab {
     background-color: #161e2b;
     color: #94a3b8;
-    padding: 6px 10px;
+    padding: 6px 12px;
     border: 1px solid #253042;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
 }
 QTabBar::tab:selected {
     background-color: #1f2b3d;
@@ -163,12 +182,27 @@ QPushButton {
     background-color: #1f2b3d;
     color: #e6edf3;
     border: 1px solid #2f4059;
-    border-radius: 4px;
-    padding: 5px 10px;
+    border-radius: 6px;
+    padding: 4px 10px;
 }
 QPushButton:hover {
     background-color: #293952;
     border-color: #38bdf8;
+}
+QSlider::groove:horizontal {
+    height: 4px;
+    border-radius: 2px;
+    background-color: #253042;
+}
+QSlider::sub-page:horizontal {
+    background-color: #38bdf8;
+    border-radius: 2px;
+}
+QSlider::handle:horizontal {
+    width: 14px;
+    margin: -6px 0;
+    border-radius: 7px;
+    background-color: #38bdf8;
 }
 QStatusBar {
     background-color: #161e2b;
@@ -199,19 +233,20 @@ QMenu {
 }
 QToolBar {
     background-color: #f1f5f9;
+    border: none;
     border-bottom: 1px solid #cbd5e1;
     spacing: 4px;
-    padding: 4px 6px;
+    padding: 4px;
 }
 QToolButton {
     background-color: #ffffff;
     color: #1e293b;
     border: 1px solid #cbd5e1;
-    border-radius: 4px;
+    border-radius: 6px;
     padding: 4px 8px;
 }
 QToolButton:hover {
-    background-color: #e2e8f0;
+    background-color: rgba(2, 132, 199, 0.16);
     border-color: #0284c7;
 }
 QToolButton:checked {
@@ -225,34 +260,43 @@ QDockWidget {
 }
 QDockWidget::title {
     background-color: #f1f5f9;
-    padding: 6px 8px;
+    padding: 6px;
     border-bottom: 1px solid #cbd5e1;
     font-weight: 600;
 }
 QGroupBox {
     background-color: #ffffff;
     border: 1px solid #cbd5e1;
-    border-radius: 6px;
-    margin-top: 10px;
+    border-radius: 8px;
+    margin-top: 14px;
     padding: 10px 8px 8px 8px;
+    padding-top: 6px;
     font-weight: 600;
 }
 QGroupBox::title {
     subcontrol-origin: margin;
-    left: 10px;
+    left: 8px;
     padding: 0 4px;
     color: #0369a1;
+    font-weight: 600;
 }
 QFrame#analysisStrip {
     background-color: #f1f5f9;
     border-bottom: 1px solid #cbd5e1;
 }
+QFrame#animationBar {
+    background-color: #f1f5f9;
+    border-top: 1px solid #cbd5e1;
+}
 QComboBox, QSpinBox, QDoubleSpinBox, QListWidget, QLineEdit, QPlainTextEdit, QTableWidget {
     background-color: #ffffff;
     color: #0f172a;
     border: 1px solid #cbd5e1;
-    border-radius: 4px;
-    padding: 3px 6px;
+    border-radius: 5px;
+    padding: 2px 6px;
+}
+QComboBox, QSpinBox, QDoubleSpinBox {
+    min-height: 22px;
 }
 QHeaderView::section {
     background-color: #f1f5f9;
@@ -266,8 +310,10 @@ QTabWidget::pane {
 QTabBar::tab {
     background-color: #f1f5f9;
     color: #475569;
-    padding: 6px 10px;
+    padding: 6px 12px;
     border: 1px solid #cbd5e1;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
 }
 QTabBar::tab:selected {
     background-color: #ffffff;
@@ -278,12 +324,27 @@ QPushButton {
     background-color: #ffffff;
     color: #0f172a;
     border: 1px solid #cbd5e1;
-    border-radius: 4px;
-    padding: 5px 10px;
+    border-radius: 6px;
+    padding: 4px 10px;
 }
 QPushButton:hover {
     background-color: #e2e8f0;
     border-color: #0284c7;
+}
+QSlider::groove:horizontal {
+    height: 4px;
+    border-radius: 2px;
+    background-color: #cbd5e1;
+}
+QSlider::sub-page:horizontal {
+    background-color: #0284c7;
+    border-radius: 2px;
+}
+QSlider::handle:horizontal {
+    width: 14px;
+    margin: -6px 0;
+    border-radius: 7px;
+    background-color: #0284c7;
 }
 QStatusBar {
     background-color: #f1f5f9;
@@ -415,16 +476,12 @@ def _safe_resolve_default_case(model: UsmModel, requested: str = "") -> str:
 
 def _infer_actor_kind(actor_name: str) -> str:
     lowered = actor_name.lower()
-    if "solid" in lowered:
-        return "member_solids"
-    if "line" in lowered:
-        return "member_lines"
-    if "area" in lowered:
-        return "area_surface"
     if "node" in lowered:
-        return "nodes_cloud"
-    if "diagram" in lowered:
-        return "diagram_mesh"
+        return "node"
+    if "member" in lowered or "solid" in lowered or "line" in lowered or "diagram" in lowered:
+        return "member"
+    if "area" in lowered:
+        return "area"
     return actor_name
 
 
@@ -468,8 +525,16 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         self.edit_session: ModelEditSession | None = None
         self._selected_object: tuple[str, str] | None = None
         self._vtu_active_path: Path | None = None
+        self._vtu_last_range: tuple[float, float] | None = None
         self._legend_overlay: Any | None = None
         self._vtu_legend_spec: Any | None = None
+        self._orient_widget: Any | None = None
+        self._camera_initialized: bool = False
+        self._anim_frame: int = 0
+        self._anim_frames: int = 24
+        self._anim_playing: bool = False
+        self._anim_timer = QTimer(self)
+        self._anim_timer.timeout.connect(self._on_anim_tick)
         self._last_code_report: Any | None = None
         self._last_handoff_path: Path | None = None
         self._last_abaqus_result: Any | None = None
@@ -545,6 +610,10 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         self.action_open_vtu.triggered.connect(self._on_open_vtu_dialog)
         file_menu.addAction(self.action_open_vtu)
 
+        file_menu.addSeparator()
+        self.recent_menu = file_menu.addMenu("最近打开 / Recent Files")
+        self._rebuild_recent_menu()
+
         self.action_undo = QAction("撤销", self)
         self.action_undo.setShortcut("Ctrl+Z")
         self.action_undo.triggered.connect(self.undo_edit)
@@ -568,8 +637,20 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         self.action_animate.triggered.connect(self._on_export_animation_dialog)
         export_menu.addAction(self.action_animate)
 
+        st = self.style()
+        self.action_open.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton))
+        self.action_save_usm.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
+        self.action_open_vtu.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon))
+        self.action_undo.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_ArrowBack))
+        self.action_redo.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_ArrowForward))
+        self.action_screenshot.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DesktopIcon))
+        self.action_multiview.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_FileDialogDetailedView))
+        self.action_animate.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
+
         toolbar = QToolBar("主工具栏", self)
         toolbar.setMovable(False)
+        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        toolbar.setIconSize(QSize(18, 18))
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, toolbar)
         toolbar.addAction(self.action_open)
         toolbar.addAction(self.action_save_usm)
@@ -620,9 +701,22 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         strip_layout.addWidget(QLabel("显示模式:", strip))
         self.mode_combo = QComboBox(strip)
         for mode_enum, label in _MODE_LABELS:
-            self.mode_combo.addItem(label, mode_enum)
+            self.mode_combo.addItem(label, mode_enum.value)
         self.mode_combo.currentIndexChanged.connect(self._on_mode_combo_changed)
         strip_layout.addWidget(self.mode_combo)
+
+        strip_layout.addWidget(QLabel("着色:", strip))
+        self.color_by_combo = QComboBox(strip)
+        for cb_enum, cb_label in (
+            (ColorBy.ROLE, "角色 / Role"),
+            (ColorBy.SECTION, "截面 / Section"),
+            (ColorBy.MATERIAL, "材料 / Material"),
+            (ColorBy.STORY, "楼层 / Story"),
+            (ColorBy.DC_BAND, "应力比区间 / D/C"),
+        ):
+            self.color_by_combo.addItem(cb_label, cb_enum.value)
+        self.color_by_combo.currentIndexChanged.connect(self._on_color_by_combo_changed)
+        strip_layout.addWidget(self.color_by_combo)
 
         strip_layout.addWidget(QLabel("工况:", strip))
         self.case_combo = QComboBox(strip)
@@ -633,7 +727,7 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         strip_layout.addWidget(QLabel("内力分量:", strip))
         self.component_combo = QComboBox(strip)
         for comp in ForceComponent:
-            self.component_combo.addItem(comp.value.upper(), comp)
+            self.component_combo.addItem(comp.value.upper(), comp.value)
         self.component_combo.currentIndexChanged.connect(self._on_component_combo_changed)
         strip_layout.addWidget(self.component_combo)
 
@@ -672,10 +766,19 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         self.bg_color_btn.clicked.connect(self._on_pick_background_color)
         strip_layout.addWidget(self.bg_color_btn)
 
+        strip_layout.addWidget(QLabel("分屏:", strip))
+        self.split_combo = QComboBox(strip)
+        self.split_combo.addItem("单视口 1×1", "1x1")
+        self.split_combo.addItem("左右分屏 1×2", "1x2")
+        self.split_combo.addItem("四分屏 2×2", "2x2")
+        self.split_combo.currentIndexChanged.connect(self._on_split_combo_changed)
+        strip_layout.addWidget(self.split_combo)
+
         strip_layout.addStretch(1)
         root_layout.addWidget(strip)
 
-        viewport_container = QWidget(central)
+        self.viewport_stack = QStackedWidget(central)
+        viewport_container = QWidget(self.viewport_stack)
         self._viewport_container = viewport_container
         vp_layout = QVBoxLayout(viewport_container)
         vp_layout.setContentsMargins(0, 0, 0, 0)
@@ -688,19 +791,58 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
             self.viewport_placeholder.setStyleSheet("color: #64748b; font-size: 13px;")
             vp_layout.addWidget(self.viewport_placeholder)
             self.plotter: Any = pv.Plotter(off_screen=True, window_size=(1024, 720))
-            self.plotter.set_background(self._options.background_color)
+            self._apply_plotter_background(self._options.background_color)
         else:
             from pyvistaqt import QtInteractor
 
             self.plotter = QtInteractor(viewport_container)
-            self.plotter.set_background(self._options.background_color)
+            self._apply_plotter_background(self._options.background_color)
             vp_layout.addWidget(self.plotter.interactor)
             self._install_vtk_pick_observer()
+            self._apply_render_quality()
 
         if not self._headless:
             self._install_legend_overlay(viewport_container)
 
-        root_layout.addWidget(viewport_container, stretch=1)
+        self.multi_viewport = MultiViewportGrid(headless=self._headless, parent=self.viewport_stack)
+        self.viewport_stack.addWidget(viewport_container)
+        self.viewport_stack.addWidget(self.multi_viewport)
+        root_layout.addWidget(self.viewport_stack, stretch=1)
+
+        anim_bar = QFrame(central)
+        anim_bar.setObjectName("animationBar")
+        anim_layout = QHBoxLayout(anim_bar)
+        anim_layout.setContentsMargins(10, 4, 10, 4)
+        anim_layout.setSpacing(8)
+        anim_layout.addWidget(QLabel("动画:", anim_bar))
+
+        self.anim_play_btn = QPushButton("播放", anim_bar)
+        self.anim_play_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
+        self.anim_play_btn.clicked.connect(self._on_anim_toggle_clicked)
+        anim_layout.addWidget(self.anim_play_btn)
+
+        self.anim_slider = QSlider(Qt.Orientation.Horizontal, anim_bar)
+        self.anim_slider.setRange(0, self._anim_frames - 1)
+        self.anim_slider.setValue(0)
+        self.anim_slider.valueChanged.connect(self._on_anim_slider_changed)
+        anim_layout.addWidget(self.anim_slider, stretch=1)
+
+        self.anim_speed_combo = QComboBox(anim_bar)
+        self.anim_speed_combo.addItem("0.5×", 0.5)
+        self.anim_speed_combo.addItem("1×", 1.0)
+        self.anim_speed_combo.addItem("2×", 2.0)
+        self.anim_speed_combo.setCurrentIndex(1)
+        self.anim_speed_combo.currentIndexChanged.connect(self._on_anim_speed_changed)
+        anim_layout.addWidget(self.anim_speed_combo)
+
+        self.anim_frame_label = QLabel(f"帧 0/{self._anim_frames}", anim_bar)
+        self.anim_frame_label.setMinimumWidth(58)
+        anim_layout.addWidget(self.anim_frame_label)
+
+        self.anim_bar = anim_bar
+        self.anim_bar.setEnabled(False)
+        root_layout.addWidget(anim_bar)
+
         self.setCentralWidget(central)
 
     # -- colour legend --------------------------------------------------------
@@ -754,20 +896,35 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
             self._legend_overlay.setGeometry(self._viewport_container.rect())
 
     def _build_filter_dock(self) -> None:
-        self.filter_dock = QDockWidget("模型过滤 / Filter", self)
-        self.filter_dock.setMinimumWidth(230)
+        self.filter_dock = QDockWidget("模型树与过滤 / Model Tree & Filter", self)
+        self.filter_dock.setMinimumWidth(250)
 
-        scroll = QScrollArea(self.filter_dock)
+        self.left_tabs = QTabWidget(self.filter_dock)
+        self.model_tree_panel = ModelTreePanel(self.left_tabs)
+        self.model_tree_panel.hiddenMembersChanged.connect(self._on_tree_hidden_changed)
+        self.model_tree_panel.isolateMembersRequested.connect(self._on_tree_isolate_requested)
+        self.model_tree_panel.showAllRequested.connect(self._on_reset_filter)
+        self.model_tree_panel.planViewRequested.connect(
+            lambda name, z: self.set_plan_view(name, z)
+        )
+
+        scroll = QScrollArea(self.left_tabs)
         scroll.setWidgetResizable(True)
         panel = QWidget(scroll)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(8)
 
+        self.plan_elev_panel = PlanElevationPanel(panel)
+        self.plan_elev_panel.planRequested.connect(self.set_plan_view)
+        self.plan_elev_panel.elevationRequested.connect(self.set_elevation_view)
+        self.plan_elev_panel.reset3dRequested.connect(self.reset_3d_view)
+        layout.addWidget(self.plan_elev_panel)
+
         story_group = QGroupBox("楼层 / Stories", panel)
         story_layout = QVBoxLayout(story_group)
         self.story_list = QListWidget(story_group)
-        self.story_list.setMinimumHeight(140)
+        self.story_list.setMinimumHeight(110)
         self.story_list.itemChanged.connect(self._on_filter_widget_changed)
         story_layout.addWidget(self.story_list)
         layout.addWidget(story_group)
@@ -796,7 +953,9 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         layout.addStretch(1)
 
         scroll.setWidget(panel)
-        self.filter_dock.setWidget(scroll)
+        self.left_tabs.addTab(self.model_tree_panel, "模型树")
+        self.left_tabs.addTab(scroll, "过滤与视图")
+        self.filter_dock.setWidget(self.left_tabs)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.filter_dock)
 
     def _build_inspector_dock(self) -> None:
@@ -851,17 +1010,91 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
 
         scroll.setWidget(panel)
         self.workbench_panel = ManualOpsPanel(self.right_tabs)
+        self.results_table_panel = ResultsTablePanel(self.right_tabs)
+        self.results_table_panel.memberSelected.connect(self._on_results_table_member_selected)
         self.right_tabs.addTab(scroll, "构件检视")
         self.right_tabs.addTab(self.workbench_panel, "手工操作")
+        self.right_tabs.addTab(self._build_cmap_tab(), "色阶")
+        self.right_tabs.addTab(self.results_table_panel, "结果表格")
 
         self.inspector_dock.setWidget(self.right_tabs)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.inspector_dock)
+
+    def _build_cmap_tab(self) -> QWidget:
+        scroll = QScrollArea(self.right_tabs)
+        scroll.setWidgetResizable(True)
+        container = QWidget(scroll)
+        layout = QVBoxLayout(container)
+
+        group = QGroupBox("色阶 / Color Map", container)
+        form = QFormLayout(group)
+
+        self.cmap_combo = QComboBox(group)
+        for label, val in (
+            ("自动 / Auto", ""),
+            ("turbo", "turbo"),
+            ("jet", "jet"),
+            ("viridis", "viridis"),
+            ("plasma", "plasma"),
+            ("coolwarm", "coolwarm"),
+            ("RdYlBu_r", "RdYlBu_r"),
+            ("rainbow", "rainbow"),
+            ("hot", "hot"),
+        ):
+            self.cmap_combo.addItem(label, val)
+        self.cmap_combo.currentIndexChanged.connect(self._on_cmap_controls_changed)
+        form.addRow("配色方案:", self.cmap_combo)
+
+        self.cmap_reverse_check = QCheckBox("反转色阶 / Reverse", group)
+        self.cmap_reverse_check.toggled.connect(self._on_cmap_controls_changed)
+        form.addRow("", self.cmap_reverse_check)
+
+        n_row = QWidget(group)
+        n_layout = QHBoxLayout(n_row)
+        n_layout.setContentsMargins(0, 0, 0, 0)
+        n_layout.setSpacing(6)
+        self.n_colors_spin = QSpinBox(n_row)
+        self.n_colors_spin.setRange(2, 256)
+        self.n_colors_spin.setValue(int(self._options.n_colors))
+        self.n_colors_spin.valueChanged.connect(self._on_cmap_controls_changed)
+        n_layout.addWidget(self.n_colors_spin, stretch=1)
+        self.discrete_12_btn = QPushButton("离散12", n_row)
+        self.discrete_12_btn.clicked.connect(lambda: self.n_colors_spin.setValue(12))
+        n_layout.addWidget(self.discrete_12_btn)
+        form.addRow("色阶数:", n_row)
+
+        self.clim_lock_check = QCheckBox("锁定范围 / Lock Range", group)
+        self.clim_lock_check.toggled.connect(self._on_cmap_controls_changed)
+        form.addRow("", self.clim_lock_check)
+
+        self.clim_min_spin = QDoubleSpinBox(group)
+        self.clim_min_spin.setRange(-1e9, 1e9)
+        self.clim_min_spin.setDecimals(4)
+        self.clim_min_spin.setValue(float(self._options.clim_min))
+        self.clim_min_spin.valueChanged.connect(self._on_cmap_controls_changed)
+        form.addRow("最小值:", self.clim_min_spin)
+
+        self.clim_max_spin = QDoubleSpinBox(group)
+        self.clim_max_spin.setRange(-1e9, 1e9)
+        self.clim_max_spin.setDecimals(4)
+        self.clim_max_spin.setValue(float(self._options.clim_max))
+        self.clim_max_spin.valueChanged.connect(self._on_cmap_controls_changed)
+        form.addRow("最大值:", self.clim_max_spin)
+
+        self.clim_from_scene_btn = QPushButton("取当前范围", group)
+        self.clim_from_scene_btn.clicked.connect(self._on_fill_clim_from_scene)
+        form.addRow("", self.clim_from_scene_btn)
+
+        layout.addWidget(group)
+        layout.addStretch(1)
+        scroll.setWidget(container)
+        return scroll
 
     def _build_log_dock(self) -> None:
         self.log_dock = QDockWidget("操作日志 / Console", self)
         self.log_view = QPlainTextEdit(self.log_dock)
         self.log_view.setReadOnly(True)
-        self.log_view.setMaximumHeight(110)
+        self.log_view.setMaximumHeight(95)
         self.log_dock.setWidget(self.log_view)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.log_dock)
 
@@ -878,6 +1111,14 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         wp.apply_release_btn.clicked.connect(self._on_apply_release_clicked)
         wp.apply_load_btn.clicked.connect(self._on_apply_load_clicked)
         wp.clear_load_btn.clicked.connect(self._on_clear_load_clicked)
+
+        wp.move_node_btn.clicked.connect(self._on_move_node_clicked)
+        wp.add_node_btn.clicked.connect(self._on_add_node_clicked)
+        wp.delete_node_btn.clicked.connect(self._on_delete_node_clicked)
+        wp.add_member_btn.clicked.connect(self._on_add_member_clicked)
+        wp.pick_connect_btn.toggled.connect(self._on_pick_connect_toggled)
+        wp.split_member_btn.clicked.connect(self._on_split_member_clicked)
+        wp.delete_member_btn.clicked.connect(self._on_delete_member_clicked)
 
         wp.undo_btn.clicked.connect(self.undo_edit)
         wp.redo_btn.clicked.connect(self.redo_edit)
@@ -924,10 +1165,13 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         """Load a ``UsmModel`` into the viewer, sync UI controls, and rebuild scene."""
         self._model = model
         self._vtu_active_path = None
+        self._vtu_last_range = None
+        self.stop_animation(refresh=False)
         if hasattr(self, "workbench_panel"):
             self.workbench_panel.exit_vtu_btn.setEnabled(False)
         if path is not None:
             self._model_path = Path(path)
+            self._add_recent_file(self._model_path)
         if reset_edit_session or self.edit_session is None:
             self.edit_session = ModelEditSession(model)
         if reset_filter:
@@ -943,14 +1187,26 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         self._sync_filter_widgets()
         self._sync_controls_from_options()
         self.workbench_panel.sync_from_model(model)
+        if hasattr(self, "model_tree_panel"):
+            self.model_tree_panel.sync_from_model(model, set(self._filter.hidden_member_ids))
+        if hasattr(self, "plan_elev_panel"):
+            self.plan_elev_panel.sync_from_model(model)
+        if hasattr(self, "results_table_panel"):
+            self.results_table_panel.populate(model, self._options.case_name)
+        if hasattr(self, "multi_viewport") and self.multi_viewport.layout_kind != "1x1":
+            self.multi_viewport.set_layout_kind(
+                self.multi_viewport.layout_kind, model, self._options, self._filter
+            )
         self.handle_pick_event(PickEvent())
 
         self._update_window_title()
+        self._update_anim_bar_state()
         self.log_message(
             f"Loaded USM model '{model.meta.project}' "
             f"({len(model.nodes)} nodes, {len(model.members)} members)."
         )
-        return self.refresh_scene()
+        self._camera_initialized = False
+        return self.refresh_scene(reset_camera=True)
 
     def _update_window_title(self) -> None:
         if self._model is None:
@@ -962,15 +1218,127 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
 
     def set_mode(self, mode: ViewerMode | str) -> SceneBuildResult | None:
         """Switch the active viewer display mode and refresh the scene."""
+        self.stop_animation(refresh=False)
         self._options.mode = ViewerMode(mode)
         self._sync_controls_from_options()
+        self._update_anim_bar_state()
         return self.refresh_scene()
 
     def set_case(self, case_name: str) -> SceneBuildResult | None:
         """Switch the active result/load case and refresh the scene."""
         self._options.case_name = case_name
         self._sync_controls_from_options()
+        if hasattr(self, "results_table_panel"):
+            self.results_table_panel.populate(self._model, case_name)
         return self.refresh_scene()
+
+    def set_color_by(self, color_by: ColorBy | str) -> SceneBuildResult | None:
+        """Switch attribute coloring scheme (role/section/material/story/dc_band)."""
+        resolved = ColorBy(color_by)
+        self._options.color_by = resolved
+        if self._options.mode != ViewerMode.MODEL:
+            self.stop_animation(refresh=False)
+            self._options.mode = ViewerMode.MODEL
+        self._sync_controls_from_options()
+        self._update_anim_bar_state()
+        return self.refresh_scene()
+
+    def set_viewport_layout(self, kind: str) -> None:
+        """Switch viewport between ``1x1``, ``1x2``, and ``2x2`` split layouts."""
+        resolved = kind if kind in ("1x1", "1x2", "2x2") else "1x1"
+        if hasattr(self, "split_combo"):
+            was_updating = self._updating_controls
+            self._updating_controls = True
+            try:
+                idx = self.split_combo.findData(resolved)
+                if idx >= 0:
+                    self.split_combo.setCurrentIndex(idx)
+            finally:
+                self._updating_controls = was_updating
+
+        if resolved == "1x1":
+            self.multi_viewport.set_layout_kind("1x1", self._model, self._options, self._filter)
+            self.viewport_stack.setCurrentIndex(0)
+            if self._model is not None:
+                self.refresh_scene(reset_camera=False)
+        else:
+            self.stop_animation(refresh=False)
+            self.multi_viewport.set_layout_kind(resolved, self._model, self._options, self._filter)
+            self.viewport_stack.setCurrentIndex(1)
+        self.log_message(f"Switched viewport layout to {resolved}.")
+
+    def set_plan_view(self, story_name: str, z_elev: float, tol: float = 0.5) -> None:
+        """One-click story Plan (XY) view with Z-slab clip and parallel projection."""
+        if self._model is None:
+            return
+        if hasattr(self, "viewport_stack") and self.viewport_stack.currentIndex() != 0:
+            self.set_viewport_layout("1x1")
+        xmin, xmax, ymin, ymax, _zmin, _zmax = compute_model_bounds(self._model)
+        pad = 1.0
+        self._filter.clip_box = (
+            xmin - pad,
+            xmax + pad,
+            ymin - pad,
+            ymax + pad,
+            float(z_elev) - float(tol),
+            float(z_elev) + float(tol),
+        )
+        self._options.camera_preset = CameraPreset.TOP
+        self.refresh_scene(reset_camera=True)
+        try:
+            self.plotter.enable_parallel_projection()
+            self.plotter.render()
+        except Exception:
+            pass
+        self.log_message(f"Plan view: {story_name} (Z={z_elev:.2f} ± {tol:.2f} m).")
+
+    def set_elevation_view(self, axis_dir: str, coord: float, tol: float = 0.5) -> None:
+        """One-click grid-axis Elevation (XZ or YZ) view with parallel projection."""
+        if self._model is None:
+            return
+        if hasattr(self, "viewport_stack") and self.viewport_stack.currentIndex() != 0:
+            self.set_viewport_layout("1x1")
+        xmin, xmax, ymin, ymax, zmin, zmax = compute_model_bounds(self._model)
+        pad = 1.0
+        axis = axis_dir.strip().upper()
+        if axis == "X":
+            self._filter.clip_box = (
+                float(coord) - float(tol),
+                float(coord) + float(tol),
+                ymin - pad,
+                ymax + pad,
+                zmin - pad,
+                zmax + pad,
+            )
+            self._options.camera_preset = CameraPreset.RIGHT
+        else:
+            self._filter.clip_box = (
+                xmin - pad,
+                xmax + pad,
+                float(coord) - float(tol),
+                float(coord) + float(tol),
+                zmin - pad,
+                zmax + pad,
+            )
+            self._options.camera_preset = CameraPreset.FRONT
+        self.refresh_scene(reset_camera=True)
+        try:
+            self.plotter.enable_parallel_projection()
+            self.plotter.render()
+        except Exception:
+            pass
+        self.log_message(f"Elevation view: {axis}={coord:.2f} ± {tol:.2f} m.")
+
+    def reset_3d_view(self) -> None:
+        """Exit plan/elevation clip view back to full 3D perspective ISO view."""
+        self._filter.clip_box = None
+        self._options.camera_preset = CameraPreset.ISO
+        try:
+            self.plotter.disable_parallel_projection()
+        except Exception:
+            pass
+        self.refresh_scene(reset_camera=True)
+        self.log_message("Restored full 3D ISO view.")
 
     def set_force_component(self, comp: ForceComponent | str) -> SceneBuildResult | None:
         """Switch the active internal force component and refresh the scene."""
@@ -984,6 +1352,38 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         self._sync_controls_from_options()
         return self.refresh_scene()
 
+    def _apply_plotter_background(self, color: str) -> None:
+        bg_hex = resolve_background_color(color)
+        render_mod = _import_optional("structai.viewer.render")
+        if render_mod is not None and hasattr(render_mod, "apply_viewport_background"):
+            render_mod.apply_viewport_background(
+                self.plotter,
+                bg_hex,
+                gradient=bool(getattr(self._options, "gradient_background", True)),
+            )
+            return
+        self.plotter.set_background(bg_hex)
+
+    def _apply_render_quality(self) -> None:
+        if self._headless:
+            return
+        if getattr(self._options, "anti_aliasing", True):
+            try:
+                self.plotter.enable_anti_aliasing("ssaa")
+            except Exception:
+                try:
+                    self.plotter.enable_anti_aliasing("fxaa")
+                except Exception:
+                    pass
+        if getattr(self._options, "show_orientation_widget", True) and self._orient_widget is None:
+            try:
+                self._orient_widget = self.plotter.add_camera_orientation_widget()
+            except Exception:
+                try:
+                    self.plotter.add_axes()
+                except Exception:
+                    pass
+
     def set_background_color(self, color: str) -> None:
         """Switch viewport background color and adapt UI/VTK contrast theme."""
         bg_hex = resolve_background_color(color)
@@ -991,10 +1391,20 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         self._apply_bg_theme(bg_hex)
         self._sync_bg_controls()
         try:
-            self.plotter.set_background(bg_hex)
+            self._apply_plotter_background(bg_hex)
         except Exception:
             pass
-        if self._model is not None:
+        vtu_path = getattr(self, "_vtu_active_path", None)
+        if vtu_path is not None and Path(vtu_path).is_file():
+            scalar = str(self.workbench_panel.vtu_scalar_combo.currentData() or "Mises_MPa")
+            camera = self.plotter.camera_position
+            self.load_vtu_file(vtu_path, scalar=scalar)
+            try:
+                self.plotter.camera_position = camera
+                self.plotter.render()
+            except Exception:
+                pass
+        elif self._model is not None:
             self.refresh_scene()
 
     def set_camera(self, preset: CameraPreset | str) -> None:
@@ -1027,7 +1437,7 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         self._sync_filter_widgets()
         return self.refresh_scene()
 
-    def refresh_scene(self) -> SceneBuildResult | None:
+    def refresh_scene(self, *, reset_camera: bool | None = None) -> SceneBuildResult | None:
         """Rebuild the 3D scene from current model, options, and filter."""
         if self._model is None:
             self._scene = None
@@ -1036,6 +1446,7 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
             self._update_legend_overlay()
             return None
 
+        should_reset = (not self._camera_initialized) if reset_camera is None else bool(reset_camera)
         scene_mod = _import_optional("structai.viewer.scene")
         render_mod = _import_optional("structai.viewer.render")
         scene: SceneBuildResult | None = None
@@ -1060,13 +1471,31 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
                 self._model,
                 scene,
                 options=self._options,
+                reset_camera=should_reset,
             )
+            if should_reset:
+                self._camera_initialized = True
             if self._selected_object is not None:
                 self._render_focus_highlight(*self._selected_object, move_camera=False)
+            if not self._headless and getattr(self._options, "show_orientation_widget", True) and self._orient_widget is None:
+                try:
+                    self._orient_widget = self.plotter.add_camera_orientation_widget()
+                except Exception:
+                    pass
+            if not should_reset:
+                try:
+                    self.plotter.render()
+                except Exception:
+                    pass
 
         self._update_summary_card(scene)
         self._update_status_bar(scene)
         self._update_legend_overlay()
+        self._update_anim_bar_state()
+        if hasattr(self, "multi_viewport") and self.multi_viewport.layout_kind != "1x1":
+            self.multi_viewport.refresh_all(
+                self._model, self._options, self._filter, reset_camera=should_reset
+            )
         self._emit_ipc_state()
         return scene
 
@@ -1103,6 +1532,38 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
                 lbl.setText("-")
             return
         self._selected_object = (event.object_type, event.object_id)
+        if (
+            event.object_type == "member"
+            and event.object_id
+            and hasattr(self, "results_table_panel")
+        ):
+            self.results_table_panel.select_member(event.object_id)
+        if event.object_type == "node" and event.object_id and hasattr(self, "workbench_panel"):
+            wp = self.workbench_panel
+            node = (
+                next((n for n in self._model.nodes if n.id == event.object_id), None)
+                if self._model is not None
+                else None
+            )
+            if node is not None:
+                wp.node_x_spin.setValue(float(node.xyz[0]))
+                wp.node_y_spin.setValue(float(node.xyz[1]))
+                wp.node_z_spin.setValue(float(node.xyz[2]))
+            if wp.pick_connect_btn.isChecked():
+                first = wp.member_i_edit.text().strip()
+                if not first:
+                    wp.member_i_edit.setText(event.object_id)
+                    self.log_message(f"连杆起点已选: {event.object_id}，请点击终点节点。")
+                elif first != event.object_id:
+                    wp.member_j_edit.setText(event.object_id)
+                    sec = wp.edit_section_combo.currentText().strip()
+                    role = str(wp.edit_role_combo.currentData() or "") or "beam"
+                    try:
+                        self.add_member_between(first, event.object_id, section_spec=sec, role=role)
+                    except Exception as exc:
+                        self.log_message(f"点选连杆失败: {exc}")
+                    wp.member_i_edit.clear()
+                    wp.member_j_edit.clear()
 
         id_text = event.object_id or "-"
         if event.label and event.label != event.object_id:
@@ -1160,6 +1621,8 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
+        if self._anim_timer.isActive():
+            self._anim_timer.stop()
         if self._ipc_timer is not None:
             self._ipc_timer.stop()
         if self._ipc_bridge is not None:
@@ -1170,6 +1633,8 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
                         fn()
                     except Exception:
                         pass
+        if hasattr(self, "multi_viewport"):
+            self.multi_viewport.shutdown()
         try:
             self.plotter.close()
         except Exception:
@@ -1206,15 +1671,20 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
     def _sync_controls_from_options(self) -> None:
         self._updating_controls = True
         try:
-            idx = self.mode_combo.findData(self._options.mode)
+            idx = self.mode_combo.findData(self._options.mode.value)
             if idx >= 0:
                 self.mode_combo.setCurrentIndex(idx)
+
+            if hasattr(self, "color_by_combo"):
+                cb_idx = self.color_by_combo.findData(self._options.color_by.value)
+                if cb_idx >= 0:
+                    self.color_by_combo.setCurrentIndex(cb_idx)
 
             case_idx = self.case_combo.findData(self._options.case_name)
             if case_idx >= 0:
                 self.case_combo.setCurrentIndex(case_idx)
 
-            comp_idx = self.component_combo.findData(self._options.force_component)
+            comp_idx = self.component_combo.findData(self._options.force_component.value)
             if comp_idx >= 0:
                 self.component_combo.setCurrentIndex(comp_idx)
 
@@ -1227,6 +1697,16 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
                 action.setChecked(bool(getattr(self._options, attr)))
             self._apply_bg_theme(self._options.background_color)
             self._sync_bg_controls()
+
+            if hasattr(self, "cmap_combo"):
+                c_idx = self.cmap_combo.findData(str(self._options.cmap_override or ""))
+                if c_idx >= 0:
+                    self.cmap_combo.setCurrentIndex(c_idx)
+                self.cmap_reverse_check.setChecked(bool(self._options.cmap_reverse))
+                self.n_colors_spin.setValue(int(self._options.n_colors))
+                self.clim_lock_check.setChecked(bool(self._options.clim_locked))
+                self.clim_min_spin.setValue(float(self._options.clim_min))
+                self.clim_max_spin.setValue(float(self._options.clim_max))
         finally:
             self._updating_controls = False
 
@@ -1309,8 +1789,47 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         if self._updating_controls:
             return
         mode = self.mode_combo.currentData()
-        if isinstance(mode, ViewerMode):
-            self.set_mode(mode)
+        if mode:
+            try:
+                self.set_mode(ViewerMode(mode))
+            except ValueError:
+                pass
+
+    def _on_color_by_combo_changed(self) -> None:
+        if self._updating_controls:
+            return
+        raw = str(self.color_by_combo.currentData() or "")
+        if raw:
+            try:
+                self.set_color_by(ColorBy(raw))
+            except ValueError:
+                pass
+
+    def _on_split_combo_changed(self) -> None:
+        if self._updating_controls:
+            return
+        kind = str(self.split_combo.currentData() or "1x1")
+        self.set_viewport_layout(kind)
+
+    def _on_tree_hidden_changed(self, hidden_ids: list[str]) -> None:
+        self._filter.hidden_member_ids = list(hidden_ids)
+        self._filter.member_ids = []
+        self.refresh_scene(reset_camera=False)
+
+    def _on_tree_isolate_requested(self, member_ids: list[str]) -> None:
+        if not member_ids:
+            return
+        self._filter.member_ids = list(member_ids)
+        self._filter.hidden_member_ids = []
+        self.refresh_scene(reset_camera=True)
+        self.log_message(f"Isolated {len(member_ids)} members from model tree.")
+
+    def _on_results_table_member_selected(self, member_id: str) -> None:
+        if not member_id or self._model is None:
+            return
+        if hasattr(self, "viewport_stack") and self.viewport_stack.currentIndex() != 0:
+            self.set_viewport_layout("1x1")
+        self.focus_object("member", member_id)
 
     def _on_case_combo_changed(self) -> None:
         if self._updating_controls:
@@ -1322,8 +1841,11 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         if self._updating_controls:
             return
         comp = self.component_combo.currentData()
-        if isinstance(comp, ForceComponent):
-            self.set_force_component(comp)
+        if comp:
+            try:
+                self.set_force_component(ForceComponent(comp))
+            except ValueError:
+                pass
 
     def _on_scale_controls_changed(self) -> None:
         if self._updating_controls:
@@ -1394,6 +1916,156 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         else:
             self._sync_bg_controls()
 
+    def _refresh_active_view(self, *, preserve_camera: bool = True) -> None:
+        cam = None
+        if preserve_camera:
+            try:
+                cam = self.plotter.camera_position
+            except Exception:
+                cam = None
+        vtu_path = getattr(self, "_vtu_active_path", None)
+        if vtu_path is not None and Path(vtu_path).is_file():
+            scalar = str(self.workbench_panel.vtu_scalar_combo.currentData() or "Mises_MPa")
+            self.load_vtu_file(vtu_path, scalar=scalar)
+        elif self._model is not None:
+            self.refresh_scene(reset_camera=not preserve_camera)
+            return
+        else:
+            return
+        if preserve_camera and cam is not None:
+            try:
+                self.plotter.camera_position = cam
+                self.plotter.render()
+            except Exception:
+                pass
+
+    def _on_cmap_controls_changed(self) -> None:
+        if self._updating_controls:
+            return
+        self._options.cmap_override = str(self.cmap_combo.currentData() or "")
+        self._options.cmap_reverse = bool(self.cmap_reverse_check.isChecked())
+        self._options.n_colors = int(self.n_colors_spin.value())
+        self._options.clim_locked = bool(self.clim_lock_check.isChecked())
+        self._options.clim_min = float(self.clim_min_spin.value())
+        self._options.clim_max = float(self.clim_max_spin.value())
+        self._refresh_active_view(preserve_camera=True)
+
+    def _on_fill_clim_from_scene(self) -> None:
+        rng: tuple[float, float] | None = None
+        if self._vtu_active_path is not None and self._vtu_last_range is not None:
+            rng = self._vtu_last_range
+        elif self._scene is not None:
+            rng = self._scene.scalar_range
+        if rng is None:
+            return
+        lo, hi = float(rng[0]), float(rng[1])
+        if not (math.isfinite(lo) and math.isfinite(hi)):
+            return
+        if hi <= lo:
+            hi = lo + max(abs(lo) * 1e-3, 1e-6)
+        self._updating_controls = True
+        try:
+            self.clim_min_spin.setValue(lo)
+            self.clim_max_spin.setValue(hi)
+            self.clim_lock_check.setChecked(True)
+        finally:
+            self._updating_controls = False
+        self._on_cmap_controls_changed()
+
+    def _update_anim_bar_state(self) -> None:
+        if not hasattr(self, "anim_bar"):
+            return
+        can_anim = (
+            self._model is not None
+            and self._vtu_active_path is None
+            and self._options.mode in (ViewerMode.DEFORMED, ViewerMode.MODAL)
+        )
+        self.anim_bar.setEnabled(can_anim)
+        if not can_anim and self._anim_playing:
+            self.stop_animation(refresh=False)
+
+    def set_animation_frame(self, k: int) -> None:
+        """Advance or scrub the deformation/modal animation to frame ``k``."""
+        n = max(1, int(self._anim_frames))
+        frame = int(k) % n
+        self._anim_frame = frame
+        if self._options.mode == ViewerMode.MODAL:
+            factor = math.sin(2.0 * math.pi * frame / n)
+        else:
+            factor = 0.5 * (1.0 - math.cos(2.0 * math.pi * frame / n))
+        self._options.animation_factor = float(max(-1.0, min(1.0, factor)))
+
+        if hasattr(self, "anim_slider"):
+            was_updating = self._updating_controls
+            self._updating_controls = True
+            try:
+                self.anim_slider.setValue(frame)
+                self.anim_frame_label.setText(f"帧 {frame}/{n}")
+            finally:
+                self._updating_controls = was_updating
+
+        if self._model is not None and self._vtu_active_path is None:
+            self._refresh_active_view(preserve_camera=True)
+
+    def start_animation(self) -> None:
+        """Start periodic playback for deformed/modal animation."""
+        if self._model is None or self._options.mode not in (ViewerMode.DEFORMED, ViewerMode.MODAL):
+            return
+        self._anim_playing = True
+        if hasattr(self, "anim_play_btn"):
+            self.anim_play_btn.setText("暂停")
+            self.anim_play_btn.setIcon(
+                self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPause)
+            )
+        speed = float(self.anim_speed_combo.currentData() or 1.0) if hasattr(self, "anim_speed_combo") else 1.0
+        interval = max(20, int(round(80.0 / max(speed, 0.25))))
+        self._anim_timer.start(interval)
+
+    def stop_animation(self, *, refresh: bool = True) -> None:
+        """Stop animation playback and restore ``animation_factor = 1.0``."""
+        if self._anim_timer.isActive():
+            self._anim_timer.stop()
+        self._anim_playing = False
+        self._anim_frame = 0
+        if hasattr(self, "anim_play_btn"):
+            self.anim_play_btn.setText("播放")
+            self.anim_play_btn.setIcon(
+                self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay)
+            )
+            was_updating = self._updating_controls
+            self._updating_controls = True
+            try:
+                self.anim_slider.setValue(0)
+                self.anim_frame_label.setText(f"帧 0/{self._anim_frames}")
+            finally:
+                self._updating_controls = was_updating
+
+        needs_reset = abs(float(self._options.animation_factor) - 1.0) > 1e-9
+        self._options.animation_factor = 1.0
+        if refresh and needs_reset and self._model is not None and self._vtu_active_path is None:
+            self._refresh_active_view(preserve_camera=True)
+
+    def _on_anim_toggle_clicked(self) -> None:
+        if self._anim_playing:
+            self.stop_animation(refresh=True)
+        else:
+            self.start_animation()
+
+    def _on_anim_slider_changed(self, value: int) -> None:
+        if self._updating_controls:
+            return
+        self.set_animation_frame(value)
+
+    def _on_anim_speed_changed(self) -> None:
+        if self._anim_playing:
+            speed = float(self.anim_speed_combo.currentData() or 1.0)
+            self._anim_timer.setInterval(max(20, int(round(80.0 / max(speed, 0.25)))))
+
+    def _on_anim_tick(self) -> None:
+        if not self._anim_playing:
+            return
+        self.set_animation_frame((self._anim_frame + 1) % self._anim_frames)
+
     def _on_filter_widget_changed(self) -> None:
         if self._updating_controls:
             return
@@ -1449,10 +2121,75 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
             finally:
                 self._updating_controls = False
         self.set_filter(ViewerFilter())
+        if hasattr(self, "model_tree_panel"):
+            self.model_tree_panel.sync_from_model(self._model, set())
 
     # ------------------------------------------------------------------
     # Dialog Actions & VTK Picking
     # ------------------------------------------------------------------
+
+    def _recent_files_list(self) -> list[str]:
+        settings = QSettings("StructAI", "VTKWorkbench")
+        raw = settings.value("recent_files", [])
+        if isinstance(raw, str):
+            items = [raw] if raw else []
+        elif isinstance(raw, (list, tuple)):
+            items = [str(x) for x in raw if x]
+        else:
+            items = []
+        return items[:10]
+
+    def _add_recent_file(self, path: str | Path) -> None:
+        resolved = str(Path(path).resolve())
+        items = [p for p in self._recent_files_list() if p.lower() != resolved.lower()]
+        items.insert(0, resolved)
+        settings = QSettings("StructAI", "VTKWorkbench")
+        settings.setValue("recent_files", items[:10])
+        self._rebuild_recent_menu()
+
+    def _clear_recent_files(self) -> None:
+        settings = QSettings("StructAI", "VTKWorkbench")
+        settings.setValue("recent_files", [])
+        self._rebuild_recent_menu()
+
+    def _rebuild_recent_menu(self) -> None:
+        if not hasattr(self, "recent_menu"):
+            return
+        self.recent_menu.clear()
+        items = self._recent_files_list()
+        if not items:
+            empty_act = QAction("(暂无最近工程)", self.recent_menu)
+            empty_act.setEnabled(False)
+            self.recent_menu.addAction(empty_act)
+            return
+        for idx, file_path in enumerate(items, start=1):
+            p = Path(file_path)
+            label = f"{idx}. {p.name}   [{p.parent}]"
+            act = QAction(label, self.recent_menu)
+            act.setToolTip(file_path)
+            act.triggered.connect(lambda _checked=False, fp=file_path: self._open_recent_file(fp))
+            self.recent_menu.addAction(act)
+        self.recent_menu.addSeparator()
+        clear_act = QAction("清空最近记录 / Clear Recent", self.recent_menu)
+        clear_act.triggered.connect(self._clear_recent_files)
+        self.recent_menu.addAction(clear_act)
+
+    def _open_recent_file(self, file_path: str) -> None:
+        p = Path(file_path)
+        if not p.is_file():
+            self.log_message(f"最近文件不存在: {file_path}")
+            items = [x for x in self._recent_files_list() if x.lower() != file_path.lower()]
+            QSettings("StructAI", "VTKWorkbench").setValue("recent_files", items)
+            self._rebuild_recent_menu()
+            return
+        try:
+            if p.suffix.lower() == ".vtu":
+                scalar = str(self.workbench_panel.vtu_scalar_combo.currentData() or "Mises_MPa")
+                self.load_vtu_file(p, scalar=scalar)
+            else:
+                self.load_model(load_usm(p), path=p)
+        except Exception as exc:
+            QMessageBox.critical(self, "打开失败", str(exc))
 
     def _on_open_dialog(self) -> None:
         start_dir = str(self._model_path.parent) if self._model_path is not None else ""
@@ -1519,57 +2256,112 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         iren.add_observer("LeftButtonPressEvent", self._on_vtk_left_press)
         iren.add_observer("LeftButtonReleaseEvent", self._on_vtk_left_release)
 
+    def _get_vtk_event_pos(self, obj: Any) -> tuple[int, int] | None:
+        iren = getattr(self.plotter, "iren", None)
+        if iren is not None:
+            try:
+                pos = iren.get_event_position()
+                return int(pos[0]), int(pos[1])
+            except Exception:
+                pass
+        for candidate in (obj, getattr(obj, "GetInteractor", lambda: None)()):
+            if candidate is not None and hasattr(candidate, "GetEventPosition"):
+                try:
+                    pos = candidate.GetEventPosition()
+                    return int(pos[0]), int(pos[1])
+                except Exception:
+                    pass
+        return None
+
     def _on_vtk_left_press(self, obj: Any, _event: str) -> None:
-        try:
-            self._press_pos = tuple(obj.GetEventPosition())
-        except Exception:
-            self._press_pos = None
+        self._press_pos = self._get_vtk_event_pos(obj)
 
     def _on_vtk_left_release(self, obj: Any, _event: str) -> None:
         if self._press_pos is None or self._model is None or self._scene is None:
             return
-        try:
-            x, y = obj.GetEventPosition()
-        except Exception:
+        pos = self._get_vtk_event_pos(obj)
+        if pos is None:
             return
-        if abs(x - self._press_pos[0]) > 4 or abs(y - self._press_pos[1]) > 4:
+        x, y = pos
+        if abs(x - self._press_pos[0]) > 6 or abs(y - self._press_pos[1]) > 6:
             return
+        self._pick_at_display_pos(x, y)
 
+    def _pick_at_display_pos(self, x: float, y: float) -> PickEvent | None:
+        """Priority-pick node -> member -> area at VTK display coordinates ``(x, y)``."""
+        if self._model is None or self._scene is None:
+            return None
         picking_mod = _import_optional("structai.viewer.picking")
         if picking_mod is None or not hasattr(picking_mod, "resolve_pick_from_cell"):
-            return
+            return None
 
-        from vtkmodules.vtkRenderingCore import vtkCellPicker
+        from vtkmodules.vtkRenderingCore import vtkCellPicker, vtkPointPicker
 
-        picker = vtkCellPicker()
-        picker.SetTolerance(0.005)
-        if not picker.Pick(x, y, 0, self.plotter.renderer):
-            return
-        actor = picker.GetActor()
-        if actor is None:
-            return
+        renderer = self.plotter.renderer
+        actors = getattr(renderer, "actors", {}) or {}
 
-        actor_name = ""
-        for name, candidate in self.plotter.renderer.actors.items():
-            if candidate is actor:
-                actor_name = str(name)
-                break
+        def _try_pick(
+            actor_names: tuple[str, ...],
+            *,
+            use_point_picker: bool = False,
+            tolerance: float = 0.015,
+        ) -> tuple[str, int, tuple[float, float, float]] | None:
+            candidates = [(name, actors[name]) for name in actor_names if name in actors]
+            if not candidates:
+                return None
+            picker = vtkPointPicker() if use_point_picker else vtkCellPicker()
+            picker.SetTolerance(tolerance)
+            picker.PickFromListOn()
+            for _name, act in candidates:
+                picker.AddPickList(act)
+            if not picker.Pick(float(x), float(y), 0.0, renderer):
+                return None
+            hit_actor = picker.GetActor()
+            if hit_actor is None:
+                return None
+            matched_name = ""
+            for name, act in candidates:
+                if act is hit_actor or act == hit_actor:
+                    matched_name = name
+                    break
+            if not matched_name:
+                matched_name = candidates[0][0]
+            kind = _infer_actor_kind(matched_name)
+            idx = picker.GetPointId() if (use_point_picker or kind == "node") else picker.GetCellId()
+            if idx is None or int(idx) < 0:
+                return None
+            world_pt = tuple(float(v) for v in picker.GetPickPosition())
+            return kind, int(idx), world_pt
 
-        actor_kind = _infer_actor_kind(actor_name)
-        cell_or_point = picker.GetPointId() if actor_kind == "nodes_cloud" else picker.GetCellId()
-        if cell_or_point is None or cell_or_point < 0:
-            return
+        # Priority 1: Nodes (when visible via show_nodes or pick-to-connect)
+        hit = _try_pick(("nodes_cloud",), use_point_picker=True, tolerance=0.025)
+        # Priority 2: Members (never blocked by semi-transparent floor slabs)
+        if hit is None:
+            hit = _try_pick(("member_primary", "diagram_mesh"), use_point_picker=False, tolerance=0.015)
+        # Priority 3: Areas (slabs / walls)
+        if hit is None:
+            hit = _try_pick(("area_surface",), use_point_picker=False, tolerance=0.01)
 
-        world_pt = tuple(float(v) for v in picker.GetPickPosition())
+        if hit is None:
+            return None
+
+        actor_kind, cell_or_point, world_pt = hit
         evt = picking_mod.resolve_pick_from_cell(
             self._model,
             self._scene,
             actor_kind,
-            int(cell_or_point),
+            cell_or_point,
             world_point=world_pt,
             case_name=self._options.case_name,
         )
         self.handle_pick_event(evt)
+        if evt.object_type != "none" and evt.object_id:
+            self._render_focus_highlight(evt.object_type, evt.object_id, move_camera=False)
+            try:
+                self.plotter.render()
+            except Exception:
+                pass
+        return evt
 
     # ------------------------------------------------------------------
     # Manual Workbench Operations (Edit, Focus, Clip, VTU & Solvers)
@@ -1582,10 +2374,16 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         cases = _safe_available_cases(self._model)
         self._populate_model_controls(cases)
         self.workbench_panel.sync_from_model(self._model)
+        if hasattr(self, "model_tree_panel"):
+            self.model_tree_panel.sync_from_model(self._model, set(self._filter.hidden_member_ids))
+        if hasattr(self, "plan_elev_panel"):
+            self.plan_elev_panel.sync_from_model(self._model)
+        if hasattr(self, "results_table_panel"):
+            self.results_table_panel.populate(self._model, self._options.case_name)
         self._sync_filter_widgets()
         self._sync_controls_from_options()
         self._update_window_title()
-        self.refresh_scene()
+        self.refresh_scene(reset_camera=False)
         self.log_message(note)
 
     def _render_focus_highlight(
@@ -1598,9 +2396,26 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         if self._model is None:
             return None
         node_map = {n.id: n for n in self._model.nodes}
+        section_map = {s.id: s for s in self._model.sections}
         span = model_characteristic_span(compute_model_bounds(self._model))
         center: tuple[float, float, float] | None = None
         highlight_mesh: pv.PolyData | None = None
+        is_extruded_view = bool(
+            self._scene is not None and getattr(self._scene, "member_solids", None) is not None
+        )
+        mesh_kwargs: dict[str, Any] = {
+            "color": "#fde047",
+            "line_width": 9.0,
+            "pickable": False,
+            "name": "focus_highlight",
+        }
+
+        def _sec_max_dim(sec_id: str) -> float:
+            sec = section_map.get(sec_id)
+            if sec is None or not sec.dims:
+                return 0.35
+            vals = [float(v) for v in sec.dims.values() if isinstance(v, (int, float)) and v > 0]
+            return max(vals) if vals else 0.35
 
         if object_type == "member":
             mem = next((m for m in self._model.members if m.id == object_id), None)
@@ -1609,14 +2424,33 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
                 p2 = np.asarray(node_map[mem.j_node].xyz, dtype=np.float64)
                 mid = 0.5 * (p1 + p2)
                 center = (float(mid[0]), float(mid[1]), float(mid[2]))
-                highlight_mesh = pv.PolyData(
+                line_mesh = pv.PolyData(
                     np.vstack([p1, p2]), lines=np.array([2, 0, 1], dtype=np.int64)
                 )
+                if is_extruded_view:
+                    # Wrap extruded solid with a bright translucent sleeve so highlight is never occluded.
+                    radius = max(0.65 * _sec_max_dim(mem.section_id), 0.14)
+                    highlight_mesh = line_mesh.tube(radius=radius, n_sides=12)
+                    mesh_kwargs.update(
+                        {"opacity": 0.65, "show_edges": True, "edge_color": "#f59e0b"}
+                    )
+                else:
+                    highlight_mesh = line_mesh
         elif object_type == "node":
             node = node_map.get(object_id)
             if node is not None:
                 center = node.xyz
-                highlight_mesh = pv.Sphere(radius=max(0.03 * span, 0.15), center=center)
+                base_r = min(max(0.012 * span, 0.22), 0.75)
+                if is_extruded_view:
+                    inc_dims = [
+                        _sec_max_dim(m.section_id)
+                        for m in self._model.members
+                        if m.i_node == object_id or m.j_node == object_id
+                    ]
+                    if inc_dims:
+                        base_r = max(base_r, 0.72 * max(inc_dims))
+                highlight_mesh = pv.Sphere(radius=float(base_r), center=center)
+                mesh_kwargs.update({"opacity": 0.85, "show_edges": False})
         elif object_type == "area":
             area = next((a for a in self._model.areas if a.id == object_id), None)
             if area is not None:
@@ -1625,19 +2459,18 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
                     for nid in area.node_ids
                     if nid in node_map
                 ]
-                if pts:
+                if len(pts) >= 3:
                     cen = np.mean(pts, axis=0)
                     center = (float(cen[0]), float(cen[1]), float(cen[2]))
-                    highlight_mesh = pv.Sphere(radius=max(0.035 * span, 0.2), center=center)
+                    arr = np.asarray(pts, dtype=np.float64)
+                    faces = np.hstack([[len(pts)], np.arange(len(pts), dtype=np.int64)])
+                    highlight_mesh = pv.PolyData(arr, faces)
+                    mesh_kwargs.update(
+                        {"opacity": 0.45, "show_edges": True, "edge_color": "#f59e0b"}
+                    )
 
         if highlight_mesh is not None:
-            self.plotter.add_mesh(
-                highlight_mesh,
-                color="#f59e0b",
-                line_width=8.0,
-                pickable=False,
-                name="focus_highlight",
-            )
+            self.plotter.add_mesh(highlight_mesh, **mesh_kwargs)
             if move_camera and center is not None:
                 try:
                     self.plotter.camera.focal_point = center
@@ -1694,7 +2527,7 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
         light_bg = is_light_background(bg_hex)
 
         self.plotter.clear_actors() if hasattr(self.plotter, "clear_actors") else self.plotter.clear()
-        self.plotter.set_background(bg_hex)
+        self._apply_plotter_background(bg_hex)
 
         chosen_scalar = scalar
         if chosen_scalar not in mesh_disp.cell_data and chosen_scalar not in mesh_disp.point_data:
@@ -1706,42 +2539,66 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
                 chosen_scalar = ""
 
         if chosen_scalar:
-            cmap = (
+            cmap: Any = (
                 "turbo"
                 if chosen_scalar == "Mises_MPa"
                 else ("plasma" if chosen_scalar == "PEEQ" else "viridis")
             )
-            self.plotter.add_mesh(
-                mesh_disp,
-                scalars=chosen_scalar,
-                cmap=cmap,
-                show_edges=True,
-                edge_color="#64748b" if light_bg else "#1e293b",
-                show_scalar_bar=False,
-                name="vtu_submodel",
-            )
+            cmap_override = str(getattr(self._options, "cmap_override", "") or "").strip()
+            if cmap_override:
+                cmap = cmap_override
+            if getattr(self._options, "cmap_reverse", False) and isinstance(cmap, str):
+                cmap = cmap[:-2] if cmap.endswith("_r") else f"{cmap}_r"
+
             try:
-                lo, hi = mesh_disp.get_data_range(chosen_scalar)
+                raw_lo, raw_hi = mesh_disp.get_data_range(chosen_scalar)
             except Exception:  # pragma: no cover - defensive
-                lo, hi = 0.0, 1.0
+                raw_lo, raw_hi = 0.0, 1.0
+            self._vtu_last_range = (float(raw_lo), float(raw_hi))
+            lo, hi = float(raw_lo), float(raw_hi)
+            clim_arg: tuple[float, float] | None = None
+            if getattr(self._options, "clim_locked", False):
+                c_lo = float(getattr(self._options, "clim_min", 0.0))
+                c_hi = float(getattr(self._options, "clim_max", 1.0))
+                if math.isfinite(c_lo) and math.isfinite(c_hi) and c_hi > c_lo:
+                    lo, hi = c_lo, c_hi
+                    clim_arg = (lo, hi)
+
+            n_colors = max(2, min(256, int(getattr(self._options, "n_colors", 256))))
+            mesh_kwargs: dict[str, Any] = {
+                "scalars": chosen_scalar,
+                "cmap": cmap,
+                "n_colors": n_colors,
+                "show_edges": True,
+                "edge_color": "#64748b" if light_bg else "#1e293b",
+                "show_scalar_bar": False,
+                "name": "vtu_submodel",
+            }
+            if clim_arg is not None:
+                mesh_kwargs["clim"] = clim_arg
+            self.plotter.add_mesh(mesh_disp, **mesh_kwargs)
             legend_mod = _import_optional("structai.viewer.legend")
             if legend_mod is not None and hasattr(legend_mod, "build_continuous_spec"):
                 title, unit = _VTU_SCALAR_LABELS.get(chosen_scalar, (chosen_scalar, ""))
                 self._vtu_legend_spec = legend_mod.build_continuous_spec(
                     title=title,
                     unit=unit,
-                    vmin=float(lo),
-                    vmax=float(hi),
+                    vmin=lo,
+                    vmax=hi,
                     cmap=cmap,
                 )
         else:
+            self._vtu_last_range = None
             self.plotter.add_mesh(mesh_disp, show_edges=True, name="vtu_submodel")
             self._vtu_legend_spec = None
 
-        self.plotter.add_axes()
+        if self._orient_widget is None:
+            self.plotter.add_axes()
         self.plotter.reset_camera()
         self._vtu_active_path = Path(vtu_path)
+        self._add_recent_file(self._vtu_active_path)
         self.workbench_panel.exit_vtu_btn.setEnabled(True)
+        self._update_anim_bar_state()
         self._update_legend_overlay()
         self.log_message(f"Loaded Abaqus VTU '{self._vtu_active_path.name}' ({chosen_scalar or 'geometry'}).")
         return True
@@ -1749,8 +2606,10 @@ class StructAIViewerWindow(SolveActionsMixin, EditActionsMixin, QMainWindow):
     def exit_vtu_mode(self) -> None:
         """Return from local Abaqus VTU view back to the global USM structural scene."""
         self._vtu_active_path = None
+        self._vtu_last_range = None
         self._vtu_legend_spec = None
         self.workbench_panel.exit_vtu_btn.setEnabled(False)
+        self._update_anim_bar_state()
         self.refresh_scene()
         self.log_message("Returned to global USM model view.")
 

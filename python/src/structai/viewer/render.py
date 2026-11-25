@@ -226,6 +226,39 @@ def _has_scalar(dataset: Any, scalar_name: str) -> bool:
     return scalar_name in dataset.point_data or scalar_name in dataset.cell_data
 
 
+def _shade_hex(hex_color: str, factor: float) -> str:
+    """Lighten (factor > 0) or darken (factor < 0) a hex color."""
+    raw = resolve_background_color(hex_color).lstrip("#")
+    r, g, b = int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)
+    if factor >= 0:
+        r = round(r + (255 - r) * factor)
+        g = round(g + (255 - g) * factor)
+        b = round(b + (255 - b) * factor)
+    else:
+        scale = 1.0 + factor
+        r = round(r * scale)
+        g = round(g * scale)
+        b = round(b * scale)
+    r = max(0, min(255, r))
+    g = max(0, min(255, g))
+    b = max(0, min(255, b))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def apply_viewport_background(plotter: Any, color: str, *, gradient: bool = True) -> None:
+    """Set solid or subtle vertical-gradient background on a PyVista plotter."""
+    bg_hex = resolve_background_color(color)
+    if gradient and bg_hex.lower() not in ("#ffffff", "#fff"):
+        light_bg = is_light_background(bg_hex)
+        top_hex = _shade_hex(bg_hex, -0.06 if light_bg else 0.18)
+        try:
+            plotter.set_background(bg_hex, top=top_hex)
+            return
+        except Exception:
+            pass
+    plotter.set_background(bg_hex)
+
+
 def _select_colormap(scalar_name: str, mode: ViewerMode) -> Any:
     if scalar_name == "role_code":
         return role_colormap()
@@ -234,6 +267,16 @@ def _select_colormap(scalar_name: str, mode: ViewerMode) -> Any:
     if mode == ViewerMode.FORCE_DIAGRAM or scalar_name.lower() in DIVERGING_SCALARS:
         return "coolwarm"
     return "turbo"
+
+
+def _apply_cmap_reverse(cmap: Any, reverse: bool) -> Any:
+    if not reverse:
+        return cmap
+    if isinstance(cmap, str):
+        return cmap[:-2] if cmap.endswith("_r") else f"{cmap}_r"
+    if hasattr(cmap, "reversed"):
+        return cmap.reversed()
+    return cmap
 
 
 def _normalize_clim(
@@ -254,6 +297,8 @@ def populate_plotter(
     model: UsmModel,
     scene: SceneBuildResult,
     options: DisplayOptions,
+    *,
+    reset_camera: bool = True,
 ) -> dict[str, Any]:
     """Populate a PyVista plotter with all datasets from ``scene`` and return actors.
 
@@ -268,14 +313,42 @@ def populate_plotter(
 
     bg_hex = resolve_background_color(options.background_color)
     light_bg = is_light_background(bg_hex)
-    plotter.set_background(bg_hex)
+    apply_viewport_background(
+        plotter,
+        bg_hex,
+        gradient=bool(getattr(options, "gradient_background", True)),
+    )
 
     actors: dict[str, Any] = {}
     scalar_name = scene.scalar_name or ""
+    cat_entries = getattr(scene, "categorical_entries", None) or []
+    is_categorical = scalar_name == "role_code" or bool(cat_entries)
     diverging = scalar_name.lower() in DIVERGING_SCALARS or options.mode == ViewerMode.FORCE_DIAGRAM
-    clim = _normalize_clim(scene.scalar_range, diverging=diverging)
-    cmap = _select_colormap(scalar_name, options.mode)
-    surface_kwargs: dict[str, Any] = {"cmap": cmap}
+    if cat_entries:
+        from matplotlib.colors import ListedColormap
+
+        cmap = ListedColormap([hex_c for _, hex_c in cat_entries], name="structai_category")
+        clim = (-0.5, float(len(cat_entries)) - 0.5)
+        surface_kwargs: dict[str, Any] = {"cmap": cmap, "n_colors": max(1, len(cat_entries))}
+    else:
+        clim = _normalize_clim(scene.scalar_range, diverging=diverging)
+        cmap = _select_colormap(scalar_name, options.mode)
+        cmap_override = str(getattr(options, "cmap_override", "") or "").strip()
+        if cmap_override and not is_categorical:
+            cmap = cmap_override
+        cmap = _apply_cmap_reverse(
+            cmap,
+            bool(getattr(options, "cmap_reverse", False)) and not is_categorical,
+        )
+        if getattr(options, "clim_locked", False) and not is_categorical:
+            c_lo = float(getattr(options, "clim_min", 0.0))
+            c_hi = float(getattr(options, "clim_max", 1.0))
+            if math.isfinite(c_lo) and math.isfinite(c_hi) and c_hi > c_lo:
+                clim = (c_lo, c_hi)
+
+        surface_kwargs = {"cmap": cmap}
+        if not is_categorical:
+            surface_kwargs["n_colors"] = max(2, min(256, int(getattr(options, "n_colors", 256))))
     is_contour_mode = options.mode in (
         ViewerMode.DEFORMED,
         ViewerMode.MODAL,
@@ -371,12 +444,12 @@ def populate_plotter(
             actors["diagram"] = plotter.add_mesh(
                 scene.diagram_mesh,
                 scalars=diag_scalar,
-                cmap="coolwarm",
                 clim=clim,
                 opacity=0.85,
                 show_scalar_bar=False,
                 pickable=True,
                 name="diagram_mesh",
+                **surface_kwargs,
             )
         else:
             actors["diagram"] = plotter.add_mesh(
@@ -465,7 +538,8 @@ def populate_plotter(
             )
 
     plotter.add_axes()
-    apply_camera_preset(plotter, options.camera_preset, compute_model_bounds(model))
+    if reset_camera:
+        apply_camera_preset(plotter, options.camera_preset, compute_model_bounds(model))
     return {k: v for k, v in actors.items() if v is not None}
 
 

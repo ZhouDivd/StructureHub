@@ -199,6 +199,17 @@ public sealed class EtabsRunner : ICsiAdapter
                 CheckRet(startRet, "ApplicationStart");
                 launchedByUs = true;
                 spawnedPids = GetEtabsPids().Where(pid => !beforePids.Contains(pid)).ToList();
+                if (!keepOpen)
+                {
+                    try
+                    {
+                        etabs.Hide();
+                    }
+                    catch
+                    {
+                        // Non-fatal: continue solving even if Hide() fails.
+                    }
+                }
             }
 
             cSapModel sap = etabs.SapModel
@@ -391,9 +402,11 @@ public sealed class EtabsRunner : ICsiAdapter
                     double b = sec.Dims.GetValueOrDefault("b", 0.4);
                     double tf = sec.Dims.GetValueOrDefault("tf", 0.016);
                     double tw = sec.Dims.GetValueOrDefault("tw", tf);
+                    double defaultRadius = Math.Min(1.5 * Math.Max(tf, tw), 0.45 * Math.Min(h, b));
+                    double radius = Math.Max(0.005, sec.Dims.GetValueOrDefault("radius", defaultRadius));
                     CheckRet(
-                        sap.PropFrame.SetTube(sec.Id, sec.MaterialId, h, b, tf, tw, -1, string.Empty, string.Empty),
-                        $"SetTube({sec.Id})");
+                        sap.PropFrame.SetTube_1(sec.Id, sec.MaterialId, h, b, tf, tw, radius, -1, string.Empty, string.Empty),
+                        $"SetTube_1({sec.Id})");
                     break;
                 }
                 case "slab":

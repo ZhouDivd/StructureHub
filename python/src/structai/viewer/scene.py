@@ -28,6 +28,7 @@ from structai.viewer.state import (
     extract_story_elevations,
     filter_areas,
     filter_members,
+    infer_member_story,
     model_characteristic_span,
     resolve_default_case,
 )
@@ -551,26 +552,108 @@ def build_scene(
     use_extruded_contour = opts.show_extruded_sections and not opts.single_line_contours
 
     if opts.mode == ViewerMode.MODEL:
-        role_codes = np.asarray(
-            [float(ROLE_CODES.get(m.role.lower(), 4)) for m in members],
-            dtype=np.float32,
-        )
-        result.scalar_name = "role_code"
-        result.scalar_title = "Section Role"
-        result.scalar_range = (0.0, 4.0)
+        color_by = getattr(opts, "color_by", None)
+        color_by_val = getattr(color_by, "value", str(color_by or "role"))
+
+        if color_by_val == "role":
+            scalar_arr = np.asarray(
+                [float(ROLE_CODES.get(m.role.lower(), 4)) for m in members],
+                dtype=np.float32,
+            )
+            scalar_key = "role_code"
+            result.scalar_name = scalar_key
+            result.scalar_title = "Section Role"
+            result.scalar_range = (0.0, 4.0)
+        elif color_by_val == "dc_band":
+            dc_bands = [
+                ("< 0.50", "#16a34a"),
+                ("0.50 - 0.75", "#65a30d"),
+                ("0.75 - 0.90", "#eab308"),
+                ("0.90 - 1.00", "#f97316"),
+                ("> 1.00", "#dc2626"),
+            ]
+            codes: list[float] = []
+            for m in members:
+                dc = compute_member_utilization(
+                    model,
+                    m,
+                    case_used,
+                    section_map=section_map,
+                    material_map=material_map,
+                )
+                if dc < 0.50:
+                    codes.append(0.0)
+                elif dc < 0.75:
+                    codes.append(1.0)
+                elif dc < 0.90:
+                    codes.append(2.0)
+                elif dc <= 1.00:
+                    codes.append(3.0)
+                else:
+                    codes.append(4.0)
+            scalar_arr = np.asarray(codes, dtype=np.float32)
+            scalar_key = "category_code"
+            result.scalar_name = scalar_key
+            result.scalar_title = "应力比区间 / D/C Band"
+            result.scalar_range = (0.0, float(len(dc_bands) - 1))
+            result.categorical_entries = list(dc_bands)
+        else:
+            palette = (
+                "#2563eb",
+                "#ea580c",
+                "#16a34a",
+                "#9333ea",
+                "#0891b2",
+                "#dc2626",
+                "#ca8a04",
+                "#db2777",
+                "#4f46e5",
+                "#059669",
+                "#d97706",
+                "#64748b",
+            )
+            labels: list[str] = []
+            for m in members:
+                if color_by_val == "section":
+                    lbl = m.section_id or "Unknown"
+                elif color_by_val == "material":
+                    sec = section_map.get(m.section_id)
+                    lbl = (sec.material_id if sec is not None else "") or "Unknown"
+                else:
+                    lbl = infer_member_story(m, node_map, elevations) or "Base/Other"
+                labels.append(lbl)
+            unique_labels = list(dict.fromkeys(labels)) or ["Default"]
+            label_to_idx = {lbl: i for i, lbl in enumerate(unique_labels)}
+            scalar_arr = np.asarray(
+                [float(label_to_idx[lbl]) for lbl in labels],
+                dtype=np.float32,
+            )
+            scalar_key = "category_code"
+            title_map = {
+                "section": "截面 / Section",
+                "material": "材料 / Material",
+                "story": "楼层 / Story",
+            }
+            result.scalar_name = scalar_key
+            result.scalar_title = title_map.get(color_by_val, "属性 / Attribute")
+            result.scalar_range = (0.0, float(max(len(unique_labels) - 1, 1)))
+            result.categorical_entries = [
+                (lbl, palette[i % len(palette)]) for i, lbl in enumerate(unique_labels)
+            ]
+
         result.member_lines = build_member_lines_mesh(
             members,
             node_map,
-            scalar_per_member=role_codes,
-            scalar_name="role_code",
+            scalar_per_member=scalar_arr,
+            scalar_name=scalar_key,
         )
         if opts.show_extruded_sections:
             result.member_solids = build_extruded_members_mesh(
                 members,
                 node_map,
                 section_map,
-                scalar_values=role_codes,
-                scalar_name="role_code",
+                scalar_values=scalar_arr,
+                scalar_name=scalar_key,
             )
         if opts.show_areas:
             result.area_surface = build_areas_mesh(areas, node_map)
@@ -595,6 +678,7 @@ def build_scene(
         auto_scale = (
             (0.06 * span) / max(max_disp_m, 1e-9) if max_disp_m > 1e-12 else 1.0
         ) if opts.scale_factor is None else float(opts.scale_factor)
+        auto_scale = auto_scale * float(getattr(opts, "animation_factor", 1.0))
 
         zero3 = np.zeros(3, dtype=np.float64)
         displaced_positions = {
@@ -649,6 +733,7 @@ def build_scene(
             modal_vectors = _synthesize_modal_displacements(model.nodes, bounds, k)
 
         auto_scale = 0.06 * span if opts.scale_factor is None else float(opts.scale_factor)
+        auto_scale = auto_scale * float(getattr(opts, "animation_factor", 1.0))
         zero3 = np.zeros(3, dtype=np.float64)
         amp_map: dict[str, float] = {
             n.id: float(np.linalg.norm(modal_vectors.get(n.id, (zero3, zero3))[0]))

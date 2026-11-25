@@ -137,6 +137,10 @@ def _call_render_helper(fn: Any, model: Any, output_path: str, **kwargs: Any) ->
 
 def main(argv: list[str] | None = None) -> int:
     """Parse CLI arguments and run headless export or interactive viewer."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     parser = build_parser()
     args = parser.parse_args(argv)
 

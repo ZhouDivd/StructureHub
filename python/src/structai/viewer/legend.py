@@ -373,6 +373,10 @@ def resolve_legend_spec(scene: Any, options: Any = None) -> LegendSpec | None:
         ]
         return build_categorical_spec("构件角色", entries or ROLE_PALETTE)
 
+    cat_entries = getattr(scene, "categorical_entries", None)
+    if cat_entries:
+        return build_categorical_spec(raw_title or "属性分类", cat_entries)
+
     if scalar_name in SCALAR_DISPLAY:
         title, unit = SCALAR_DISPLAY[scalar_name]
     elif scalar_name == "force_value":
@@ -400,13 +404,31 @@ def resolve_legend_spec(scene: Any, options: Any = None) -> LegendSpec | None:
         cmap = utilization_colormap()
         threshold, threshold_label = 1.0, "限值"
 
+    cmap_override = str(getattr(options, "cmap_override", "") or "").strip()
+    if cmap_override:
+        cmap = cmap_override
+    if getattr(options, "cmap_reverse", False):
+        if isinstance(cmap, str):
+            cmap = cmap[:-2] if cmap.endswith("_r") else f"{cmap}_r"
+        elif hasattr(cmap, "reversed"):
+            cmap = cmap.reversed()
+
+    clim_locked = bool(getattr(options, "clim_locked", False))
+    if clim_locked:
+        c_lo = float(getattr(options, "clim_min", 0.0))
+        c_hi = float(getattr(options, "clim_max", 1.0))
+        if math.isfinite(c_lo) and math.isfinite(c_hi) and c_hi > c_lo:
+            lo, hi = c_lo, c_hi
+        else:
+            clim_locked = False
+
     return build_continuous_spec(
         title=title,
         unit=unit,
         vmin=lo,
         vmax=hi,
         cmap=cmap,
-        diverging=diverging,
+        diverging=diverging and not clim_locked,
         threshold=threshold,
         threshold_label=threshold_label,
     )

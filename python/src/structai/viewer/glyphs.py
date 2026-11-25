@@ -89,8 +89,17 @@ def build_supports_glyphs(
     )
 
     count = len(restrained)
-    height = float(max(0.022 * max(span, 1e-3), 1e-3))
-    half_w = 0.65 * height
+    height = float(min(max(0.011 * max(span, 1e-3), 0.04), 0.85))
+    if 2 <= count <= 1000:
+        # Cap pyramid size by nearest-neighbor support spacing so adjacent glyphs never overlap.
+        diffs = apices[:, None, :] - apices[None, :, :]
+        dists = np.linalg.norm(diffs, axis=-1)
+        np.fill_diagonal(dists, np.inf)
+        min_spacing = float(np.min(dists))
+        if np.isfinite(min_spacing) and min_spacing > 1e-6:
+            height = min(height, 0.25 * min_spacing)
+    height = float(max(height, 1e-3))
+    half_w = 0.55 * height
 
     offsets = np.array(
         [

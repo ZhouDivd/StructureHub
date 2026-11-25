@@ -41,6 +41,16 @@ class CameraPreset(str, Enum):
     RIGHT = "right"
 
 
+class ColorBy(str, Enum):
+    """Attribute coloring schemes for ``ViewerMode.MODEL``."""
+
+    ROLE = "role"
+    SECTION = "section"
+    MATERIAL = "material"
+    STORY = "story"
+    DC_BAND = "dc_band"
+
+
 class ViewerFilter(BaseModel):
     """Declarative visibility filter applied before building scene meshes."""
 
@@ -75,6 +85,17 @@ class DisplayOptions(BaseModel):
     area_opacity: float = Field(default=0.55, ge=0.0, le=1.0)
     background_color: str = "#11161f"
     camera_preset: CameraPreset = CameraPreset.ISO
+    color_by: ColorBy = ColorBy.ROLE
+    gradient_background: bool = True
+    anti_aliasing: bool = True
+    show_orientation_widget: bool = True
+    cmap_override: str = ""
+    cmap_reverse: bool = False
+    clim_locked: bool = False
+    clim_min: float = 0.0
+    clim_max: float = 1.0
+    n_colors: int = Field(default=256, ge=2, le=256)
+    animation_factor: float = Field(default=1.0, ge=-1.0, le=1.0)
 
 
 class PickEvent(BaseModel):
@@ -112,6 +133,7 @@ class SceneBuildResult:
     scalar_name: str = ""
     scalar_title: str = ""
     scalar_range: tuple[float, float] = (0.0, 1.0)
+    categorical_entries: list[tuple[str, str]] = field(default_factory=list)
     auto_scale_used: float = 1.0
     max_displacement_mm: float = 0.0
     case_used: str = ""
@@ -128,10 +150,11 @@ def extract_story_elevations(
     names cleanly; falls back to clustering distinct node Z elevations.
     """
     story_z: dict[str, float] = {}
-    for drift_rows in model.results.story_drifts.values():
-        for row in drift_rows:
-            if row.story and row.story not in story_z:
-                story_z[row.story] = float(row.z)
+    if model.results is not None:
+        for drift_rows in model.results.story_drifts.values():
+            for row in drift_rows:
+                if row.story and row.story not in story_z:
+                    story_z[row.story] = float(row.z)
     if story_z:
         return sorted(story_z.items(), key=lambda item: item[1])
 
@@ -150,6 +173,47 @@ def extract_story_elevations(
         positive = [z for z in clusters if z > clusters[0] + tol]
         return [(f"Story{i}", z) for i, z in enumerate(positive, start=1)]
     return [("Level1", clusters[0])]
+
+
+def _cluster_1d(values: list[float], tol: float = 0.05) -> list[float]:
+    if not values:
+        return []
+    ordered = sorted(values)
+    clusters: list[float] = []
+    for v in ordered:
+        if not clusters or abs(v - clusters[-1]) > tol:
+            clusters.append(v)
+        else:
+            clusters[-1] = 0.5 * (clusters[-1] + v)
+    return clusters
+
+
+def extract_grid_axes(
+    model: UsmModel,
+    tol: float = 0.05,
+    max_axes: int = 40,
+) -> tuple[list[float], list[float]]:
+    """Cluster distinct X and Y grid coordinates (preferring column/support nodes)."""
+    node_map = {n.id: n for n in model.nodes}
+    anchor_ids: set[str] = set()
+    for m in model.members:
+        if m.role.lower() == "column":
+            anchor_ids.add(m.i_node)
+            anchor_ids.add(m.j_node)
+    for n in model.nodes:
+        if any(n.restraint):
+            anchor_ids.add(n.id)
+
+    nodes = [node_map[nid] for nid in anchor_ids if nid in node_map] or list(model.nodes)
+    xs = _cluster_1d([float(n.xyz[0]) for n in nodes], tol=tol)
+    ys = _cluster_1d([float(n.xyz[1]) for n in nodes], tol=tol)
+    if len(xs) > max_axes:
+        step = max(1, len(xs) // max_axes)
+        xs = xs[::step]
+    if len(ys) > max_axes:
+        step = max(1, len(ys) // max_axes)
+        ys = ys[::step]
+    return xs, ys
 
 
 def _match_elevation_name(
@@ -350,11 +414,15 @@ def resolve_default_case(model: UsmModel, requested: str = "") -> str:
     if requested and requested in cases:
         return requested
 
-    result_cases = list(
-        dict.fromkeys(
-            list(model.results.node_displacements.keys())
-            + list(model.results.member_forces.keys())
+    result_cases = (
+        list(
+            dict.fromkeys(
+                list(model.results.node_displacements.keys())
+                + list(model.results.member_forces.keys())
+            )
         )
+        if model.results is not None
+        else []
     )
     if requested and requested in result_cases:
         return requested

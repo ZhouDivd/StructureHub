@@ -279,6 +279,153 @@ class EditActionsMixin:
         if removed > 0:
             self._sync_after_model_edit(f"Cleared {removed} load(s) on '{targets[0]}'.")
 
+    def move_selected_node(
+        self,
+        xyz: tuple[float, float, float],
+        *,
+        node_id: str | None = None,
+    ) -> bool:
+        """Move selected or explicit node to ``xyz`` (m) and update connected members."""
+        if self.edit_session is None:
+            return False
+        targets = [node_id] if node_id is not None else self._selected_node_ids()
+        if not targets or not targets[0]:
+            self.log_message("No node selected to move.")
+            return False
+        self.edit_session.move_node(targets[0], xyz)
+        self._sync_after_model_edit(
+            f"Moved node '{targets[0]}' to ({xyz[0]:.3f}, {xyz[1]:.3f}, {xyz[2]:.3f}) m."
+        )
+        return True
+
+    def add_node_at(self, xyz: tuple[float, float, float], *, node_id: str | None = None) -> str | None:
+        """Create a new node at ``xyz`` (m) and return its ID."""
+        if self.edit_session is None:
+            return None
+        nid = self.edit_session.add_node(xyz, node_id=node_id)
+        self._options.show_nodes = True
+        self._sync_after_model_edit(f"Added node '{nid}' at ({xyz[0]:.3f}, {xyz[1]:.3f}, {xyz[2]:.3f}) m.")
+        return nid
+
+    def add_member_between(
+        self,
+        i_node: str,
+        j_node: str,
+        section_spec: str = "",
+        role: str = "beam",
+    ) -> str | None:
+        """Add a new frame member between ``i_node`` and ``j_node``."""
+        if self.edit_session is None:
+            return None
+        mid = self.edit_session.add_member(i_node, j_node, section_spec=section_spec, role=role)
+        self._sync_after_model_edit(f"Added member '{mid}' ({i_node} -> {j_node}).")
+        return mid
+
+    def split_selected_member(self, segments: int = 2, *, member_id: str | None = None) -> list[str]:
+        """Split selected or explicit member into ``segments`` equal segments."""
+        if self.edit_session is None:
+            return []
+        targets = [member_id] if member_id is not None else self._selected_member_ids()
+        if not targets or not targets[0]:
+            self.log_message("No member selected to split.")
+            return []
+        new_ids = self.edit_session.split_member(targets[0], segments=segments)
+        self._sync_after_model_edit(
+            f"Split member '{targets[0]}' into {len(new_ids)} segments: {', '.join(new_ids)}."
+        )
+        return new_ids
+
+    def delete_selected_members(self, *, member_ids: list[str] | None = None) -> int:
+        """Delete selected or explicit members."""
+        if self.edit_session is None:
+            return 0
+        targets = member_ids if member_ids is not None else self._selected_member_ids()
+        if not targets:
+            self.log_message("No member selected to delete.")
+            return 0
+        count = self.edit_session.delete_members(targets)
+        if count > 0:
+            self._selected_object = None
+            self._sync_after_model_edit(f"Deleted {count} member(s).")
+        return count
+
+    def delete_selected_nodes(self, *, node_ids: list[str] | None = None) -> int:
+        """Delete selected or explicit nodes (and incident members/areas/loads)."""
+        if self.edit_session is None:
+            return 0
+        targets = node_ids if node_ids is not None else self._selected_node_ids()
+        if not targets:
+            self.log_message("No node selected to delete.")
+            return 0
+        count = self.edit_session.delete_nodes(targets)
+        if count > 0:
+            self._selected_object = None
+            self._sync_after_model_edit(f"Deleted {count} node(s).")
+        return count
+
+    def _on_move_node_clicked(self) -> None:
+        xyz = (
+            float(self.workbench_panel.node_x_spin.value()),
+            float(self.workbench_panel.node_y_spin.value()),
+            float(self.workbench_panel.node_z_spin.value()),
+        )
+        try:
+            self.move_selected_node(xyz)
+        except Exception as exc:
+            self.log_message(f"Move node error: {exc}")
+
+    def _on_add_node_clicked(self) -> None:
+        xyz = (
+            float(self.workbench_panel.node_x_spin.value()),
+            float(self.workbench_panel.node_y_spin.value()),
+            float(self.workbench_panel.node_z_spin.value()),
+        )
+        try:
+            self.add_node_at(xyz)
+        except Exception as exc:
+            self.log_message(f"Add node error: {exc}")
+
+    def _on_delete_node_clicked(self) -> None:
+        try:
+            self.delete_selected_nodes()
+        except Exception as exc:
+            self.log_message(f"Delete node error: {exc}")
+
+    def _on_add_member_clicked(self) -> None:
+        i_id = self.workbench_panel.member_i_edit.text().strip()
+        j_id = self.workbench_panel.member_j_edit.text().strip()
+        sec = self.workbench_panel.edit_section_combo.currentText().strip()
+        role = str(self.workbench_panel.edit_role_combo.currentData() or "") or "beam"
+        try:
+            self.add_member_between(i_id, j_id, section_spec=sec, role=role)
+        except Exception as exc:
+            self.log_message(f"Add member error: {exc}")
+
+    def _on_pick_connect_toggled(self, checked: bool) -> None:
+        if checked:
+            self.workbench_panel.member_i_edit.clear()
+            self.workbench_panel.member_j_edit.clear()
+            if not self._options.show_nodes:
+                self._options.show_nodes = True
+                self._sync_controls_from_options()
+                self.refresh_scene(reset_camera=False)
+            self.log_message("视口点选连杆已开启：请在 3D 视口依次点击起点节点和终点节点。")
+        else:
+            self.log_message("视口点选连杆已关闭。")
+
+    def _on_split_member_clicked(self) -> None:
+        segs = int(self.workbench_panel.split_segments_spin.value())
+        try:
+            self.split_selected_member(segments=segs)
+        except Exception as exc:
+            self.log_message(f"Split member error: {exc}")
+
+    def _on_delete_member_clicked(self) -> None:
+        try:
+            self.delete_selected_members()
+        except Exception as exc:
+            self.log_message(f"Delete member error: {exc}")
+
     def _on_validate_clicked(self) -> None:
         if self.edit_session is None:
             return
