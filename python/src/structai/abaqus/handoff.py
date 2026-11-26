@@ -225,6 +225,55 @@ def _factored_external_point_load(
     return f_kn * 1000.0, m_knm * 1.0e6
 
 
+def _factored_endzone_gravity_N(
+    model: UsmModel,
+    case_name: str,
+    connected_offsets: list[tuple[Member, Literal["i", "j"], float, float]],
+    section_map: dict[str, Section],
+    material_map: dict[str, Material],
+) -> np.ndarray:
+    """Integrate factored line loads & self-weight inside ETABS rigid end-zones [0, offset_m]."""
+    from structai.usm.sections import section_area_m2
+
+    combo_map = {c.id: c for c in model.combinations}
+    factors = dict(combo_map[case_name].factors) if case_name in combo_map else {case_name: 1.0}
+    sw_factor_total = sum(
+        float(factors.get(pat.id, 0.0)) * float(pat.self_weight_factor)
+        for pat in model.load_patterns
+    )
+    line_by_mem: dict[str, list] = {}
+    for ll in model.loads.line:
+        line_by_mem.setdefault(ll.member_id, []).append(ll)
+
+    fz_kn = 0.0
+    for mem, end, offset_m, mem_len_m in connected_offsets:
+        if offset_m <= 1e-5 or mem_len_m <= 1e-6:
+            continue
+        frac_off = min(1.0, offset_m / mem_len_m)
+        ez_a, ez_b = (0.0, frac_off) if end == "i" else (1.0 - frac_off, 1.0)
+        for ll in line_by_mem.get(mem.id, ()):
+            fac = factors.get(ll.pattern)
+            if fac is None or abs(fac) < 1e-12:
+                continue
+            if ll.direction.strip().lower() not in ("gravity", "-z", "down"):
+                continue
+            ov_a = max(ez_a, float(ll.dist_i))
+            ov_b = min(ez_b, float(ll.dist_j))
+            if ov_b > ov_a:
+                q_avg = 0.5 * (float(ll.val_i) + float(ll.val_j))
+                fz_kn -= fac * q_avg * (ov_b - ov_a) * mem_len_m
+        if abs(sw_factor_total) > 1e-12:
+            sec = section_map.get(mem.section_id)
+            mat = material_map.get(sec.material_id) if sec is not None else None
+            if sec is not None and mat is not None:
+                try:
+                    area_m2 = section_area_m2(sec)
+                    fz_kn -= sw_factor_total * area_m2 * float(mat.density) * offset_m
+                except ValueError:
+                    pass
+    return np.array([0.0, 0.0, fz_kn * 1000.0], dtype=np.float64)
+
+
 def _extract_steel_material(
     members: list[Member],
     sections: dict[str, Section],
@@ -566,6 +615,21 @@ def extract_joint_handoff(
         final_stubs.append(stub)
 
     ext_f_N, ext_m_Nmm = _factored_external_point_load(model, node_id, resolved_case)
+    forces_for_case = model.results.member_forces.get(resolved_case, {}) if model.results is not None else {}
+    connected_offsets: list[tuple[Member, Literal["i", "j"], float, float]] = []
+    for member, end in connected:
+        mf = forces_for_case.get(member.id)
+        if mf is None or not mf.stations:
+            continue
+        p_i = np.asarray(node_map[member.i_node].xyz, dtype=np.float64)
+        p_j = np.asarray(node_map[member.j_node].xyz, dtype=np.float64)
+        mem_len_m = float(np.linalg.norm(p_j - p_i))
+        sta_m = float(mf.stations[0]) if end == "i" else float(mf.stations[-1])
+        off_m = max(0.0, sta_m) if end == "i" else max(0.0, mem_len_m - sta_m)
+        connected_offsets.append((member, end, off_m, mem_len_m))
+    ext_f_N = ext_f_N + _factored_endzone_gravity_N(
+        model, resolved_case, connected_offsets, section_map, material_map
+    )
     res_f_N = sum_f_N + ext_f_N
     res_m_Nmm = sum_m_Nmm + ext_m_Nmm
     res_f_norm = float(np.linalg.norm(res_f_N))

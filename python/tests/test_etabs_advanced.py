@@ -235,3 +235,87 @@ def test_tapered_member_extrudes_with_varying_end_depths() -> None:
     z_span_j = float(np.max(pts[4:, 2]) - np.min(pts[4:, 2]))
     assert z_span_i == pytest.approx(0.4, abs=1e-5)
     assert z_span_j == pytest.approx(0.9, abs=1e-5)
+
+
+def test_seismic_temp_combos_and_governing_utilization() -> None:
+    from structai.usm import Loads, TemperatureLoad, generate_gb50009_combos
+    from structai.viewer.state import GOVERNING_CASE_KEY, resolve_default_case
+
+    combos = generate_gb50009_combos(
+        wind_id="WIND_X",
+        wind_y_id="WIND_Y",
+        seismic_x_id="EQX",
+        seismic_y_id="EQY",
+        temp_id="TEMP",
+    )
+    combo_ids = {c.id for c in combos}
+    assert "ULS_1.3G_1.4EQX" in combo_ids
+    assert "ULS_1.3G_1.4EQY_NEG" in combo_ids
+    assert "ULS_1.3D_1.5L_0.9Tpos" in combo_ids
+    assert "ULS_1.3D_1.05L_1.5Tneg" in combo_ids
+    eqx_combo = next(c for c in combos if c.id == "ULS_1.3G_1.4EQX")
+    assert eqx_combo.factors["DEAD"] == pytest.approx(1.3)
+    assert eqx_combo.factors["LIVE"] == pytest.approx(0.65)
+    assert eqx_combo.factors["EQX"] == pytest.approx(1.4)
+
+    steel = gb_steel("Q355")
+    sec = parse_section("H400x200x8x12", steel.id)
+    n1 = Node(id="N1", xyz=(0.0, 0.0, 0.0), restraint=(True, True, True, True, True, True))
+    n2 = Node(id="N2", xyz=(6.0, 0.0, 0.0), restraint=(True, True, True, True, True, True))
+    mem = Member(id="B1", i_node="N1", j_node="N2", section_id=sec.id, role="beam", local_axes=compute_csi_axes(n1.xyz, n2.xyz))
+
+    model = UsmModel(
+        meta=Meta(project="seismic_temp_env"),
+        materials=[steel],
+        sections=[sec],
+        nodes=[n1, n2],
+        members=[mem],
+        load_patterns=[
+            LoadPattern(id="DEAD", type="dead", self_weight_factor=1.0),
+            LoadPattern(id="LIVE", type="live", self_weight_factor=0.0),
+            LoadPattern(id="WIND_X", type="wind", self_weight_factor=0.0),
+            LoadPattern(id="EQX", type="seismic", self_weight_factor=0.0),
+            LoadPattern(id="TEMP", type="temperature", self_weight_factor=0.0),
+        ],
+        loads=Loads(
+            temperature=[
+                TemperatureLoad(target_type="member", target_id="B1", pattern="TEMP", delta_t_c=30.0)
+            ]
+        ),
+        combinations=[
+            Combination(id="ULS_1.3D_1.5L", factors={"DEAD": 1.3, "LIVE": 1.5}),
+            Combination(id="ULS_1.3G_1.4EQX", factors={"DEAD": 1.3, "LIVE": 0.65, "EQX": 1.4}),
+        ],
+        results=UsmResults(
+            member_forces={
+                "WIND_X": {
+                    "B1": MemberForceResult(
+                        stations=[0.0, 6.0], p=[-10.0, -10.0], v2=[2.0, -2.0],
+                        v3=[0.0, 0.0], t=[0.0, 0.0], m2=[0.0, 0.0], m3=[20.0, -20.0],
+                    )
+                },
+                "ULS_1.3D_1.5L": {
+                    "B1": MemberForceResult(
+                        stations=[0.0, 6.0], p=[-20.0, -20.0], v2=[5.0, -5.0],
+                        v3=[0.0, 0.0], t=[0.0, 0.0], m2=[0.0, 0.0], m3=[80.0, -80.0],
+                    )
+                },
+                "ULS_1.3G_1.4EQX": {
+                    "B1": MemberForceResult(
+                        stations=[0.0, 6.0], p=[-300.0, -300.0], v2=[10.0, -10.0],
+                        v3=[0.0, 0.0], t=[0.0, 0.0], m2=[0.0, 0.0], m3=[200.0, -200.0],
+                    )
+                },
+            }
+        ),
+    )
+    assert validate_usm(model) == []
+    # Default case must NOT pick WIND_X when ULS combinations exist
+    assert resolve_default_case(model) != "WIND_X"
+    # Governing envelope D/C picks max across combinations (ULS_1.3G_1.4EQX > ULS_1.3D_1.5L > WIND_X)
+    dc_wind = compute_member_utilization(model, mem, "WIND_X")
+    dc_eq = compute_member_utilization(model, mem, "ULS_1.3G_1.4EQX")
+    dc_gov = compute_member_utilization(model, mem, GOVERNING_CASE_KEY)
+    assert dc_gov == pytest.approx(dc_eq)
+    assert dc_gov > dc_wind
+

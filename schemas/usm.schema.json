@@ -154,7 +154,7 @@
         "additionalProperties": false,
         "properties": {
           "id": { "type": "string", "minLength": 1 },
-          "type": { "type": "string", "enum": ["dead", "live", "wind", "seismic", "other"] },
+          "type": { "type": "string", "enum": ["dead", "live", "wind", "seismic", "temperature", "other"] },
           "self_weight_factor": { "type": "number", "minimum": 0 }
         }
       }
@@ -212,6 +212,22 @@
               "value": { "type": "number" }
             }
           }
+        },
+        "temperature": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["target_type", "target_id", "pattern", "delta_t_c"],
+            "additionalProperties": false,
+            "properties": {
+              "target_type": { "type": "string", "enum": ["member", "area"] },
+              "target_id": { "type": "string", "minLength": 1 },
+              "pattern": { "type": "string", "minLength": 1 },
+              "delta_t_c": { "type": "number" },
+              "load_type": { "type": "string", "enum": ["uniform", "grad_2", "grad_3"], "default": "uniform" }
+            }
+          },
+          "default": []
         }
       }
     },

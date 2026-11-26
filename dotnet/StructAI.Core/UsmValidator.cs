@@ -9,7 +9,7 @@ public static class UsmValidator
     private static readonly HashSet<string> AllowedSectionShapes = new() { "rect", "i_section", "pipe", "box", "slab", "wall", "tapered", "user" };
     private static readonly HashSet<string> AllowedMemberRoles = new() { "column", "beam", "brace", "truss", "other" };
     private static readonly HashSet<string> AllowedAreaTypes = new() { "slab", "wall", "membrane" };
-    private static readonly HashSet<string> AllowedPatternTypes = new() { "dead", "live", "wind", "seismic", "other" };
+    private static readonly HashSet<string> AllowedPatternTypes = new() { "dead", "live", "wind", "seismic", "temperature", "other" };
 
     public static List<string> Validate(UsmModel model)
     {
@@ -196,6 +196,32 @@ public static class UsmValidator
             if (!patIds.Contains(al.Pattern))
             {
                 errors.Add($"AreaLoad references unknown pattern {al.Pattern}");
+            }
+        }
+
+        foreach (var tl in model.Loads.Temperature)
+        {
+            if (tl.TargetType.Equals("member", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!memberIds.Contains(tl.TargetId))
+                {
+                    errors.Add($"TemperatureLoad references unknown member {tl.TargetId}");
+                }
+            }
+            else if (tl.TargetType.Equals("area", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!areaIds.Contains(tl.TargetId))
+                {
+                    errors.Add($"TemperatureLoad references unknown area {tl.TargetId}");
+                }
+            }
+            else
+            {
+                errors.Add($"TemperatureLoad has unsupported target_type {tl.TargetType}");
+            }
+            if (!patIds.Contains(tl.Pattern))
+            {
+                errors.Add($"TemperatureLoad references unknown pattern {tl.Pattern}");
             }
         }
 

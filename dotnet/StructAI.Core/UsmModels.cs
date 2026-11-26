@@ -208,6 +208,24 @@ public sealed class AreaLoad
     public double Value { get; set; }
 }
 
+public sealed class TemperatureLoad
+{
+    [JsonPropertyName("target_type")]
+    public string TargetType { get; set; } = "member";
+
+    [JsonPropertyName("target_id")]
+    public string TargetId { get; set; } = string.Empty;
+
+    [JsonPropertyName("pattern")]
+    public string Pattern { get; set; } = string.Empty;
+
+    [JsonPropertyName("delta_t_c")]
+    public double DeltaTC { get; set; }
+
+    [JsonPropertyName("load_type")]
+    public string LoadType { get; set; } = "uniform";
+}
+
 public sealed class UsmLoads
 {
     [JsonPropertyName("point")]
@@ -218,6 +236,9 @@ public sealed class UsmLoads
 
     [JsonPropertyName("area")]
     public List<AreaLoad> Area { get; set; } = new();
+
+    [JsonPropertyName("temperature")]
+    public List<TemperatureLoad> Temperature { get; set; } = new();
 }
 
 public sealed class UsmCombination

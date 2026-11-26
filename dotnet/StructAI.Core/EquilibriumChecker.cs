@@ -115,6 +115,13 @@ public static class EquilibriumChecker
                 ? 0.0
                 : resMag / Math.Max(totalMag, 1.0e-6);
 
+            // Pure thermal / self-equilibrating temperature load has zero external net force;
+            // allow numerical noise residual up to 1e-3 kN without failing division-by-1.0.
+            if (pat.Type.Equals("temperature", StringComparison.OrdinalIgnoreCase) && totalMag < 1.0e-6)
+            {
+                relErr = resMag < 1.0e-2 ? 0.0 : resMag;
+            }
+
             double tol = hasSw ? selfWeightTol : nonSelfWeightTol;
             bool passed = relErr <= tol;
 

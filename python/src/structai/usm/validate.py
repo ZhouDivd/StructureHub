@@ -106,6 +106,14 @@ def validate_usm(model: UsmModel, schema_path: Path | None = None) -> list[str]:
         if al.pattern not in pat_ids:
             errors.append(f"AreaLoad references unknown pattern {al.pattern}")
 
+    for tl in model.loads.temperature:
+        if tl.target_type == "member" and tl.target_id not in member_ids:
+            errors.append(f"TemperatureLoad references unknown member {tl.target_id}")
+        elif tl.target_type == "area" and tl.target_id not in area_ids:
+            errors.append(f"TemperatureLoad references unknown area {tl.target_id}")
+        if tl.pattern not in pat_ids:
+            errors.append(f"TemperatureLoad references unknown pattern {tl.pattern}")
+
     for comb in model.combinations:
         for pat in comb.factors:
             if pat not in pat_ids:

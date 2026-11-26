@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 from structai.usm import UsmModel
 from structai.viewer.scene import compute_member_utilization
 from structai.viewer.state import (
+    GOVERNING_CASE_KEY,
     extract_grid_axes,
     extract_story_elevations,
     infer_member_story,
@@ -331,7 +332,11 @@ class ResultsTablePanel(QWidget):
         try:
             self.table.setRowCount(0)
             self._member_to_row.clear()
-            self.case_label.setText(f"工况: {case_name or '-'}")
+            self.case_label.setText(
+                "工况: 最不利组合包络 (Governing)"
+                if case_name == GOVERNING_CASE_KEY
+                else f"工况: {case_name or '-'}"
+            )
             if model is None:
                 self.count_label.setText("0 条记录")
                 return
@@ -341,16 +346,47 @@ class ResultsTablePanel(QWidget):
             section_map = {s.id: s for s in model.sections}
             material_map = {m.id: m for m in model.materials}
 
-            forces_map = (
-                model.results.member_forces.get(case_name, {})
-                if model.results is not None and case_name
-                else {}
-            )
-            disp_map = (
-                model.results.node_displacements.get(case_name, {})
-                if model.results is not None and case_name
-                else {}
-            )
+            is_governing = case_name == GOVERNING_CASE_KEY
+            if is_governing and model.results is not None:
+                combo_pool = [c.id for c in model.combinations if c.id in model.results.member_forces]
+                pool = combo_pool or list(model.results.member_forces.keys())
+                forces_map: dict[str, Any] = {}
+                disp_map: dict[str, Any] = {}
+                for mem in model.members:
+                    best_f = None
+                    best_m3 = -1.0
+                    for cname in pool:
+                        cand_f = model.results.member_forces.get(cname, {}).get(mem.id)
+                        if cand_f is not None and cand_f.m3:
+                            pk = max(abs(float(v)) for v in cand_f.m3)
+                            if pk > best_m3:
+                                best_m3 = pk
+                                best_f = cand_f
+                    if best_f is not None:
+                        forces_map[mem.id] = best_f
+                for nid in node_map:
+                    best_d = None
+                    best_mag = -1.0
+                    for cname in pool:
+                        cand_d = model.results.node_displacements.get(cname, {}).get(nid)
+                        if cand_d is not None:
+                            mag = cand_d.u1**2 + cand_d.u2**2 + cand_d.u3**2
+                            if mag > best_mag:
+                                best_mag = mag
+                                best_d = cand_d
+                    if best_d is not None:
+                        disp_map[nid] = best_d
+            else:
+                forces_map = (
+                    model.results.member_forces.get(case_name, {})
+                    if model.results is not None and case_name
+                    else {}
+                )
+                disp_map = (
+                    model.results.node_displacements.get(case_name, {})
+                    if model.results is not None and case_name
+                    else {}
+                )
 
             self.table.setRowCount(len(model.members))
             for row_idx, mem in enumerate(model.members):

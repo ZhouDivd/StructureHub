@@ -15,7 +15,7 @@ from structai.usm import (
     section_area_m2,
     section_inertias_m4,
 )
-from structai.viewer.state import ForceComponent
+from structai.viewer.state import GOVERNING_CASE_KEY, ForceComponent
 
 FORCE_UNITS: dict[ForceComponent, tuple[str, str]] = {
     ForceComponent.P: ("P", "kN"),
@@ -253,26 +253,16 @@ def _material_strength_kpa(material: Material | None) -> float:
     return 345.0e3
 
 
-def compute_member_utilization(
+def _elastic_dc_for_case(
     model: UsmModel,
     member: Member,
     case_name: str,
     *,
-    section_map: dict[str, Section] | None = None,
-    material_map: dict[str, Material] | None = None,
+    section_map: dict[str, Section],
+    material_map: dict[str, Material],
 ) -> float:
-    """Return native ETABS steel design D/C ratio when present, else approximate elastic D/C."""
-    if model.results is None:
+    if model.results is None or not case_name:
         return 0.0
-
-    # Prefer ETABS native steel design PMM ratio when available
-    native_steel = model.results.steel_design.get(member.id)
-    if native_steel is not None and native_steel.pmm_ratio > 0.0:
-        return float(max(0.0, native_steel.pmm_ratio))
-
-    if not case_name:
-        return 0.0
-
     case_forces = model.results.member_forces.get(case_name)
     if not case_forces:
         return 0.0
@@ -280,26 +270,21 @@ def compute_member_utilization(
     if res is None or not res.stations:
         return 0.0
 
-    sec_lookup = section_map if section_map is not None else {s.id: s for s in model.sections}
-    mat_lookup = material_map if material_map is not None else {m.id: m for m in model.materials}
-
-    sec = _resolve_section(member, sec_lookup)
+    sec = _resolve_section(member, section_map)
     if sec is None:
         return 0.0
-
     try:
         area = section_area_m2(sec)
         i3, i2 = section_inertias_m4(sec)
     except ValueError:
         return 0.0
-
     if area <= 0.0 or i3 <= 0.0 or i2 <= 0.0:
         return 0.0
 
     h, b = _section_depths(sec)
     w3 = i3 / max(0.5 * h, 1e-6)
     w2 = i2 / max(0.5 * b, 1e-6)
-    sigma_allow = _material_strength_kpa(mat_lookup.get(sec.material_id))
+    sigma_allow = _material_strength_kpa(material_map.get(sec.material_id))
 
     n_cap = max(area * sigma_allow, 1e-6)
     m3_cap = max(w3 * sigma_allow, 1e-6)
@@ -313,6 +298,72 @@ def compute_member_utilization(
 
     dc = p_arr / n_cap + m3_arr / m3_cap + m2_arr / m2_cap
     return float(max(0.0, float(np.max(dc))))
+
+
+def compute_member_governing_utilization(
+    model: UsmModel,
+    member: Member,
+    *,
+    section_map: dict[str, Section] | None = None,
+    material_map: dict[str, Material] | None = None,
+) -> tuple[float, str]:
+    """Return ``(max_dc, governing_case)`` across native design and all combinations/cases."""
+    if model.results is None:
+        return 0.0, ""
+
+    native_steel = model.results.steel_design.get(member.id)
+    if native_steel is not None and native_steel.pmm_ratio > 0.0:
+        return float(max(0.0, native_steel.pmm_ratio)), native_steel.pmm_combo
+
+    sec_lookup = section_map if section_map is not None else {s.id: s for s in model.sections}
+    mat_lookup = material_map if material_map is not None else {m.id: m for m in model.materials}
+
+    all_cases = list(model.results.member_forces.keys())
+    combo_cases = [c.id for c in model.combinations if c.id in model.results.member_forces]
+    pool = combo_cases or all_cases
+
+    best_dc = 0.0
+    best_case = pool[0] if pool else ""
+    for cname in pool:
+        dc = _elastic_dc_for_case(
+            model, member, cname, section_map=sec_lookup, material_map=mat_lookup
+        )
+        if dc > best_dc:
+            best_dc = dc
+            best_case = cname
+    return best_dc, best_case
+
+
+def compute_member_utilization(
+    model: UsmModel,
+    member: Member,
+    case_name: str,
+    *,
+    section_map: dict[str, Section] | None = None,
+    material_map: dict[str, Material] | None = None,
+) -> float:
+    """Return D/C ratio for ``case_name`` (or worst-case envelope when ``GOVERNING_CASE_KEY``)."""
+    if model.results is None:
+        return 0.0
+
+    sec_lookup = section_map if section_map is not None else {s.id: s for s in model.sections}
+    mat_lookup = material_map if material_map is not None else {m.id: m for m in model.materials}
+
+    if not case_name or case_name == GOVERNING_CASE_KEY:
+        dc, _ = compute_member_governing_utilization(
+            model, member, section_map=sec_lookup, material_map=mat_lookup
+        )
+        return dc
+
+    # Prefer ETABS native steel design PMM ratio when querying the governing combo or empty combo
+    native_steel = model.results.steel_design.get(member.id)
+    if native_steel is not None and native_steel.pmm_ratio > 0.0:
+        if not native_steel.pmm_combo or native_steel.pmm_combo == case_name:
+            return float(max(0.0, native_steel.pmm_ratio))
+
+    return _elastic_dc_for_case(
+        model, member, case_name, section_map=sec_lookup, material_map=mat_lookup
+    )
 
 
 def compute_rc_member_rebar_cm2(
@@ -345,14 +396,28 @@ def compute_rc_member_rebar_cm2(
     fy_mpa = 360.0  # HRB400 design strength (GB 50010)
     fc_kpa = float(mat.fc) if (mat.fc and mat.fc > 0.0) else 14.3e3  # C30 design fc default
 
-    res = (
-        model.results.member_forces.get(case_name, {}).get(member.id)
-        if (model.results is not None and case_name)
-        else None
-    )
-    m3_vals = np.asarray(res.m3, dtype=np.float64) if (res is not None and res.m3) else np.zeros(1)
-    m2_vals = np.asarray(res.m2, dtype=np.float64) if (res is not None and res.m2) else np.zeros(1)
-    p_vals = np.asarray(res.p, dtype=np.float64) if (res is not None and res.p) else np.zeros(1)
+    if model.results is not None and (not case_name or case_name == GOVERNING_CASE_KEY):
+        combo_cases = [c.id for c in model.combinations if c.id in model.results.member_forces]
+        pool = combo_cases or list(model.results.member_forces.keys())
+        m3_list, m2_list, p_list = [], [], []
+        for cname in pool:
+            r = model.results.member_forces.get(cname, {}).get(member.id)
+            if r is not None and r.stations:
+                m3_list.extend(r.m3)
+                m2_list.extend(r.m2)
+                p_list.extend(r.p)
+        m3_vals = np.asarray(m3_list, dtype=np.float64) if m3_list else np.zeros(1)
+        m2_vals = np.asarray(m2_list, dtype=np.float64) if m2_list else np.zeros(1)
+        p_vals = np.asarray(p_list, dtype=np.float64) if p_list else np.zeros(1)
+    else:
+        res = (
+            model.results.member_forces.get(case_name, {}).get(member.id)
+            if (model.results is not None and case_name)
+            else None
+        )
+        m3_vals = np.asarray(res.m3, dtype=np.float64) if (res is not None and res.m3) else np.zeros(1)
+        m2_vals = np.asarray(res.m2, dtype=np.float64) if (res is not None and res.m2) else np.zeros(1)
+        p_vals = np.asarray(res.p, dtype=np.float64) if (res is not None and res.p) else np.zeros(1)
 
     if member.role == "column":
         # Axial compression N > 0 when P < 0
@@ -432,6 +497,7 @@ def compute_rc_member_rebar_cm2(
 __all__ = [
     "FORCE_UNITS",
     "build_force_diagrams",
+    "compute_member_governing_utilization",
     "compute_member_utilization",
     "compute_rc_member_rebar_cm2",
 ]

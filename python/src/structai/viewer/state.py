@@ -386,6 +386,10 @@ def filter_areas(
     return selected
 
 
+GOVERNING_CASE_KEY = "__GOVERNING__"
+"""Sentinel case key representing the worst-case envelope across all combinations/cases."""
+
+
 def available_cases(model: UsmModel) -> list[str]:
     """Collect distinct result/load case names in a stable deterministic order."""
     ordered: list[str] = []
@@ -414,8 +418,10 @@ def available_cases(model: UsmModel) -> list[str]:
 
 
 def resolve_default_case(model: UsmModel, requested: str = "") -> str:
-    """Resolve an active result/load case, preferring sensible engineering defaults."""
+    """Resolve an active result/load case, preferring governing ULS combinations over wind."""
     cases = available_cases(model)
+    if requested == GOVERNING_CASE_KEY and cases:
+        return GOVERNING_CASE_KEY
     if requested and requested in cases:
         return requested
 
@@ -432,15 +438,47 @@ def resolve_default_case(model: UsmModel, requested: str = "") -> str:
     if requested and requested in result_cases:
         return requested
 
-    preferred = (
-        "WIND_X",
-        "SLS_1.0D_1.0W",
-        "ULS_1.3D_1.5W",
-        "ULS_1.3D_1.5L",
-        "LIVE",
-        "DEAD",
-    )
     pool = result_cases or cases
+    # Prefer ETABS steel/concrete design governing combo when present in result cases.
+    if model.results is not None:
+        if model.results.steel_design:
+            best = max(model.results.steel_design.values(), key=lambda r: float(r.pmm_ratio))
+            if best.pmm_combo and best.pmm_combo in pool:
+                return best.pmm_combo
+        if model.results.concrete_design:
+            best_rc = max(
+                model.results.concrete_design.values(),
+                key=lambda r: max(float(r.as_top_cm2), float(r.as_bot_cm2), float(r.as_col_cm2)),
+            )
+            if best_rc.governing_combo and best_rc.governing_combo in pool:
+                return best_rc.governing_combo
+
+    combo_ids = [c.id for c in model.combinations if c.id in pool]
+    uls_combos = [cid for cid in combo_ids if cid.upper().startswith(("ULS", "ENV", "COMB", "LRFD"))]
+    if uls_combos:
+        preferred_uls = (
+            "ULS_1.3D_1.5L",
+            "ULS_1.3D_1.05L_1.5W",
+            "ULS_1.3D_1.05L_1.5WX",
+            "ULS_1.3D_1.05L_1.5WY",
+            "ULS_1.3D_1.5W",
+        )
+        for cand in preferred_uls:
+            if cand in uls_combos:
+                return cand
+        return uls_combos[0]
+    if combo_ids:
+        return combo_ids[0]
+
+    preferred = (
+        "ULS_1.3D_1.5L",
+        "ULS_1.3D_1.5W",
+        "SLS_1.0D_1.0L",
+        "SLS_1.0D_1.0W",
+        "DEAD",
+        "LIVE",
+        "WIND_X",
+    )
     for candidate in preferred:
         if candidate in pool:
             return candidate
@@ -536,6 +574,7 @@ __all__ = [
     "CameraPreset",
     "DisplayOptions",
     "ForceComponent",
+    "GOVERNING_CASE_KEY",
     "PickEvent",
     "SceneBuildResult",
     "ViewerFilter",

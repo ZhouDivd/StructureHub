@@ -96,7 +96,7 @@ class Area(_StrictModel):
 
 class LoadPattern(_StrictModel):
     id: str
-    type: Literal["dead", "live", "wind", "seismic", "other"]
+    type: Literal["dead", "live", "wind", "seismic", "temperature", "other"]
     self_weight_factor: float = Field(ge=0.0)
 
 
@@ -123,10 +123,19 @@ class AreaLoad(_StrictModel):
     value: float
 
 
+class TemperatureLoad(_StrictModel):
+    target_type: Literal["member", "area"]
+    target_id: str
+    pattern: str
+    delta_t_c: float
+    load_type: Literal["uniform", "grad_2", "grad_3"] = "uniform"
+
+
 class Loads(_StrictModel):
     point: list[PointLoad] = Field(default_factory=list)
     line: list[LineLoad] = Field(default_factory=list)
     area: list[AreaLoad] = Field(default_factory=list)
+    temperature: list[TemperatureLoad] = Field(default_factory=list)
 
 
 class Combination(_StrictModel):

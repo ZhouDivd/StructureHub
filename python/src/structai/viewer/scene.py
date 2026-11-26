@@ -20,6 +20,7 @@ from structai.viewer.glyphs import (
     build_supports_glyphs,
 )
 from structai.viewer.state import (
+    GOVERNING_CASE_KEY,
     DisplayOptions,
     SceneBuildResult,
     ViewerFilter,
@@ -654,7 +655,15 @@ def build_scene(
         if all(nid in node_map for nid in a.node_ids)
     ]
     member_id_to_index = {m.id: i for i, m in enumerate(members)}
-    case_used = _safe_resolve_case(model, opts.case_name)
+    color_by_val = getattr(getattr(opts, "color_by", None), "value", str(getattr(opts, "color_by", "role")))
+    supports_governing = opts.mode == ViewerMode.UTILIZATION or (
+        opts.mode == ViewerMode.MODEL and color_by_val == "dc_band"
+    )
+    if opts.case_name == GOVERNING_CASE_KEY and supports_governing:
+        case_used = GOVERNING_CASE_KEY
+    else:
+        req = "" if opts.case_name == GOVERNING_CASE_KEY else opts.case_name
+        case_used = _safe_resolve_case(model, req)
 
     result = SceneBuildResult(
         member_ids_rendered=[m.id for m in members],

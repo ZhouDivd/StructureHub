@@ -51,6 +51,7 @@ from structai.viewer.menus_docks import MenusDocksMixin
 from structai.viewer.session_store import SessionActionsMixin, ViewerSessionState
 from structai.viewer.solve_actions import SolveActionsMixin
 from structai.viewer.state import (
+    GOVERNING_CASE_KEY,
     CameraPreset,
     ColorBy,
     DisplayOptions,
@@ -535,9 +536,15 @@ class StructAIViewerWindow(
         target_mode = ViewerMode(mode)
         if target_mode != ViewerMode.MODEL:
             self._try_autoload_sibling_results()
+        if target_mode == ViewerMode.UTILIZATION and self._model is not None and self._model.results is not None:
+            self._options.case_name = GOVERNING_CASE_KEY
+        elif target_mode != ViewerMode.UTILIZATION and self._options.case_name == GOVERNING_CASE_KEY and self._model is not None:
+            self._options.case_name = _safe_resolve_default_case(self._model, "")
         self._options.mode = target_mode
         self._sync_controls_from_options()
         self._update_anim_bar_state()
+        if hasattr(self, "results_table_panel") and self._model is not None:
+            self.results_table_panel.populate(self._model, self._options.case_name)
         return self.refresh_scene()
 
     def set_case(self, case_name: str) -> SceneBuildResult | None:
@@ -553,6 +560,10 @@ class StructAIViewerWindow(
         resolved = ColorBy(color_by)
         if resolved == ColorBy.DC_BAND:
             self._try_autoload_sibling_results()
+            if self._model is not None and self._model.results is not None:
+                self._options.case_name = GOVERNING_CASE_KEY
+        elif self._options.mode != ViewerMode.UTILIZATION and self._options.case_name == GOVERNING_CASE_KEY and self._model is not None:
+            self._options.case_name = _safe_resolve_default_case(self._model, "")
         self._options.color_by = resolved
         if self._options.mode != ViewerMode.MODEL:
             self.stop_animation(refresh=False)
@@ -900,6 +911,8 @@ class StructAIViewerWindow(
         self._updating_controls = True
         try:
             self.case_combo.clear()
+            if cases:
+                self.case_combo.addItem("最不利组合包络 / Governing", GOVERNING_CASE_KEY)
             for case in cases:
                 self.case_combo.addItem(case, case)
 

@@ -817,6 +817,7 @@ public sealed class EtabsRunner : ICsiAdapter
                     "live" => eLoadPatternType.Live,
                     "wind" => eLoadPatternType.Wind,
                     "seismic" => eLoadPatternType.Quake,
+                    "temperature" => eLoadPatternType.Temperature,
                     _ => eLoadPatternType.Other,
                 };
                 CheckRet(
@@ -908,6 +909,43 @@ public sealed class EtabsRunner : ICsiAdapter
                     "Global",
                     eItemType.Objects),
                 $"AreaObj.SetLoadUniform({al.AreaId}, {al.Pattern})");
+        }
+
+        foreach (TemperatureLoad tl in model.Loads.Temperature)
+        {
+            int myType = tl.LoadType.ToLowerInvariant() switch
+            {
+                "grad_2" => 2,
+                "grad_3" => 3,
+                _ => 1,
+            };
+            string etabsPat = mapping.PatMap[tl.Pattern];
+            if (tl.TargetType.Equals("area", StringComparison.OrdinalIgnoreCase))
+            {
+                CheckRet(
+                    sap.AreaObj.SetLoadTemperature(
+                        mapping.AreaToEtabs[tl.TargetId],
+                        etabsPat,
+                        myType,
+                        tl.DeltaTC,
+                        string.Empty,
+                        false,
+                        eItemType.Objects),
+                    $"AreaObj.SetLoadTemperature({tl.TargetId}, {tl.Pattern})");
+            }
+            else
+            {
+                CheckRet(
+                    sap.FrameObj.SetLoadTemperature(
+                        mapping.MemberToEtabs[tl.TargetId],
+                        etabsPat,
+                        myType,
+                        tl.DeltaTC,
+                        string.Empty,
+                        false,
+                        eItemType.Objects),
+                    $"FrameObj.SetLoadTemperature({tl.TargetId}, {tl.Pattern})");
+            }
         }
     }
 

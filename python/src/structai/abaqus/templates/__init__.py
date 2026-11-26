@@ -19,7 +19,12 @@ import sys
 
 from abaqus import mdb
 from abaqusConstants import (
+    ADVANCING_FRONT,
     ANALYSIS,
+    C3D10,
+    C3D4,
+    C3D6,
+    C3D8R,
     COMPUTED,
     DEFAULT,
     DEFORMABLE_BODY,
@@ -27,7 +32,9 @@ from abaqusConstants import (
     FREE,
     FROM_SECTION,
     GRADIENT,
+    HEX,
     KINEMATIC,
+    MEDIAL_AXIS,
     MIDDLE_SURFACE,
     NO_IDEALIZATION,
     OFF,
@@ -40,6 +47,8 @@ from abaqusConstants import (
     SINGLE,
     SPECIFIED,
     STANDARD,
+    SWEEP,
+    TET,
     THREE_D,
     UNIFORM,
     WHOLE_SURFACE,
