@@ -51,6 +51,7 @@ class MenusDocksMixin:
         file_menu = menu_bar.addMenu("文件 / File")
         edit_menu = menu_bar.addMenu("编辑 / Edit")
         view_menu = menu_bar.addMenu("视图 / View")
+        options_menu = menu_bar.addMenu("选项 / Options")
         export_menu = menu_bar.addMenu("导出 / Export")
 
         self.action_open = QAction("打开 USM", self)
@@ -157,9 +158,20 @@ class MenusDocksMixin:
             view_menu.addAction(act)
 
         view_menu.addSeparator()
-        self.action_bg_color = QAction("背景颜色...", self)
+        self.action_bg_color = QAction("图形颜色 / 背景颜色...", self)
         self.action_bg_color.triggered.connect(self._on_pick_background_color)
         view_menu.addAction(self.action_bg_color)
+
+        # ETABS-style Options menu
+        self.action_graphics_prefs = QAction("图形首选项(P)...", self)
+        self.action_graphics_prefs.setShortcut("Ctrl+,")
+        self.action_graphics_prefs.triggered.connect(self.show_graphics_preferences_dialog)
+        options_menu.addAction(self.action_graphics_prefs)
+        options_menu.addAction(self.action_bg_color)
+        options_menu.addSeparator()
+        self.action_reset_prefs = QAction("恢复默认设置(R)", self)
+        self.action_reset_prefs.triggered.connect(self._on_reset_graphics_defaults)
+        options_menu.addAction(self.action_reset_prefs)
 
     def _build_central_area(self) -> None:
         central = QWidget(self)
@@ -571,6 +583,10 @@ class MenusDocksMixin:
 
         wp.line_width_spin.valueChanged.connect(self._on_style_controls_changed)
         wp.area_opacity_slider.valueChanged.connect(self._on_style_controls_changed)
+        wp.show_all_labels_check.toggled.connect(self._on_style_controls_changed)
+        wp.label_font_size_spin.valueChanged.connect(self._on_style_controls_changed)
+        wp.label_font_family_combo.currentIndexChanged.connect(self._on_style_controls_changed)
+        wp.export_scale_combo.currentIndexChanged.connect(self._on_style_controls_changed)
 
         wp.load_vtu_btn.clicked.connect(self._on_open_vtu_dialog)
         wp.exit_vtu_btn.clicked.connect(self.exit_vtu_mode)

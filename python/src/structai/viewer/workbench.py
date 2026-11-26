@@ -344,8 +344,37 @@ class ManualOpsPanel(QWidget):
         self.area_opacity_slider.setRange(0, 100)
         self.area_opacity_slider.setValue(55)
 
+        self.show_all_labels_check = QCheckBox("显示全部构件数值", style_group)
+        self.show_all_labels_check.setChecked(True)
+
+        self.label_font_size_spin = QSpinBox(style_group)
+        self.label_font_size_spin.setRange(6, 32)
+        self.label_font_size_spin.setValue(10)
+        self.label_font_size_spin.setSuffix(" pt")
+
+        self.label_font_family_combo = QComboBox(style_group)
+        for fam_key, fam_label in (
+            ("arial", "Arial (无衬线)"),
+            ("courier", "Courier (等宽)"),
+            ("times", "Times (衬线)"),
+        ):
+            self.label_font_family_combo.addItem(fam_label, fam_key)
+
+        self.export_scale_combo = QComboBox(style_group)
+        for sc_val, sc_label in (
+            (1, "1x (视口原始分辨率)"),
+            (2, "2x (高清 · 推荐)"),
+            (3, "3x (超清 4K)"),
+        ):
+            self.export_scale_combo.addItem(sc_label, sc_val)
+        self.export_scale_combo.setCurrentIndex(1)
+
         style_form.addRow("单线线宽:", self.line_width_spin)
         style_form.addRow("楼板透明度 (%):", self.area_opacity_slider)
+        style_form.addRow("构件标注:", self.show_all_labels_check)
+        style_form.addRow("标注字号:", self.label_font_size_spin)
+        style_form.addRow("标注字体:", self.label_font_family_combo)
+        style_form.addRow("导出清晰度:", self.export_scale_combo)
         layout.addWidget(style_group)
 
         vtu_group = QGroupBox("Abaqus VTU 局部应力查看 / VTU", panel)

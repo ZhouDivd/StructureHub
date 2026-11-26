@@ -912,6 +912,18 @@ def build_scene(
             scale=opts.diagram_scale,
             span=span,
         )
+        # When user sets manual relative scale_factor in Force Diagram mode (with diagram_scale unset),
+        # apply it as an intuitive multiplier (e.g. 0.5x / 2.0x) on top of the auto diagram scale.
+        if opts.diagram_scale is None and opts.scale_factor is not None and opts.scale_factor > 0.0:
+            diagram_mesh, diagram_outline, d_range, diagram_scale = build_force_diagrams(
+                model,
+                members,
+                member_id_to_index,
+                case_used,
+                comp,
+                scale=diagram_scale * float(opts.scale_factor),
+                span=span,
+            )
         result.diagram_mesh = diagram_mesh
         result.diagram_outline = diagram_outline
         result.auto_scale_used = diagram_scale

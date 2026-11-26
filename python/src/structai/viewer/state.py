@@ -83,6 +83,10 @@ class DisplayOptions(BaseModel):
     show_local_axes: bool = False
     show_areas: bool = True
     show_value_labels: bool = True
+    show_all_labels: bool = True
+    label_font_size: int = Field(default=10, ge=6, le=32)
+    label_font_family: Literal["arial", "courier", "times"] = "arial"
+    export_scale: int = Field(default=2, ge=1, le=4)
     area_opacity: float = Field(default=0.55, ge=0.0, le=1.0)
     background_color: str = "#11161f"
     camera_preset: CameraPreset = CameraPreset.ISO

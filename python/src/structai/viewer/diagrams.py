@@ -115,7 +115,18 @@ def build_force_diagrams(
         return None, None, (0.0, 0.0), 1.0
 
     max_abs = max(abs(min_val), abs(max_val))
-    used_scale = (0.08 * max(float(span), 1e-3)) / max(max_abs, 1e-9) if scale is None else float(scale)
+    # Size auto diagram peak height proportionally to typical member length (not total factory span),
+    # so 200 m industrial roofs never get 17 m giant spikes.
+    mem_lens = [
+        float(np.linalg.norm(baselines[-1] - baselines[0]))
+        for _, baselines, _, _ in prepared
+        if len(baselines) >= 2
+    ]
+    median_len = float(np.median(mem_lens)) if mem_lens else max(float(span) * 0.1, 1.0)
+    target_height = min(0.22 * median_len, max(0.4, min(3.0, 0.03 * max(float(span), 1e-3))))
+    target_height = max(target_height, 0.15)
+    auto_scale = target_height / max(max_abs, 1e-9)
+    used_scale = auto_scale if scale is None else float(scale)
     scalar_range = (min_val, max_val)
 
     pts_chunks: list[np.ndarray] = []

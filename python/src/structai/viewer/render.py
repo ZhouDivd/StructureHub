@@ -618,24 +618,75 @@ def _add_member_value_labels(
 
     if not candidates:
         return
-    if len(candidates) > max_labels:
+    show_all = bool(getattr(options, "show_all_labels", True))
+    if not show_all and len(candidates) > max_labels:
         candidates.sort(key=lambda item: item[0], reverse=True)
         candidates = candidates[:max_labels]
+
+    font_size = max(6, min(32, int(getattr(options, "label_font_size", 10))))
+    font_family = str(getattr(options, "label_font_family", "arial") or "arial").lower()
+    if font_family not in ("arial", "courier", "times"):
+        font_family = "arial"
 
     pts = np.asarray([c[1] for c in candidates], dtype=np.float64)
     labels = [c[2] for c in candidates]
     try:
-        plotter.add_point_labels(
-            pts,
-            labels,
-            font_size=10,
-            text_color="#0f172a" if light_bg else "#fef08a",
-            shape_color="#ffffff" if light_bg else "#0f172a",
-            shape_opacity=0.68,
-            show_points=False,
-            always_visible=True,
-            name="value_labels",
-        )
+        # Use vtkLabeledDataMapper directly instead of vtkLabelPlacementMapper (add_point_labels):
+        # vtkLabelPlacementMapper uses an octree that culls/hides labels when zooming in closely,
+        # whereas vtkLabeledDataMapper projects every visible 3D midpoint cleanly at all zoom levels.
+        import vtk
+
+        vtk_pts = vtk.vtkPoints()
+        str_arr = vtk.vtkStringArray()
+        str_arr.SetName("Labels")
+        for pt, lbl in zip(pts, labels):
+            vtk_pts.InsertNextPoint(float(pt[0]), float(pt[1]), float(pt[2]))
+            str_arr.InsertNextValue(str(lbl))
+
+        poly = vtk.vtkPolyData()
+        poly.SetPoints(vtk_pts)
+        poly.GetPointData().AddArray(str_arr)
+
+        mapper = vtk.vtkLabeledDataMapper()
+        mapper.SetInputData(poly)
+        mapper.SetLabelModeToLabelFieldData()
+        mapper.SetFieldDataName("Labels")
+
+        prop = mapper.GetLabelTextProperty()
+        prop.SetFontSize(font_size)
+        if font_family == "courier":
+            prop.SetFontFamilyToCourier()
+        elif font_family == "times":
+            prop.SetFontFamilyToTimes()
+        else:
+            prop.SetFontFamilyToArial()
+        prop.SetBold(True)
+        prop.SetItalic(False)
+        prop.SetShadow(True)
+        prop.SetJustificationToCentered()
+        prop.SetVerticalJustificationToCentered()
+        if light_bg:
+            prop.SetColor(0.06, 0.09, 0.16)  # #0f172a
+        else:
+            prop.SetColor(0.996, 0.941, 0.541)  # #fef08a
+
+        actor = vtk.vtkActor2D()
+        actor.SetMapper(mapper)
+        if hasattr(plotter, "add_actor"):
+            plotter.add_actor(actor, name="value_labels-labels", pickable=False, reset_camera=False)
+            renderer = getattr(plotter, "renderer", None)
+            if renderer is not None and hasattr(renderer, "actors") and "value_labels-labels" not in renderer.actors:
+                renderer.actors["value_labels-labels"] = actor
+        else:
+            plotter.add_point_labels(
+                pts,
+                labels,
+                font_size=font_size,
+                font_family=font_family,
+                show_points=False,
+                always_visible=True,
+                name="value_labels",
+            )
     except Exception:
         pass
 

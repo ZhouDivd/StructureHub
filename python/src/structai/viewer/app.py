@@ -214,6 +214,7 @@ class StructAIViewerWindow(
         self._vtu_active_path: Path | None = None
         self._vtu_last_range: tuple[float, float] | None = None
         self._legend_overlay: Any | None = None
+        self._modal_overlay: Any | None = None
         self._vtu_legend_spec: Any | None = None
         from structai.viewer.vtu_viewcut import VtuSessionController
 
@@ -238,7 +239,6 @@ class StructAIViewerWindow(
         self.pick_labels: dict[str, QLabel] = {}
 
         self.setWindowTitle("StructAI 3D Workbench")
-        self.resize(1440, 880)
         self.setStyleSheet(_DARK_ENGINEERING_QSS)
 
         self._build_menus_and_toolbar()
@@ -248,6 +248,8 @@ class StructAIViewerWindow(
         self._build_log_dock()
         self._wire_workbench_signals()
         self.setStatusBar(QStatusBar(self))
+        self._disable_wheel_on_inputs()
+        self._fit_window_to_screen()
         self._tasks.busyChanged.connect(self._on_task_busy_changed)
         self._tasks.taskFailed.connect(
             lambda label, err: self.log_message(f"{label} failed: {err}")
@@ -288,6 +290,12 @@ class StructAIViewerWindow(
             self.log_message(f"Legend overlay unavailable: {exc}")
             return
         self._legend_overlay = overlay
+        if hasattr(overlay_mod, "create_modal_info_overlay"):
+            try:
+                self._modal_overlay = overlay_mod.create_modal_info_overlay(container)
+                self._modal_overlay.reposition_in_host()
+            except Exception:
+                self._modal_overlay = None
         container.installEventFilter(self)
         overlay.reposition_in_host()
 
@@ -318,6 +326,8 @@ class StructAIViewerWindow(
             and event.type() == QEvent.Type.Resize
         ):
             self._legend_overlay.reposition_in_host()
+            if self._modal_overlay is not None:
+                self._modal_overlay.reposition_in_host()
             return super().eventFilter(obj, event)
 
         interactor_w = getattr(self.plotter, "interactor", None) if hasattr(self, "plotter") else None
@@ -340,10 +350,77 @@ class StructAIViewerWindow(
         return super().eventFilter(obj, event)
 
 
+    def _disable_wheel_on_inputs(self) -> None:
+        """Prevent mouse-wheel scrolling from accidentally mutating spinboxes, combos, or sliders."""
+        from PySide6.QtCore import QObject
+        from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QSlider
+
+        class _NoWheelFilter(QObject):
+            def eventFilter(self, obj: Any, event: Any) -> bool:  # noqa: N802
+                if event.type() == QEvent.Type.Wheel:
+                    event.ignore()
+                    return True
+                return False
+
+        self._no_wheel_filter = _NoWheelFilter(self)
+        for cls in (QAbstractSpinBox, QComboBox, QSlider):
+            for widget in self.findChildren(cls):
+                widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                widget.installEventFilter(self._no_wheel_filter)
+
+    def _fit_window_to_screen(self) -> None:
+        """Clamp and center the window strictly inside the active single monitor's usable area."""
+        from PySide6.QtGui import QCursor
+
+        screen = None
+        if not self._headless:
+            try:
+                screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+            except Exception:  # pragma: no cover - defensive
+                screen = QApplication.primaryScreen()
+
+        if screen is None:
+            self.resize(1280, 800)
+            return
+
+        avail = screen.availableGeometry()
+        if avail.width() <= 0 or avail.height() <= 0:
+            self.resize(1280, 800)
+            return
+
+        # Keep comfortably inside a single screen (respecting Windows DPI scaling & taskbar).
+        target_w = max(800, min(1440, int(avail.width() * 0.92)))
+        target_h = max(560, min(900, int(avail.height() * 0.90)))
+        target_w = min(target_w, avail.width())
+        target_h = min(target_h, avail.height())
+
+        self.setMinimumSize(min(760, avail.width()), min(500, avail.height()))
+        dock_w = max(210, min(280, int(target_w * 0.19)))
+        for dock_name in ("filter_dock", "inspector_dock"):
+            dock = getattr(self, dock_name, None)
+            if dock is not None:
+                dock.setMinimumWidth(160)
+                dock.setMaximumWidth(max(260, int(target_w * 0.32)))
+        try:
+            if hasattr(self, "filter_dock") and hasattr(self, "inspector_dock"):
+                self.resizeDocks(
+                    [self.filter_dock, self.inspector_dock],
+                    [dock_w, dock_w],
+                    Qt.Orientation.Horizontal,
+                )
+        except Exception:  # pragma: no cover - defensive
+            pass
+
+        x = avail.x() + max(0, (avail.width() - target_w) // 2)
+        y = avail.y() + max(0, (avail.height() - target_h) // 2)
+        self.setGeometry(x, y, target_w, target_h)
+
     def resizeEvent(self, event: Any) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)
         if self._legend_overlay is not None and self._viewport_container is not None:
             self._legend_overlay.reposition_in_host()
+        if self._modal_overlay is not None and self._viewport_container is not None:
+            self._modal_overlay.reposition_in_host()
 
 
     def log_message(self, message: str) -> None:
@@ -419,10 +496,46 @@ class StructAIViewerWindow(
         dirty_mark = " *" if (self.edit_session is not None and self.edit_session.dirty) else ""
         self.setWindowTitle(f"StructAI 3D Workbench - {project}{dirty_mark}")
 
+    def _try_autoload_sibling_results(self) -> bool:
+        """If the active USM has no results, auto-load a sibling ``*_results.json`` when present."""
+        if self._model is None or self._model.results is not None or self._model_path is None:
+            return False
+        src = Path(self._model_path)
+        if not src.parent.is_dir():
+            return False
+        candidates: list[Path] = [src.with_name(f"{src.stem}_results{src.suffix}")]
+        for extra in sorted(src.parent.glob(f"{src.stem}*results*.json")):
+            if extra not in candidates:
+                candidates.append(extra)
+        if not any(c.is_file() for c in candidates):
+            for extra in sorted(src.parent.glob("*_results.json")):
+                if extra not in candidates:
+                    candidates.append(extra)
+        for cand in candidates:
+            if cand.is_file() and cand.resolve() != src.resolve():
+                try:
+                    loaded = load_usm(cand)
+                    if loaded.results is not None:
+                        cam_pos = getattr(self.plotter, "camera_position", None)
+                        self.load_model(loaded, path=cand, reset_filter=False)
+                        if cam_pos is not None:
+                            try:
+                                self.plotter.camera_position = cam_pos
+                            except Exception:
+                                pass
+                        self.log_message(f"已自动切换到同目录结果文件: {cand.name}")
+                        return True
+                except Exception:
+                    continue
+        return False
+
     def set_mode(self, mode: ViewerMode | str) -> SceneBuildResult | None:
         """Switch the active viewer display mode and refresh the scene."""
         self.stop_animation(refresh=False)
-        self._options.mode = ViewerMode(mode)
+        target_mode = ViewerMode(mode)
+        if target_mode != ViewerMode.MODEL:
+            self._try_autoload_sibling_results()
+        self._options.mode = target_mode
         self._sync_controls_from_options()
         self._update_anim_bar_state()
         return self.refresh_scene()
@@ -438,6 +551,8 @@ class StructAIViewerWindow(
     def set_color_by(self, color_by: ColorBy | str) -> SceneBuildResult | None:
         """Switch attribute coloring scheme (role/section/material/story/dc_band)."""
         resolved = ColorBy(color_by)
+        if resolved == ColorBy.DC_BAND:
+            self._try_autoload_sibling_results()
         self._options.color_by = resolved
         if self._options.mode != ViewerMode.MODEL:
             self.stop_animation(refresh=False)
@@ -614,12 +729,16 @@ class StructAIViewerWindow(
         self._emit_ipc_state()
         return scene
 
-    def export_screenshot(self, output_path: str | Path) -> Path:
-        """Save the current viewport render as a PNG image and return its path."""
+    def export_screenshot(self, output_path: str | Path, *, scale: int | None = None) -> Path:
+        """Save the current viewport render as a high-DPI PNG image and return its path."""
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         self.plotter.render()
-        image = np.asarray(self.plotter.screenshot(return_img=True))
+        eff_scale = max(1, min(4, int(scale if scale is not None else getattr(self._options, "export_scale", 2))))
+        try:
+            image = np.asarray(self.plotter.screenshot(return_img=True, scale=eff_scale))
+        except TypeError:
+            image = np.asarray(self.plotter.screenshot(return_img=True))
 
         legend_mod = _import_optional("structai.viewer.legend")
         spec = self._current_legend_spec()
@@ -629,8 +748,8 @@ class StructAIViewerWindow(
                 spec,
                 theme=self._legend_theme(),
                 position="top-right",
-                top_inset=18,
-                bottom_inset=18,
+                top_inset=18 * eff_scale,
+                bottom_inset=18 * eff_scale,
             )
 
         from PIL import Image as _PILImage
@@ -907,7 +1026,18 @@ class StructAIViewerWindow(
         self.summary_labels["modal_t1"].setText(t1)
         if hasattr(self, "modal_info_label"):
             self.modal_info_label.setText(modal_text)
-            self.modal_info_label.setVisible(bool(modal_text))
+            # Keep the top strip uncluttered; show full draggable modal badge inside the 3D viewport.
+            self.modal_info_label.setVisible(False)
+        if self._modal_overlay is not None:
+            show_modal = (
+                bool(modal_text)
+                and self._options.mode == ViewerMode.MODAL
+                and self._vtu_active_path is None
+            )
+            self._modal_overlay.set_modal_text(
+                modal_text if show_modal else "",
+                theme=self._legend_theme(),
+            )
 
     def _update_status_bar(self, scene: SceneBuildResult | None) -> None:
         if self._model is None:
@@ -1468,6 +1598,8 @@ class StructAIViewerWindow(
         self._update_vtu_cut_label()
         self._update_anim_bar_state()
         self._update_legend_overlay()
+        if self._modal_overlay is not None:
+            self._modal_overlay.set_modal_text("", theme=self._legend_theme())
         cut_tag = (
             f" [ViewCut {self._vtu_ctrl.cut_state.axis.upper()}={self._vtu_ctrl.cut_state.fraction*100:.0f}%]"
             if self._vtu_ctrl.cut_state.enabled
@@ -1627,11 +1759,84 @@ class StructAIViewerWindow(
 
         self.set_clip_box(None)
 
+    def show_graphics_preferences_dialog(self) -> Any:
+        """Open ETABS-style Options -> Graphics Preferences dialog."""
+        from structai.viewer.preferences_dialog import GraphicsPreferencesDialog
+
+        dlg = GraphicsPreferencesDialog(
+            self._options,
+            on_apply=self._apply_graphics_preferences,
+            parent=self,
+        )
+        if not self._headless:
+            dlg.exec()
+        return dlg
+
+    def _apply_graphics_preferences(self, values: dict[str, Any]) -> None:
+        self._options.show_value_labels = bool(values.get("show_value_labels", True))
+        self._options.show_all_labels = bool(values.get("show_all_labels", True))
+        self._options.label_font_size = int(values.get("label_font_size", 10))
+        fam = str(values.get("label_font_family", "arial"))
+        if fam in ("arial", "courier", "times"):
+            self._options.label_font_family = fam  # type: ignore[assignment]
+        self._options.line_width = float(values.get("line_width", 4.5))
+        self._options.area_opacity = float(values.get("area_opacity", 0.55))
+        self._options.anti_aliasing = bool(values.get("anti_aliasing", True))
+        self._options.gradient_background = bool(values.get("gradient_background", True))
+        self._options.export_scale = max(1, min(4, int(values.get("export_scale", 2))))
+
+        self._updating_controls = True
+        try:
+            wp = self.workbench_panel
+            wp.line_width_spin.setValue(self._options.line_width)
+            wp.area_opacity_slider.setValue(int(round(self._options.area_opacity * 100.0)))
+            wp.show_all_labels_check.setChecked(self._options.show_all_labels)
+            wp.label_font_size_spin.setValue(self._options.label_font_size)
+            idx_fam = wp.label_font_family_combo.findData(self._options.label_font_family)
+            if idx_fam >= 0:
+                wp.label_font_family_combo.setCurrentIndex(idx_fam)
+            idx_sc = wp.export_scale_combo.findData(self._options.export_scale)
+            if idx_sc >= 0:
+                wp.export_scale_combo.setCurrentIndex(idx_sc)
+            if "show_value_labels" in self.toggle_actions:
+                self.toggle_actions["show_value_labels"].setChecked(self._options.show_value_labels)
+        finally:
+            self._updating_controls = False
+
+        if self._vtu_active_path is None:
+            self.refresh_scene()
+        self.log_message(
+            f"已应用图形首选项 (字号 {self._options.label_font_size}pt, 字体 {self._options.label_font_family}, 导出 {self._options.export_scale}x)."
+        )
+
+    def _on_reset_graphics_defaults(self) -> None:
+        defaults = DisplayOptions()
+        self._apply_graphics_preferences(
+            {
+                "show_value_labels": defaults.show_value_labels,
+                "show_all_labels": defaults.show_all_labels,
+                "label_font_size": defaults.label_font_size,
+                "label_font_family": defaults.label_font_family,
+                "line_width": defaults.line_width,
+                "area_opacity": defaults.area_opacity,
+                "anti_aliasing": defaults.anti_aliasing,
+                "gradient_background": defaults.gradient_background,
+                "export_scale": defaults.export_scale,
+            }
+        )
+
     def _on_style_controls_changed(self) -> None:
         if self._updating_controls:
             return
-        self._options.line_width = float(self.workbench_panel.line_width_spin.value())
-        self._options.area_opacity = float(self.workbench_panel.area_opacity_slider.value()) / 100.0
+        wp = self.workbench_panel
+        self._options.line_width = float(wp.line_width_spin.value())
+        self._options.area_opacity = float(wp.area_opacity_slider.value()) / 100.0
+        self._options.show_all_labels = bool(wp.show_all_labels_check.isChecked())
+        self._options.label_font_size = int(wp.label_font_size_spin.value())
+        fam = str(wp.label_font_family_combo.currentData() or "arial")
+        if fam in ("arial", "courier", "times"):
+            self._options.label_font_family = fam  # type: ignore[assignment]
+        self._options.export_scale = max(1, int(wp.export_scale_combo.currentData() or 2))
         if self._vtu_active_path is None:
             self.refresh_scene()
 

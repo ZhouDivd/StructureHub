@@ -187,4 +187,139 @@ def create_legend_overlay(parent: Any) -> Any:
     return _LegendWidget(parent)
 
 
-__all__ = ["create_legend_overlay", "overlay_available"]
+def create_modal_info_overlay(parent: Any) -> Any:
+    """Build a draggable floating card displaying modal period & translation/torsion factors."""
+    QtWidgets, _QtGui, QtCore = _qt()
+
+    class _ModalInfoWidget(QtWidgets.QFrame):
+        def __init__(self, host: Any) -> None:
+            super().__init__(host)
+            self._host = host
+            self.setObjectName("modalInfoOverlay")
+            self.setCursor(QtCore.Qt.CursorShape.OpenHandCursor)
+            self.setToolTip("左键拖动移动周期卡片，双击恢复默认位置 / Drag to move, double-click to reset")
+            self._theme = "light"
+            self._text = ""
+            self._custom_pos: tuple[int, int] | None = None
+            self._drag_offset: Any = None
+
+            layout = QtWidgets.QVBoxLayout(self)
+            layout.setContentsMargins(12, 8, 12, 8)
+            layout.setSpacing(2)
+            self._title_lbl = QtWidgets.QLabel("", self)
+            self._detail_lbl = QtWidgets.QLabel("", self)
+            layout.addWidget(self._title_lbl)
+            layout.addWidget(self._detail_lbl)
+            self._apply_theme("light")
+            self.hide()
+
+        def _apply_theme(self, theme: str) -> None:
+            self._theme = theme
+            if theme == "light":
+                self.setStyleSheet(
+                    "QFrame#modalInfoOverlay {"
+                    "  background-color: rgba(252, 253, 255, 240);"
+                    "  border: 1px solid #cbd5e1;"
+                    "  border-radius: 8px;"
+                    "}"
+                )
+                self._title_lbl.setStyleSheet(
+                    "background: transparent; color: #0f172a; font-weight: 700; font-size: 13px;"
+                )
+                self._detail_lbl.setStyleSheet(
+                    "background: transparent; color: #334155; font-size: 12px;"
+                )
+            else:
+                self.setStyleSheet(
+                    "QFrame#modalInfoOverlay {"
+                    "  background-color: rgba(17, 24, 39, 232);"
+                    "  border: 1px solid #334155;"
+                    "  border-radius: 8px;"
+                    "}"
+                )
+                self._title_lbl.setStyleSheet(
+                    "background: transparent; color: #f8fafc; font-weight: 700; font-size: 13px;"
+                )
+                self._detail_lbl.setStyleSheet(
+                    "background: transparent; color: #93c5fd; font-size: 12px;"
+                )
+
+        def set_modal_text(self, text: str, theme: str = "light") -> None:
+            self._text = (text or "").strip()
+            if not self._text:
+                self.hide()
+                return
+            self._apply_theme(theme)
+            if "|" in self._text:
+                head, tail = self._text.split("|", 1)
+                self._title_lbl.setText(head.strip())
+                self._detail_lbl.setText(tail.strip())
+                self._detail_lbl.setVisible(True)
+            else:
+                self._title_lbl.setText(self._text)
+                self._detail_lbl.setText("")
+                self._detail_lbl.setVisible(False)
+            self.adjustSize()
+            self.reposition_in_host()
+            self.show()
+            self.raise_()
+
+        def text(self) -> str:
+            return self._text
+
+        def reset_position(self) -> None:
+            self._custom_pos = None
+            self.reposition_in_host()
+
+        def reposition_in_host(self) -> None:
+            host = self.parentWidget() or self._host
+            if host is None:
+                return
+            hw, hh = max(1, int(host.width())), max(1, int(host.height()))
+            w, h = max(1, int(self.width())), max(1, int(self.height()))
+            if self._custom_pos is None:
+                # Top-left beside the orientation cube, clear of top-right legend card
+                x = min(max(12, 118), max(12, hw - w - 12))
+                y = 14
+            else:
+                x = max(4, min(int(self._custom_pos[0]), max(4, hw - w - 4)))
+                y = max(4, min(int(self._custom_pos[1]), max(4, hh - h - 4)))
+                self._custom_pos = (x, y)
+            self.move(x, y)
+
+        def mousePressEvent(self, event: Any) -> None:  # noqa: N802
+            if event.button() == QtCore.Qt.MouseButton.LeftButton:
+                self._drag_offset = event.position().toPoint()
+                self.setCursor(QtCore.Qt.CursorShape.ClosedHandCursor)
+                event.accept()
+                return
+            super().mousePressEvent(event)
+
+        def mouseMoveEvent(self, event: Any) -> None:  # noqa: N802
+            if self._drag_offset is not None and (event.buttons() & QtCore.Qt.MouseButton.LeftButton):
+                delta = event.position().toPoint() - self._drag_offset
+                self._custom_pos = (self.x() + delta.x(), self.y() + delta.y())
+                self.reposition_in_host()
+                event.accept()
+                return
+            super().mouseMoveEvent(event)
+
+        def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802
+            if event.button() == QtCore.Qt.MouseButton.LeftButton and self._drag_offset is not None:
+                self._drag_offset = None
+                self.setCursor(QtCore.Qt.CursorShape.OpenHandCursor)
+                event.accept()
+                return
+            super().mouseReleaseEvent(event)
+
+        def mouseDoubleClickEvent(self, event: Any) -> None:  # noqa: N802
+            if event.button() == QtCore.Qt.MouseButton.LeftButton:
+                self.reset_position()
+                event.accept()
+                return
+            super().mouseDoubleClickEvent(event)
+
+    return _ModalInfoWidget(parent)
+
+
+__all__ = ["create_legend_overlay", "create_modal_info_overlay", "overlay_available"]
