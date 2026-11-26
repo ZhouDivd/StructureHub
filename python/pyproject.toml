@@ -6,6 +6,11 @@ build-backend = "setuptools.build_meta"
 name = "structai"
 version = "1.0.0"
 description = "StructAI Hub core USM models, units, local axes, GB libraries, and runners."
+license = { text = "MIT" }
+authors = [
+    { name = "StructAI Hub Contributors" },
+]
+keywords = ["structural-engineering", "rhino", "grasshopper", "etabs", "abaqus", "vtk", "pyvista", "mcp"]
 requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.12",
@@ -31,6 +36,11 @@ report = [
 all = [
     "structai[viewer,report]",
 ]
+
+[project.urls]
+Homepage = "https://github.com/ZhouDivd/StructureHub"
+Repository = "https://github.com/ZhouDivd/StructureHub"
+Issues = "https://github.com/ZhouDivd/StructureHub/issues"
 
 [project.scripts]
 structai-mcp = "structai.mcp_server.__main__:main"

@@ -1,6 +1,26 @@
 # StructAI Hub
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![.NET](https://img.shields.io/badge/.NET-8.0%20%2F%2010.0-512BD4.svg)](StructAI.sln)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](python/pyproject.toml)
+
 以 **Rhino 9 / Grasshopper 1 (C#)** 为建模前端、**ETABS 22 (C# 强类型 OAPI)** 做整体结构分析与规范设计、**Abaqus 2025 (Python Headless)** 做关键节点壳/实体有限元细部分析、**PySide6 + VTK / PyVista** 做统一三维桌面后处理工作台、**Antigravity AI + MCP** 统一调度的跨软件结构工程中台。
+
+> **English Summary**: *StructAI Hub* is an open-source, cross-software structural engineering hub bridging **Rhino 9 / Grasshopper 1 (C#)**, **CSI ETABS 22 (OAPI)**, **Abaqus 2025 (Headless Shell/Solid `C3D8R` FEA)**, **GB Code Checking & Word/Markdown Reports**, and a **PySide6 + VTK/PyVista** desktop workbench via a single **Unified Structural Model (`schemas/usm.schema.json`, `kN-m-°C`)** and **MCP** orchestration.
+
+---
+
+## 效果展示 / Visual Showcase
+
+| 6 层框架-剪力墙结构变形云图（`WIND_X`） | 30m K6 单层球面网壳变形云图（单线云图叠加未变形线框） |
+| :---: | :---: |
+| ![6 层框剪变形云图](docs/images/wall_frame_6story_deformed.png) | ![30m K6 网壳变形云图](docs/images/dome_30m_deformed.png) |
+
+<p align="center">
+  <img src="docs/images/abaqus_solid_joint_view_cuts.png" alt="Abaqus 2025 C3D8R 实体节点与四向 View Cut 剖切云图" width="92%" />
+  <br />
+  <em>Abaqus 2025 全六面体实体单元（C3D8R）箱形柱-钢梁放坡加腋节点与 VTK 四向 View Cut 剖切云图（12 阶 Abaqus Rainbow）</em>
+</p>
 
 ---
 
@@ -28,12 +48,15 @@ StructAI Hub 采用 **“C# 强类型几何与 CSI 引擎层 + Python 有限元�
 ```text
 StructAI-Hub/
 ├─ StructAI.sln                             # .NET 解决方案
+├─ LICENSE                                  # MIT 开源协议
+├─ CONTRIBUTING.md                          # 贡献指南与离线测试说明
 ├─ README.md
 ├─ schemas/
 │  └─ usm.schema.json                       # 跨语言 USM JSON Schema 唯一事实源
 ├─ docs/
 │  ├─ PROJECT_PLAN.md                       # 分阶段开发计划与里程碑
 │  ├─ CONVENTIONS.md                        # 单位、全局/局部轴与求解安全约定
+│  ├─ images/                               # README 展示截图
 │  └─ adr/                                  # 架构决策记录
 ├─ dotnet/
 │  ├─ StructAI.Core/                        # net8.0: USM、单位、局部轴、国标库、平衡校验
@@ -184,3 +207,10 @@ render_abaqus_section_cuts(res.vtu_path, "output/abaqus_N00_1/view_cuts", backgr
 | **M3** | **Phase 3** | `structai.abaqus` 节点下传、壳/实体 `C3D8R` 无头模板、`.cae/.inp/.odb/.vtu` 导出与四向剖切云图 | 已完成 |
 | **M4** | **Phase 4** | `structai.codes` & `structai.report`（GB 50017 / GB 50011 / GB 50010 校核与 Word / Markdown 计算书） | 已完成 |
 | **M5** | **Phase 5 (v1.0+)** | `structai-mcp` 12 工具统一编排、ETABS 高级分析与设计回读（变截面/P-Δ/屈曲/温震/原生设计） | 已完成 |
+
+---
+
+## 参与贡献 & 开源协议
+
+- 欢迎提交 Issue 与 Pull Request，贡献流程与离线测试方式请见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+- 本项目基于 [MIT License](LICENSE) 开源。

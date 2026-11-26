@@ -18,6 +18,7 @@ from structai.viewer.state import CameraPreset, ColorBy, PickEvent, extract_grid
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SAMPLE_DOME = REPO_ROOT / "output" / "dome_30m_k6" / "dome_30m_k6_results.json"
+SAMPLE_SINGLE_BAY = REPO_ROOT / "output" / "single_bay_solid_test" / "single_bay_frame_results.json"
 
 
 @pytest.fixture(scope="module")
