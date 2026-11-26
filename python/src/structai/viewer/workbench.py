@@ -368,6 +368,43 @@ class ManualOpsPanel(QWidget):
         vtu_btn_row.addWidget(self.load_vtu_btn)
         vtu_btn_row.addWidget(self.exit_vtu_btn)
         vtu_layout.addLayout(vtu_btn_row)
+
+        # Interactive Abaqus-style View Cut controls
+        vtu_cut_row = QHBoxLayout()
+        self.vtu_cut_enable_check = QCheckBox("启用剖切 (View Cut)", vtu_group)
+        self.vtu_cut_invert_check = QCheckBox("反转 Flip", vtu_group)
+        self.vtu_deform_check = QCheckBox("显示变形", vtu_group)
+        self.vtu_deform_check.setChecked(False)
+        vtu_cut_row.addWidget(self.vtu_cut_enable_check)
+        vtu_cut_row.addWidget(self.vtu_cut_invert_check)
+        vtu_cut_row.addWidget(self.vtu_deform_check)
+        vtu_layout.addLayout(vtu_cut_row)
+
+        cut_form = QFormLayout()
+        self.vtu_cut_axis_combo = QComboBox(vtu_group)
+        for ax_key, ax_label in (
+            ("x", "X 平面 (YZ 纵剖)"),
+            ("y", "Y 平面 (XZ 纵剖)"),
+            ("z", "Z 平面 (XY 水平剖)"),
+        ):
+            self.vtu_cut_axis_combo.addItem(ax_label, ax_key)
+        cut_form.addRow("剖切面:", self.vtu_cut_axis_combo)
+
+        slider_row = QHBoxLayout()
+        self.vtu_cut_slider = QSlider(Qt.Orientation.Horizontal, vtu_group)
+        self.vtu_cut_slider.setRange(1, 99)
+        self.vtu_cut_slider.setValue(50)
+        self.vtu_cut_pos_label = QLabel("50%", vtu_group)
+        self.vtu_cut_pos_label.setMinimumWidth(88)
+        slider_row.addWidget(self.vtu_cut_slider, stretch=1)
+        slider_row.addWidget(self.vtu_cut_pos_label)
+        cut_form.addRow("剖切位置:", slider_row)
+        vtu_layout.addLayout(cut_form)
+
+        self.vtu_export_cuts_btn = QPushButton("离线导出四向剖切图 (Full + X/Y/Z)...", vtu_group)
+        self.vtu_export_cuts_btn.setEnabled(False)
+        vtu_layout.addWidget(self.vtu_export_cuts_btn)
+
         layout.addWidget(vtu_group)
 
         layout.addStretch(1)

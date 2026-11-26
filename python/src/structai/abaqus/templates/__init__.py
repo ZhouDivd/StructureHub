@@ -35,12 +35,16 @@ from abaqusConstants import (
     QUAD_DOMINATED,
     S3,
     S4R,
+    SIDE1,
     SIMPSON,
     SINGLE,
+    SPECIFIED,
     STANDARD,
     THREE_D,
     UNIFORM,
     WHOLE_SURFACE,
+    YAXIS,
+    YZPLANE,
 )
 import assembly
 import interaction
@@ -220,8 +224,8 @@ def _create_base_model(spec):
     m.StaticStep(
         name='LoadStep',
         previous='Initial',
-        initialInc=0.25,
-        maxNumInc=50,
+        initialInc=0.1,
+        maxNumInc=300,
         minInc=1e-5,
         maxInc=1.0,
         nlgeom=OFF,
@@ -375,6 +379,7 @@ def _submit_job(job_name, num_cpus):
     )
     job_obj = mdb.jobs[job_name]
     job_obj.writeInput(consistencyChecking=OFF)
+    mdb.saveAs(pathName=job_name + '.cae')
     job_obj.submit(consistencyChecking=OFF)
     job_obj.waitForCompletion()
 '''

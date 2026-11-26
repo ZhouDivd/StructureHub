@@ -80,6 +80,9 @@ class EditActionsMixin:
         return True
 
     def _selected_member_ids(self) -> list[str]:
+        selected = [oid for otype, oid in getattr(self, "_selected_objects", []) if otype == "member" and oid]
+        if selected:
+            return selected
         if self._last_pick is not None and self._last_pick.object_type == "member":
             return [self._last_pick.object_id]
         typed = self.workbench_panel.search_edit.text().strip() if hasattr(self, "workbench_panel") else ""
@@ -88,6 +91,9 @@ class EditActionsMixin:
         return []
 
     def _selected_node_ids(self) -> list[str]:
+        selected = [oid for otype, oid in getattr(self, "_selected_objects", []) if otype == "node" and oid]
+        if selected:
+            return selected
         if self._last_pick is not None and self._last_pick.object_type == "node":
             return [self._last_pick.object_id]
         typed = self.workbench_panel.search_edit.text().strip() if hasattr(self, "workbench_panel") else ""
@@ -95,32 +101,40 @@ class EditActionsMixin:
             return [typed]
         return []
 
+    def _selected_area_ids(self) -> list[str]:
+        selected = [oid for otype, oid in getattr(self, "_selected_objects", []) if otype == "area" and oid]
+        if selected:
+            return selected
+        if self._last_pick is not None and self._last_pick.object_type == "area":
+            return [self._last_pick.object_id]
+        return []
+
     def isolate_selected(self) -> SceneBuildResult | None:
-        """Show only the currently selected member or area."""
-        if self._last_pick is None or self._last_pick.object_type not in ("member", "area"):
+        """Show only the currently selected member(s) and/or area(s)."""
+        mids = self._selected_member_ids()
+        aids = self._selected_area_ids()
+        if not mids and not aids:
             return None
-        if self._last_pick.object_type == "member":
-            self._filter.member_ids = [self._last_pick.object_id]
-            self._filter.area_ids = ["__NONE__"]
-        else:
-            self._filter.area_ids = [self._last_pick.object_id]
-            self._filter.member_ids = ["__NONE__"]
-        self.log_message(f"Isolated {self._last_pick.object_type} '{self._last_pick.object_id}'.")
-        return self.refresh_scene()
+        self._filter.member_ids = list(mids) if mids else ["__NONE__"]
+        self._filter.area_ids = list(aids) if aids else ["__NONE__"]
+        self.log_message(f"Isolated {len(mids)} member(s), {len(aids)} area(s).")
+        return self.refresh_scene(reset_camera=True)
 
     def hide_selected(self) -> SceneBuildResult | None:
-        """Hide the currently selected member or area from the viewport."""
-        if self._last_pick is None or self._last_pick.object_type not in ("member", "area"):
+        """Hide all currently selected member(s) and/or area(s) from the viewport."""
+        mids = self._selected_member_ids()
+        aids = self._selected_area_ids()
+        if not mids and not aids:
             return None
-        if self._last_pick.object_type == "member":
-            if self._last_pick.object_id not in self._filter.hidden_member_ids:
-                self._filter.hidden_member_ids.append(self._last_pick.object_id)
-        else:
-            if self._last_pick.object_id not in self._filter.hidden_area_ids:
-                self._filter.hidden_area_ids.append(self._last_pick.object_id)
-        self.log_message(f"Hid {self._last_pick.object_type} '{self._last_pick.object_id}'.")
-        self.handle_pick_event(PickEvent())
-        return self.refresh_scene()
+        for mid in mids:
+            if mid not in self._filter.hidden_member_ids:
+                self._filter.hidden_member_ids.append(mid)
+        for aid in aids:
+            if aid not in self._filter.hidden_area_ids:
+                self._filter.hidden_area_ids.append(aid)
+        self.log_message(f"Hid {len(mids)} member(s), {len(aids)} area(s).")
+        self.clear_selection()
+        return self.refresh_scene(reset_camera=False)
 
     def show_all_objects(self) -> SceneBuildResult | None:
         """Clear isolation, hidden lists, and clip box to restore full visibility."""
@@ -202,11 +216,13 @@ class EditActionsMixin:
         if self.edit_session is None:
             return False
         targets = [node_id] if node_id is not None else self._selected_node_ids()
-        if not targets or not targets[0]:
+        targets = [t for t in targets if t]
+        if not targets:
             self.log_message("No node selected for point load assignment.")
             return False
-        self.edit_session.add_point_load(targets[0], pattern, forces)
-        self._sync_after_model_edit(f"Applied point load ({pattern}) on node '{targets[0]}'.")
+        for nid in targets:
+            self.edit_session.add_point_load(nid, pattern, forces)
+        self._sync_after_model_edit(f"Applied point load ({pattern}) on {len(targets)} node(s).")
         return True
 
     def undo_edit(self) -> bool:
@@ -275,9 +291,9 @@ class EditActionsMixin:
         if not targets:
             self.log_message("No node selected to clear loads.")
             return
-        removed = self.edit_session.clear_node_loads(targets[0])
-        if removed > 0:
-            self._sync_after_model_edit(f"Cleared {removed} load(s) on '{targets[0]}'.")
+        total_removed = sum(self.edit_session.clear_node_loads(nid) for nid in targets)
+        if total_removed > 0:
+            self._sync_after_model_edit(f"Cleared {total_removed} load(s) on {len(targets)} node(s).")
 
     def move_selected_node(
         self,
@@ -322,16 +338,20 @@ class EditActionsMixin:
         return mid
 
     def split_selected_member(self, segments: int = 2, *, member_id: str | None = None) -> list[str]:
-        """Split selected or explicit member into ``segments`` equal segments."""
+        """Split selected or explicit member(s) into ``segments`` equal segments."""
         if self.edit_session is None:
             return []
         targets = [member_id] if member_id is not None else self._selected_member_ids()
-        if not targets or not targets[0]:
+        targets = [t for t in targets if t]
+        if not targets:
             self.log_message("No member selected to split.")
             return []
-        new_ids = self.edit_session.split_member(targets[0], segments=segments)
+        new_ids: list[str] = []
+        for mid in targets:
+            new_ids.extend(self.edit_session.split_member(mid, segments=segments))
+        self.clear_selection()
         self._sync_after_model_edit(
-            f"Split member '{targets[0]}' into {len(new_ids)} segments: {', '.join(new_ids)}."
+            f"Split {len(targets)} member(s) into {len(new_ids)} segments."
         )
         return new_ids
 
@@ -345,7 +365,7 @@ class EditActionsMixin:
             return 0
         count = self.edit_session.delete_members(targets)
         if count > 0:
-            self._selected_object = None
+            self.clear_selection()
             self._sync_after_model_edit(f"Deleted {count} member(s).")
         return count
 
@@ -359,7 +379,7 @@ class EditActionsMixin:
             return 0
         count = self.edit_session.delete_nodes(targets)
         if count > 0:
-            self._selected_object = None
+            self.clear_selection()
             self._sync_after_model_edit(f"Deleted {count} node(s).")
         return count
 

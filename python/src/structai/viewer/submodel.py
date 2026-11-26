@@ -29,18 +29,94 @@ from structai.viewer.state import (
     resolve_background_color,
 )
 
-_SUBMODEL_SCALAR_MAP: dict[str, tuple[str, str]] = {
-    "Mises_MPa": ("turbo", "Mises (MPa)"),
-    "PEEQ": ("plasma", "PEEQ"),
-    "U_mag_mm": ("viridis", "Disp (mm)"),
+from matplotlib.colors import ListedColormap
+
+# Authentic Abaqus CAE 12-band discrete Rainbow spectrum (blue -> cyan -> green -> yellow -> orange -> red).
+ABAQUS_RAINBOW_HEX: tuple[str, ...] = (
+    "#0000ff",
+    "#005cff",
+    "#00b8ff",
+    "#00ffe0",
+    "#00ff80",
+    "#00ff00",
+    "#80ff00",
+    "#ffff00",
+    "#ffb800",
+    "#ff6e00",
+    "#ff2400",
+    "#ff0000",
+)
+ABAQUS_RAINBOW_CMAP = ListedColormap(ABAQUS_RAINBOW_HEX, name="abaqus_rainbow")
+
+_SUBMODEL_SCALAR_MAP: dict[str, tuple[Any, str]] = {
+    "Mises_MPa": (ABAQUS_RAINBOW_CMAP, "S, Mises (MPa)"),
+    "PEEQ": (ABAQUS_RAINBOW_CMAP, "PEEQ"),
+    "U_mag_mm": (ABAQUS_RAINBOW_CMAP, "U, Magnitude (mm)"),
 }
 
-# Chinese legend titles for the Abaqus scalars, keyed by scalar name.
+# English/international legend titles for the Abaqus scalars, keyed by scalar name.
 _SUBMODEL_LEGEND_LABELS: dict[str, tuple[str, str]] = {
-    "Mises_MPa": ("Mises 应力", "MPa"),
-    "PEEQ": ("等效塑性应变", ""),
-    "U_mag_mm": ("位移幅值", "mm"),
+    "Mises_MPa": ("S, Mises", "MPa"),
+    "PEEQ": ("PEEQ", ""),
+    "U_mag_mm": ("U, Mag", "mm"),
 }
+
+_AXIS_NORMALS: dict[str, tuple[float, float, float]] = {
+    "x": (1.0, 0.0, 0.0),
+    "y": (0.0, 1.0, 0.0),
+    "z": (0.0, 0.0, 1.0),
+}
+
+
+def clip_submodel_mesh(
+    mesh: pv.DataSet,
+    *,
+    axis: str | None = None,
+    fraction: float = 0.5,
+    invert: bool = False,
+    normal: tuple[float, float, float] | None = None,
+    origin: tuple[float, float, float] | None = None,
+) -> tuple[pv.DataSet, tuple[float, float, float] | None]:
+    """Slice ``mesh`` with an Abaqus-style View Cut plane and return ``(clipped_mesh, cut_origin)``.
+
+    When neither ``axis`` nor ``normal`` is provided, returns ``(mesh, None)`` unchanged.
+    """
+    if axis is None and normal is None:
+        return mesh, None
+    if getattr(mesh, "n_points", 0) == 0:
+        return mesh, None
+
+    xmin, xmax, ymin, ymax, zmin, zmax = (float(v) for v in mesh.bounds)
+    cx, cy, cz = 0.5 * (xmin + xmax), 0.5 * (ymin + ymax), 0.5 * (zmin + zmax)
+
+    frac = max(0.01, min(0.99, float(fraction)))
+    if normal is not None:
+        cut_normal = tuple(float(v) for v in normal)
+        cut_origin = tuple(float(v) for v in origin) if origin is not None else (cx, cy, cz)
+    else:
+        ax_key = str(axis or "x").strip().lower()
+        if ax_key not in _AXIS_NORMALS:
+            raise ValueError(f"Unsupported clip axis '{axis}'. Expected 'x', 'y', or 'z'.")
+        cut_normal = _AXIS_NORMALS[ax_key]
+        if origin is not None:
+            cut_origin = tuple(float(v) for v in origin)
+        elif ax_key == "x":
+            x_cut = xmin + frac * (xmax - xmin)
+            if abs(frac - 0.5) < 1e-6:
+                x_cut += 0.5 if invert else -0.5  # keep coplanar X=0 beam web intact on the retained side
+            cut_origin = (x_cut, cy, cz)
+        elif ax_key == "y":
+            y_cut = ymin + frac * (ymax - ymin)
+            if abs(frac - 0.5) < 1e-6:
+                y_cut += 0.5 if invert else -0.5
+            cut_origin = (cx, y_cut, cz)
+        else:
+            cut_origin = (cx, cy, zmin + frac * (zmax - zmin))
+
+    clipped = mesh.clip(normal=cut_normal, origin=cut_origin, invert=bool(invert))
+    if getattr(clipped, "n_points", 0) == 0:
+        return mesh, cut_origin
+    return clipped, cut_origin
 
 
 def load_vtu_mesh(vtu_path: str | Path) -> pv.UnstructuredGrid | pv.DataSet:
@@ -125,52 +201,77 @@ def _populate_submodel_plotter(
     scalar: str,
     deform_scale: float | None,
     background_color: str,
+    clip_axis: str | None = None,
+    clip_fraction: float = 0.5,
+    clip_invert: bool = False,
+    clip_normal: tuple[float, float, float] | None = None,
+    clip_origin: tuple[float, float, float] | None = None,
+    n_colors: int = 12,
+    edge_width: float = 0.45,
 ) -> Any:
-    """Populate the plotter and return the legend spec for the shaded scalar."""
+    """Populate the plotter with Abaqus-style 12-band contours and optional View Cut clipping."""
     bg_hex = resolve_background_color(background_color)
     light_bg = is_light_background(bg_hex)
     plotter.set_background(bg_hex)
 
     warped = _warp_submodel(mesh, deform_scale=deform_scale)
-    edge_color = "#475569" if light_bg else "#1e293b"
+    display_mesh, _cut_origin = clip_submodel_mesh(
+        warped,
+        axis=clip_axis,
+        fraction=clip_fraction,
+        invert=clip_invert,
+        normal=clip_normal,
+        origin=clip_origin,
+    )
+    # Compute colour limits from the visible (clipped) mesh so the legend reflects the active cut.
+    clim = _compute_scalar_clim(display_mesh, scalar)
+    edge_color = "#1e293b" if light_bg else "#0f172a"
 
-    has_scalar = scalar in warped.point_data or scalar in warped.cell_data
+    has_scalar = scalar in display_mesh.point_data or scalar in display_mesh.cell_data
+    legend_spec: Any = None
     if has_scalar:
-        cmap = _SUBMODEL_SCALAR_MAP.get(scalar, ("turbo", scalar))[0]
+        cmap = _SUBMODEL_SCALAR_MAP.get(scalar, (ABAQUS_RAINBOW_CMAP, scalar))[0]
         bar_title = _ascii_title(scalar)
-        clim = _compute_scalar_clim(warped, scalar)
         plotter.add_mesh(
-            warped,
+            display_mesh,
             scalars=scalar,
             cmap=cmap,
+            n_colors=max(2, int(n_colors)),
             clim=clim,
             show_edges=True,
             edge_color=edge_color,
+            line_width=float(edge_width),
+            smooth_shading=True,
+            specular=0.22,
+            specular_power=24.0,
+            ambient=0.28,
+            diffuse=0.72,
             show_scalar_bar=False,
             name="abaqus_submodel",
         )
         if clim is not None:
             title, unit = _SUBMODEL_LEGEND_LABELS.get(scalar, (bar_title, ""))
-            return build_continuous_spec(
+            legend_spec = build_continuous_spec(
                 title=title,
                 unit=unit,
                 vmin=float(clim[0]),
                 vmax=float(clim[1]),
                 cmap=cmap,
             )
-        return None
     else:
         plotter.add_mesh(
-            warped,
+            display_mesh,
             color="#94a3b8" if light_bg else "#64748b",
             show_edges=True,
             edge_color=edge_color,
+            line_width=float(edge_width),
+            smooth_shading=True,
             name="abaqus_submodel",
         )
 
     plotter.add_axes()
     apply_camera_preset(plotter, CameraPreset.ISO, warped.bounds)
-    return None
+    return legend_spec
 
 
 def render_abaqus_joint_snapshot(
@@ -184,8 +285,14 @@ def render_abaqus_joint_snapshot(
     height: int = 900,
     title: str = "",
     subtitle: str = "",
+    clip_axis: str | None = None,
+    clip_fraction: float = 0.5,
+    clip_invert: bool = False,
+    clip_normal: tuple[float, float, float] | None = None,
+    clip_origin: tuple[float, float, float] | None = None,
+    n_colors: int = 12,
 ) -> Path:
-    """Render an offscreen PNG snapshot of an Abaqus 2025 submodel ``.vtu`` mesh."""
+    """Render an offscreen Abaqus-style PNG snapshot (with optional View Cut plane) of a ``.vtu`` mesh."""
     bg_hex = resolve_background_color(background_color)
     light_bg = is_light_background(bg_hex)
     mesh = load_vtu_mesh(vtu_path)
@@ -201,6 +308,12 @@ def render_abaqus_joint_snapshot(
             scalar=scalar,
             deform_scale=deform_scale,
             background_color=bg_hex,
+            clip_axis=clip_axis,
+            clip_fraction=clip_fraction,
+            clip_invert=clip_invert,
+            clip_normal=clip_normal,
+            clip_origin=clip_origin,
+            n_colors=n_colors,
         )
         img = plotter.screenshot(return_img=True)
     finally:
@@ -225,6 +338,95 @@ def render_abaqus_joint_snapshot(
 
     Image.fromarray(img).save(out)
     return out
+
+
+def render_abaqus_section_cuts(
+    vtu_path: str | Path,
+    output_dir: str | Path,
+    *,
+    scalar: str = "Mises_MPa",
+    deform_scale: float | None = 0.0,
+    background_color: str = "white",
+    fraction: float = 0.5,
+    title_prefix: str = "",
+    panel_size: tuple[int, int] = (900, 680),
+    n_colors: int = 12,
+) -> dict[str, Path]:
+    """Export full view, X/Y/Z mid-plane View Cuts, and a combined 2x2 section-cut summary sheet."""
+    vtu = Path(vtu_path)
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = vtu.stem
+    bg_hex = resolve_background_color(background_color)
+    light_bg = is_light_background(bg_hex)
+    mesh = load_vtu_mesh(vtu)
+    pw, ph = int(panel_size[0]), int(panel_size[1])
+
+    specs: list[tuple[str, str | None, str]] = [
+        ("full", None, "完整模型 / Full Model"),
+        ("cut_x", "x", f"X 剖切面 / X-Cut ({fraction * 100:.0f}%)"),
+        ("cut_y", "y", f"Y 剖切面 / Y-Cut ({fraction * 100:.0f}%)"),
+        ("cut_z", "z", f"Z 水平剖切 / Z-Cut ({fraction * 100:.0f}%)"),
+    ]
+
+    paths: dict[str, Path] = {}
+    tiles: list[np.ndarray] = []
+    for idx, (key, axis, footer_label) in enumerate(specs):
+        plotter = pv.Plotter(off_screen=True, window_size=(pw, ph))
+        try:
+            legend_spec = _populate_submodel_plotter(
+                plotter,
+                mesh,
+                scalar=scalar,
+                deform_scale=deform_scale,
+                background_color=bg_hex,
+                clip_axis=axis,
+                clip_fraction=fraction,
+                n_colors=n_colors,
+            )
+            tile = plotter.screenshot(return_img=True)
+        finally:
+            plotter.close()
+
+        tile = draw_legend_pil(
+            tile,
+            legend_spec,
+            theme="light" if light_bg else "dark",
+            position="top-right",
+            top_inset=88 if (title_prefix and idx < 2) else 18,
+            bottom_inset=48,
+        )
+        tile_with_footer = overlay_chinese_banner(
+            tile,
+            footer=footer_label,
+            light_theme=light_bg,
+        )
+        tiles.append(tile_with_footer)
+
+        single_path = out_dir / f"{stem}_{scalar}_{key}.png"
+        single_img = tile_with_footer
+        if title_prefix:
+            single_img = overlay_chinese_banner(
+                single_img,
+                title=f"{title_prefix} — {footer_label}",
+                light_theme=light_bg,
+            )
+        Image.fromarray(single_img).save(single_path)
+        paths[key] = single_path
+
+    top_row = np.concatenate([tiles[0], tiles[1]], axis=1)
+    bot_row = np.concatenate([tiles[2], tiles[3]], axis=1)
+    grid_img = np.concatenate([top_row, bot_row], axis=0)
+    if title_prefix:
+        grid_img = overlay_chinese_banner(
+            grid_img,
+            title=f"{title_prefix} — View Cut 四向剖切云图 ({scalar})",
+            light_theme=light_bg,
+        )
+    sheet_path = out_dir / f"{stem}_{scalar}_view_cuts_2x2.png"
+    Image.fromarray(grid_img).save(sheet_path)
+    paths["sheet_2x2"] = sheet_path
+    return paths
 
 
 def _load_callout_font(size: int = 16) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -469,7 +671,7 @@ def render_global_local_comparison(
         submodel_legend,
         theme="light" if light_bg else "dark",
         position="top-right",
-        top_inset=18,
+        top_inset=88 if title else 18,
         bottom_inset=48,
     )
     right_img = overlay_chinese_banner(
@@ -493,7 +695,11 @@ def render_global_local_comparison(
 
 
 __all__ = [
+    "ABAQUS_RAINBOW_CMAP",
+    "ABAQUS_RAINBOW_HEX",
+    "clip_submodel_mesh",
     "load_vtu_mesh",
     "render_abaqus_joint_snapshot",
+    "render_abaqus_section_cuts",
     "render_global_local_comparison",
 ]

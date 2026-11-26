@@ -32,6 +32,7 @@ public sealed class EtabsRunner : ICsiAdapter
         public Dictionary<string, string> MemberToEtabs { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, string> AreaToEtabs { get; } = new(StringComparer.Ordinal);
         public List<string> ModalCases { get; } = new();
+        public List<string> BucklingCases { get; } = new();
     }
 
     public string Push(UsmModel model, string edbOutputPath, bool keepOpen = false)
@@ -273,6 +274,10 @@ public sealed class EtabsRunner : ICsiAdapter
         ConfigureCombinations(sap, model, mapping.PatMap);
         mapping.ModalCases.AddRange(FindModalCases(sap));
 
+        ConfigurePDelta(sap, model, mapping);
+        ConfigureBuckling(sap, model, mapping);
+        mapping.BucklingCases.AddRange(FindBucklingCases(sap));
+
         return mapping;
     }
 
@@ -283,6 +288,7 @@ public sealed class EtabsRunner : ICsiAdapter
         ReconcileMemberNames(sap, baseModel, mapping.MemberToEtabs);
         ReconcileLoadPatterns(sap, baseModel, mapping.PatMap);
         mapping.ModalCases.AddRange(FindModalCases(sap));
+        mapping.BucklingCases.AddRange(FindBucklingCases(sap));
         return mapping;
     }
 
@@ -407,6 +413,54 @@ public sealed class EtabsRunner : ICsiAdapter
                     CheckRet(
                         sap.PropFrame.SetTube_1(sec.Id, sec.MaterialId, h, b, tf, tw, radius, -1, string.Empty, string.Empty),
                         $"SetTube_1({sec.Id})");
+                    break;
+                }
+                case "tapered":
+                {
+                    double hi = sec.Dims.GetValueOrDefault("h_i", sec.Dims.GetValueOrDefault("h", 0.5));
+                    double hj = sec.Dims.GetValueOrDefault("h_j", hi);
+                    double tf = sec.Dims.GetValueOrDefault("tf", 0.0);
+                    double tw = sec.Dims.GetValueOrDefault("tw", 0.0);
+                    string startName = $"{sec.Id}__I";
+                    string endName = $"{sec.Id}__J";
+                    if (tf > 0.0 && tw > 0.0)
+                    {
+                        double bfi = sec.Dims.GetValueOrDefault("bf_i", sec.Dims.GetValueOrDefault("bf", sec.Dims.GetValueOrDefault("b", 0.25)));
+                        double bfj = sec.Dims.GetValueOrDefault("bf_j", bfi);
+                        double bfbi = sec.Dims.GetValueOrDefault("bfb_i", sec.Dims.GetValueOrDefault("bfb", bfi));
+                        double bfbj = sec.Dims.GetValueOrDefault("bfb_j", sec.Dims.GetValueOrDefault("bfb", bfj));
+                        double tfb = sec.Dims.GetValueOrDefault("tfb", tf);
+                        CheckRet(
+                            sap.PropFrame.SetISection(startName, sec.MaterialId, hi, bfi, tf, tw, bfbi, tfb, -1, string.Empty, string.Empty),
+                            $"SetISection({startName})");
+                        CheckRet(
+                            sap.PropFrame.SetISection(endName, sec.MaterialId, hj, bfj, tf, tw, bfbj, tfb, -1, string.Empty, string.Empty),
+                            $"SetISection({endName})");
+                    }
+                    else
+                    {
+                        double bi = sec.Dims.GetValueOrDefault("b_i", sec.Dims.GetValueOrDefault("b", sec.Dims.GetValueOrDefault("bf", 0.3)));
+                        double bj = sec.Dims.GetValueOrDefault("b_j", bi);
+                        CheckRet(
+                            sap.PropFrame.SetRectangle(startName, sec.MaterialId, hi, bi, -1, string.Empty, string.Empty),
+                            $"SetRectangle({startName})");
+                        CheckRet(
+                            sap.PropFrame.SetRectangle(endName, sec.MaterialId, hj, bj, -1, string.Empty, string.Empty),
+                            $"SetRectangle({endName})");
+                    }
+                    int ei33Var = (int)Math.Clamp(Math.Round(sec.Dims.GetValueOrDefault("ei33_var", 3.0)), 1.0, 3.0);
+                    int ei22Var = (int)Math.Clamp(Math.Round(sec.Dims.GetValueOrDefault("ei22_var", 1.0)), 1.0, 3.0);
+                    string[] startSecs = new[] { startName };
+                    string[] endSecs = new[] { endName };
+                    double[] lengths = new[] { 1.0 };
+                    int[] myTypes = new[] { 1 }; // 1 = Variable (Relative length)
+                    int[] ei33 = new[] { ei33Var };
+                    int[] ei22 = new[] { ei22Var };
+                    CheckRet(
+                        sap.PropFrame.SetNonPrismatic(
+                            sec.Id, 1, ref startSecs, ref endSecs, ref lengths, ref myTypes, ref ei33, ref ei22,
+                            -1, string.Empty, string.Empty),
+                        $"SetNonPrismatic({sec.Id})");
                     break;
                 }
                 case "slab":
@@ -886,6 +940,249 @@ public sealed class EtabsRunner : ICsiAdapter
         }
     }
 
+    private static List<string> FindBucklingCases(cSapModel sap)
+    {
+        int n = 0;
+        string[] names = Array.Empty<string>();
+        int ret = sap.LoadCases.GetNameList(ref n, ref names, eLoadCaseType.Buckling);
+        if (ret != 0 || n == 0)
+        {
+            return new List<string>();
+        }
+        return names.Take(n).ToList();
+    }
+
+    private static (string[] Types, string[] Names, double[] Factors) ResolvePatternFactors(
+        UsmModel model,
+        Dictionary<string, string> patMap,
+        Dictionary<string, double>? requestedFactors,
+        double defaultDeadFactor,
+        double defaultLiveFactor)
+    {
+        var types = new List<string>();
+        var names = new List<string>();
+        var factors = new List<double>();
+
+        if (requestedFactors != null && requestedFactors.Count > 0)
+        {
+            foreach (KeyValuePair<string, double> kv in requestedFactors)
+            {
+                if (Math.Abs(kv.Value) < 1e-12)
+                {
+                    continue;
+                }
+                if (patMap.TryGetValue(kv.Key, out string? etabsPat))
+                {
+                    types.Add("Load");
+                    names.Add(etabsPat);
+                    factors.Add(kv.Value);
+                }
+            }
+        }
+
+        if (names.Count == 0)
+        {
+            foreach (UsmLoadPattern pat in model.LoadPatterns)
+            {
+                if (!patMap.TryGetValue(pat.Id, out string? etabsPat))
+                {
+                    continue;
+                }
+                string pType = pat.Type.Trim().ToLowerInvariant();
+                if (pType == "dead" && Math.Abs(defaultDeadFactor) > 1e-12)
+                {
+                    types.Add("Load");
+                    names.Add(etabsPat);
+                    factors.Add(defaultDeadFactor);
+                }
+                else if (pType == "live" && Math.Abs(defaultLiveFactor) > 1e-12)
+                {
+                    types.Add("Load");
+                    names.Add(etabsPat);
+                    factors.Add(defaultLiveFactor);
+                }
+            }
+        }
+
+        return (types.ToArray(), names.ToArray(), factors.ToArray());
+    }
+
+    private static void ConfigurePDelta(
+        cSapModel sap,
+        UsmModel model,
+        EtabsSessionMapping mapping)
+    {
+        AnalysisOptions? opts = model.AnalysisOptions;
+        if (opts == null || !opts.PDelta)
+        {
+            return;
+        }
+
+        const string pDeltaCase = "PDELTA_GRAV";
+        (string[] loadTypes, string[] loadNames, double[] sfs) = ResolvePatternFactors(
+            model, mapping.PatMap, opts.PDeltaFactors, 1.2, 0.5);
+        if (loadNames.Length == 0)
+        {
+            return;
+        }
+
+        CheckRet(sap.LoadCases.StaticNonlinear.SetCase(pDeltaCase), $"StaticNonlinear.SetCase({pDeltaCase})");
+        int nlGeomType = opts.PDeltaLargeDisp ? 2 : 1; // 1 = P-Delta, 2 = P-Delta + Large Displacements
+        CheckRet(
+            sap.LoadCases.StaticNonlinear.SetGeometricNonlinearity(pDeltaCase, nlGeomType),
+            $"StaticNonlinear.SetGeometricNonlinearity({pDeltaCase}, {nlGeomType})");
+        CheckRet(
+            sap.LoadCases.StaticNonlinear.SetLoads(pDeltaCase, loadNames.Length, ref loadTypes, ref loadNames, ref sfs),
+            $"StaticNonlinear.SetLoads({pDeltaCase})");
+
+        // Chain linear static load cases and modal eigen cases off the P-Delta gravity stiffness state.
+        int nLinear = 0;
+        string[] linearCases = Array.Empty<string>();
+        if (sap.LoadCases.GetNameList(ref nLinear, ref linearCases, eLoadCaseType.LinearStatic) == 0 && nLinear > 0)
+        {
+            for (int i = 0; i < nLinear; i++)
+            {
+                try
+                {
+                    sap.LoadCases.StaticLinear.SetInitialCase(linearCases[i], pDeltaCase);
+                }
+                catch
+                {
+                    // Non-fatal if a specific linear case cannot chain initial stiffness.
+                }
+            }
+        }
+
+        foreach (string modalCase in mapping.ModalCases)
+        {
+            try
+            {
+                sap.LoadCases.ModalEigen.SetInitialCase(modalCase, pDeltaCase);
+            }
+            catch
+            {
+                // Non-fatal if modal case is Ritz or unsupported.
+            }
+        }
+    }
+
+    private static void ConfigureBuckling(
+        cSapModel sap,
+        UsmModel model,
+        EtabsSessionMapping mapping)
+    {
+        AnalysisOptions? opts = model.AnalysisOptions;
+        if (opts == null || !opts.Buckling)
+        {
+            return;
+        }
+
+        (string[] _, string[] loadNames, double[] sfs) = ResolvePatternFactors(
+            model, mapping.PatMap, opts.BucklingFactors, 1.0, 1.0);
+        if (loadNames.Length == 0)
+        {
+            return;
+        }
+
+        int nModes = Math.Max(1, opts.BucklingModes);
+        const string bucklingCase = "BUCKLING";
+
+        try
+        {
+            int nTables = 0;
+            string[] tableKeys = Array.Empty<string>();
+            string[] tableNames = Array.Empty<string>();
+            int[] importTypes = Array.Empty<int>();
+            bool[] isEmpty = Array.Empty<bool>();
+            if (sap.DatabaseTables.GetAllTables(ref nTables, ref tableKeys, ref tableNames, ref importTypes, ref isEmpty) != 0 || nTables == 0)
+            {
+                return;
+            }
+
+            string? bucklingTableKey = null;
+            for (int i = 0; i < nTables; i++)
+            {
+                if (tableKeys[i].Contains("Buckling", StringComparison.OrdinalIgnoreCase)
+                    && tableKeys[i].Contains("Load Case", StringComparison.OrdinalIgnoreCase))
+                {
+                    bucklingTableKey = tableKeys[i];
+                    break;
+                }
+            }
+
+            if (string.IsNullOrEmpty(bucklingTableKey))
+            {
+                return;
+            }
+
+            int tableVersion = 0;
+            int numFields = 0;
+            string[] fieldKeys = Array.Empty<string>();
+            string[] fieldNames = Array.Empty<string>();
+            string[] descriptions = Array.Empty<string>();
+            string[] units = Array.Empty<string>();
+            bool[] isImportable = Array.Empty<bool>();
+            if (sap.DatabaseTables.GetAllFieldsInTable(
+                bucklingTableKey, ref tableVersion, ref numFields, ref fieldKeys, ref fieldNames,
+                ref descriptions, ref units, ref isImportable) != 0 || numFields == 0)
+            {
+                return;
+            }
+
+            var fields = fieldKeys.Take(numFields).ToArray();
+            var rows = new List<string>();
+            for (int r = 0; r < loadNames.Length; r++)
+            {
+                for (int c = 0; c < fields.Length; c++)
+                {
+                    string fk = fields[c];
+                    if (fk.Equals("Name", StringComparison.OrdinalIgnoreCase) || fk.Equals("Case", StringComparison.OrdinalIgnoreCase))
+                    {
+                        rows.Add(bucklingCase);
+                    }
+                    else if (fk.Contains("NumModes", StringComparison.OrdinalIgnoreCase) || fk.Contains("Modes", StringComparison.OrdinalIgnoreCase))
+                    {
+                        rows.Add(r == 0 ? nModes.ToString(System.Globalization.CultureInfo.InvariantCulture) : string.Empty);
+                    }
+                    else if (fk.Contains("LoadType", StringComparison.OrdinalIgnoreCase))
+                    {
+                        rows.Add("Load pattern");
+                    }
+                    else if (fk.Contains("LoadName", StringComparison.OrdinalIgnoreCase))
+                    {
+                        rows.Add(loadNames[r]);
+                    }
+                    else if (fk.Contains("LoadSF", StringComparison.OrdinalIgnoreCase) || fk.Contains("SF", StringComparison.OrdinalIgnoreCase))
+                    {
+                        rows.Add(sfs[r].ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    }
+                    else if (fk.Contains("Initial", StringComparison.OrdinalIgnoreCase))
+                    {
+                        rows.Add(r == 0 ? "Zero" : string.Empty);
+                    }
+                    else
+                    {
+                        rows.Add(string.Empty);
+                    }
+                }
+            }
+
+            string[] tableData = rows.ToArray();
+            int setRet = sap.DatabaseTables.SetTableForEditingArray(
+                bucklingTableKey, ref tableVersion, ref fields, loadNames.Length, ref tableData);
+            if (setRet == 0)
+            {
+                int nFatal = 0, nErr = 0, nWarn = 0, nInfo = 0;
+                string importLog = string.Empty;
+                sap.DatabaseTables.ApplyEditedTables(true, ref nFatal, ref nErr, ref nWarn, ref nInfo, ref importLog);
+            }
+        }
+        catch
+        {
+            // Non-fatal: some ETABS licenses/versions omit the interactive buckling table.
+        }
+    }
+
     private static List<string> FindModalCases(cSapModel sap)
     {
         int n = 0;
@@ -1100,7 +1397,330 @@ public sealed class EtabsRunner : ICsiAdapter
             }
         }
 
+        // 6. Eigenvalue buckling factors (when any buckling load case exists and finished)
+        List<string> finishedBucklingCases = FilterFinishedModalCases(sap, mapping.BucklingCases);
+        if (finishedBucklingCases.Count > 0)
+        {
+            CheckRet(sap.Results.Setup.DeselectAllCasesAndCombosForOutput(), "DeselectAllCasesAndCombosForOutput (buckling)");
+            foreach (string bCase in finishedBucklingCases)
+            {
+                sap.Results.Setup.SetCaseSelectedForOutput(bCase, true);
+            }
+
+            int nRes = 0;
+            string[] lc = Array.Empty<string>();
+            string[] st = Array.Empty<string>();
+            double[] sn = Array.Empty<double>();
+            double[] factor = Array.Empty<double>();
+            if (sap.Results.BucklingFactor(ref nRes, ref lc, ref st, ref sn, ref factor) == 0 && nRes > 0)
+            {
+                for (int i = 0; i < nRes; i++)
+                {
+                    results.Buckling.Add(new BucklingResult
+                    {
+                        CaseName = lc[i],
+                        Mode = Math.Max(1, (int)Math.Round(sn[i])),
+                        Factor = factor[i],
+                    });
+                }
+            }
+        }
+
+        // 7. Native ETABS Steel & Concrete Design Results (optional, controlled by analysis_options)
+        ExtractNativeDesignResults(sap, model, mapping, results);
+
         return results;
+    }
+
+    private static void ExtractNativeDesignResults(
+        cSapModel sap,
+        UsmModel model,
+        EtabsSessionMapping mapping,
+        UsmResults results)
+    {
+        AnalysisOptions? opts = model.AnalysisOptions;
+        if (opts == null || mapping.MemberToEtabs.Count == 0)
+        {
+            return;
+        }
+
+        Dictionary<string, List<string>> etabsFrameToUsmIds = BuildReverseMap(mapping.MemberToEtabs);
+
+        if (opts.RunSteelDesign)
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(opts.SteelDesignCode))
+                {
+                    sap.DesignSteel.SetCode(opts.SteelDesignCode.Trim());
+                }
+                if (sap.DesignSteel.StartDesign() == 0)
+                {
+                    ExtractSteelDesignSummary(sap, etabsFrameToUsmIds, results);
+                }
+            }
+            catch
+            {
+                // Non-fatal: continue returning analysis results even if steel design fails.
+            }
+        }
+
+        if (opts.RunConcreteDesign)
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(opts.ConcreteDesignCode))
+                {
+                    sap.DesignConcrete.SetCode(opts.ConcreteDesignCode.Trim());
+                }
+                if (sap.DesignConcrete.StartDesign() == 0)
+                {
+                    ExtractConcreteDesignSummary(sap, etabsFrameToUsmIds, results);
+                }
+            }
+            catch
+            {
+                // Non-fatal: continue returning analysis results even if concrete design fails.
+            }
+        }
+    }
+
+    private static void ExtractSteelDesignSummary(
+        cSapModel sap,
+        Dictionary<string, List<string>> etabsFrameToUsmIds,
+        UsmResults results)
+    {
+        int nItems = 0;
+        string[] frameName = Array.Empty<string>();
+        eFrameDesignOrientation[] frameType = Array.Empty<eFrameDesignOrientation>();
+        string[] designSect = Array.Empty<string>();
+        string[] status = Array.Empty<string>();
+        string[] pmmCombo = Array.Empty<string>();
+        double[] pmmRatio = Array.Empty<double>();
+        double[] pRatio = Array.Empty<double>();
+        double[] mMajRatio = Array.Empty<double>();
+        double[] mMinRatio = Array.Empty<double>();
+        string[] vMajCombo = Array.Empty<string>();
+        double[] vMajRatio = Array.Empty<double>();
+        string[] vMinCombo = Array.Empty<string>();
+        double[] vMinRatio = Array.Empty<double>();
+
+        int ret = sap.DesignSteel.GetSummaryResults_3(
+            "All", ref nItems, ref frameName, ref frameType, ref designSect, ref status,
+            ref pmmCombo, ref pmmRatio, ref pRatio, ref mMajRatio, ref mMinRatio,
+            ref vMajCombo, ref vMajRatio, ref vMinCombo, ref vMinRatio,
+            eItemType.Group);
+
+        if (ret != 0 || nItems == 0)
+        {
+            foreach (string etabsFrame in etabsFrameToUsmIds.Keys)
+            {
+                int nSingle = 0;
+                if (sap.DesignSteel.GetSummaryResults_3(
+                    etabsFrame, ref nSingle, ref frameName, ref frameType, ref designSect, ref status,
+                    ref pmmCombo, ref pmmRatio, ref pRatio, ref mMajRatio, ref mMinRatio,
+                    ref vMajCombo, ref vMajRatio, ref vMinCombo, ref vMinRatio,
+                    eItemType.Objects) == 0 && nSingle > 0)
+                {
+                    RecordSteelDesignRows(
+                        nSingle, frameName, designSect, status, pmmCombo, pmmRatio, pRatio,
+                        mMajRatio, mMinRatio, vMajCombo, vMajRatio, vMinCombo, vMinRatio,
+                        etabsFrameToUsmIds, results);
+                }
+            }
+            return;
+        }
+
+        RecordSteelDesignRows(
+            nItems, frameName, designSect, status, pmmCombo, pmmRatio, pRatio,
+            mMajRatio, mMinRatio, vMajCombo, vMajRatio, vMinCombo, vMinRatio,
+            etabsFrameToUsmIds, results);
+    }
+
+    private static void RecordSteelDesignRows(
+        int count,
+        string[] frameName,
+        string[] designSect,
+        string[] status,
+        string[] pmmCombo,
+        double[] pmmRatio,
+        double[] pRatio,
+        double[] mMajRatio,
+        double[] mMinRatio,
+        string[] vMajCombo,
+        double[] vMajRatio,
+        string[] vMinCombo,
+        double[] vMinRatio,
+        Dictionary<string, List<string>> etabsFrameToUsmIds,
+        UsmResults results)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            if (!etabsFrameToUsmIds.TryGetValue(frameName[i], out List<string>? usmIds))
+            {
+                continue;
+            }
+            foreach (string usmId in usmIds)
+            {
+                results.SteelDesign[usmId] = new SteelDesignResult
+                {
+                    DesignSection = designSect[i] ?? string.Empty,
+                    Status = status[i] ?? string.Empty,
+                    PmmCombo = pmmCombo[i] ?? string.Empty,
+                    PmmRatio = pmmRatio[i],
+                    PRatio = pRatio[i],
+                    MMajRatio = mMajRatio[i],
+                    MMinRatio = mMinRatio[i],
+                    VMajCombo = vMajCombo[i] ?? string.Empty,
+                    VMajRatio = vMajRatio[i],
+                    VMinCombo = vMinCombo[i] ?? string.Empty,
+                    VMinRatio = vMinRatio[i],
+                };
+            }
+        }
+    }
+
+    private static void ExtractConcreteDesignSummary(
+        cSapModel sap,
+        Dictionary<string, List<string>> etabsFrameToUsmIds,
+        UsmResults results)
+    {
+        // Note: ETABS present units are kN_m_C, so rebar areas returned are in m^2 (multiply by 1e4 -> cm^2).
+        const double m2ToCm2 = 1.0e4;
+
+        // 1. Concrete beams
+        int nBeam = 0;
+        string[] bFrame = Array.Empty<string>();
+        double[] bLoc = Array.Empty<double>();
+        string[] bTopCombo = Array.Empty<string>();
+        double[] bTopArea = Array.Empty<double>();
+        string[] bBotCombo = Array.Empty<string>();
+        double[] bBotArea = Array.Empty<double>();
+        string[] bVMajCombo = Array.Empty<string>();
+        double[] bVMajArea = Array.Empty<double>();
+        string[] bTLCombo = Array.Empty<string>();
+        double[] bTLArea = Array.Empty<double>();
+        string[] bTTCombo = Array.Empty<string>();
+        double[] bTTArea = Array.Empty<double>();
+        string[] bErr = Array.Empty<string>();
+        string[] bWarn = Array.Empty<string>();
+
+        if (sap.DesignConcrete.GetSummaryResultsBeam(
+            "All", ref nBeam, ref bFrame, ref bLoc, ref bTopCombo, ref bTopArea,
+            ref bBotCombo, ref bBotArea, ref bVMajCombo, ref bVMajArea,
+            ref bTLCombo, ref bTLArea, ref bTTCombo, ref bTTArea,
+            ref bErr, ref bWarn, eItemType.Group) == 0 && nBeam > 0)
+        {
+            for (int i = 0; i < nBeam; i++)
+            {
+                if (!etabsFrameToUsmIds.TryGetValue(bFrame[i], out List<string>? usmIds))
+                {
+                    continue;
+                }
+                double topCm2 = Math.Max(0.0, bTopArea[i] * m2ToCm2);
+                double botCm2 = Math.Max(0.0, bBotArea[i] * m2ToCm2);
+                double avCm2PerM = Math.Max(0.0, bVMajArea[i] * m2ToCm2);
+                foreach (string usmId in usmIds)
+                {
+                    if (!results.ConcreteDesign.TryGetValue(usmId, out ConcreteDesignResult? rec))
+                    {
+                        rec = new ConcreteDesignResult { Role = "beam" };
+                        results.ConcreteDesign[usmId] = rec;
+                    }
+                    if (topCm2 > rec.AsTopCm2)
+                    {
+                        rec.AsTopCm2 = topCm2;
+                        if (!string.IsNullOrWhiteSpace(bTopCombo[i]))
+                        {
+                            rec.GoverningCombo = bTopCombo[i];
+                        }
+                    }
+                    if (botCm2 > rec.AsBotCm2)
+                    {
+                        rec.AsBotCm2 = botCm2;
+                        if (string.IsNullOrWhiteSpace(rec.GoverningCombo) && !string.IsNullOrWhiteSpace(bBotCombo[i]))
+                        {
+                            rec.GoverningCombo = bBotCombo[i];
+                        }
+                    }
+                    if (avCm2PerM > rec.AvMajCm2PerM)
+                    {
+                        rec.AvMajCm2PerM = avCm2PerM;
+                    }
+                    if (!string.IsNullOrWhiteSpace(bErr[i]) && string.IsNullOrWhiteSpace(rec.ErrorSummary))
+                    {
+                        rec.ErrorSummary = bErr[i];
+                    }
+                    if (!string.IsNullOrWhiteSpace(bWarn[i]) && string.IsNullOrWhiteSpace(rec.WarningSummary))
+                    {
+                        rec.WarningSummary = bWarn[i];
+                    }
+                }
+            }
+        }
+
+        // 2. Concrete columns
+        int nCol = 0;
+        string[] cFrame = Array.Empty<string>();
+        int[] cOpt = Array.Empty<int>();
+        double[] cLoc = Array.Empty<double>();
+        string[] cPmmCombo = Array.Empty<string>();
+        double[] cPmmArea = Array.Empty<double>();
+        double[] cPmmRatio = Array.Empty<double>();
+        string[] cVMajCombo = Array.Empty<string>();
+        double[] cAVMaj = Array.Empty<double>();
+        string[] cVMinCombo = Array.Empty<string>();
+        double[] cAVMin = Array.Empty<double>();
+        string[] cErr = Array.Empty<string>();
+        string[] cWarn = Array.Empty<string>();
+
+        if (sap.DesignConcrete.GetSummaryResultsColumn(
+            "All", ref nCol, ref cFrame, ref cOpt, ref cLoc, ref cPmmCombo,
+            ref cPmmArea, ref cPmmRatio, ref cVMajCombo, ref cAVMaj,
+            ref cVMinCombo, ref cAVMin, ref cErr, ref cWarn, eItemType.Group) == 0 && nCol > 0)
+        {
+            for (int i = 0; i < nCol; i++)
+            {
+                if (!etabsFrameToUsmIds.TryGetValue(cFrame[i], out List<string>? usmIds))
+                {
+                    continue;
+                }
+                double colCm2 = Math.Max(0.0, cPmmArea[i] * m2ToCm2);
+                double avCm2PerM = Math.Max(0.0, Math.Max(cAVMaj[i], cAVMin[i]) * m2ToCm2);
+                foreach (string usmId in usmIds)
+                {
+                    if (!results.ConcreteDesign.TryGetValue(usmId, out ConcreteDesignResult? rec))
+                    {
+                        rec = new ConcreteDesignResult { Role = "column" };
+                        results.ConcreteDesign[usmId] = rec;
+                    }
+                    if (colCm2 > rec.AsColCm2)
+                    {
+                        rec.AsColCm2 = colCm2;
+                        if (!string.IsNullOrWhiteSpace(cPmmCombo[i]))
+                        {
+                            rec.GoverningCombo = cPmmCombo[i];
+                        }
+                    }
+                    if (cPmmRatio[i] > rec.PmmRatio)
+                    {
+                        rec.PmmRatio = cPmmRatio[i];
+                    }
+                    if (avCm2PerM > rec.AvMajCm2PerM)
+                    {
+                        rec.AvMajCm2PerM = avCm2PerM;
+                    }
+                    if (!string.IsNullOrWhiteSpace(cErr[i]) && string.IsNullOrWhiteSpace(rec.ErrorSummary))
+                    {
+                        rec.ErrorSummary = cErr[i];
+                    }
+                    if (!string.IsNullOrWhiteSpace(cWarn[i]) && string.IsNullOrWhiteSpace(rec.WarningSummary))
+                    {
+                        rec.WarningSummary = cWarn[i];
+                    }
+                }
+            }
+        }
     }
 
     private static bool RunWithAllSelected(cSapModel sap, Func<bool> action)
@@ -1341,6 +1961,7 @@ public sealed class EtabsRunner : ICsiAdapter
             LoadPatterns = model.LoadPatterns,
             Loads = model.Loads,
             Combinations = model.Combinations,
+            AnalysisOptions = model.AnalysisOptions,
             Results = results,
         };
     }

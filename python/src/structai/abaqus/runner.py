@@ -49,6 +49,8 @@ _STALE_EXTENSIONS = (
     ".res",
     ".log",
     ".vtu",
+    ".cae",
+    ".jnl",
 )
 
 
@@ -65,6 +67,8 @@ class AbaqusRunResult(BaseModel):
     summary_path: str
     odb_path: str
     handoff_path: str
+    cae_path: str = ""
+    inp_path: str = ""
     summary: AbaqusResultSummary
     jgj7_report: Jgj7ComparisonReport | None = None
     elapsed_s: float
@@ -355,12 +359,24 @@ class AbaqusJointRunner:
         out_vtu = out_dir / f"{safe_job}.vtu"
         out_summary = out_dir / f"{safe_job}_summary.json"
         out_sta = out_dir / f"{safe_job}.sta"
+        out_cae = out_dir / f"{safe_job}.cae"
+        out_inp = out_dir / f"{safe_job}.inp"
+        stage_cae = staging_dir / f"{safe_job}.cae"
+        stage_inp = staging_dir / f"{safe_job}.inp"
 
         shutil.copy2(stage_handoff, out_handoff)
         shutil.copy2(stage_vtu, out_vtu)
         shutil.copy2(stage_summary, out_summary)
         if stage_sta.is_file():
             shutil.copy2(stage_sta, out_sta)
+        final_cae_path = ""
+        if stage_cae.is_file():
+            shutil.copy2(stage_cae, out_cae)
+            final_cae_path = str(out_cae)
+        final_inp_path = ""
+        if stage_inp.is_file():
+            shutil.copy2(stage_inp, out_inp)
+            final_inp_path = str(out_inp)
 
         final_odb_path = stage_odb
         if self.keep_odb:
@@ -389,6 +405,10 @@ class AbaqusJointRunner:
         manifest_outputs = [out_vtu, out_summary]
         if out_sta.is_file():
             manifest_outputs.append(out_sta)
+        if final_cae_path:
+            manifest_outputs.append(out_cae)
+        if final_inp_path:
+            manifest_outputs.append(out_inp)
         manifest_path = _write_abaqus_manifest(
             spec=spec,
             started_utc=started_utc,
@@ -410,6 +430,8 @@ class AbaqusJointRunner:
             summary_path=str(out_summary),
             odb_path=str(final_odb_path),
             handoff_path=str(out_handoff),
+            cae_path=final_cae_path,
+            inp_path=final_inp_path,
             summary=summary,
             jgj7_report=jgj7_report,
             elapsed_s=elapsed_s,

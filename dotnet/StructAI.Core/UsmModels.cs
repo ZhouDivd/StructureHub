@@ -337,6 +337,125 @@ public sealed class StoryDriftResult
     public double Z { get; set; }
 }
 
+public sealed class BucklingResult
+{
+    [JsonPropertyName("case_name")]
+    public string CaseName { get; set; } = string.Empty;
+
+    [JsonPropertyName("mode")]
+    public int Mode { get; set; } = 1;
+
+    [JsonPropertyName("factor")]
+    public double Factor { get; set; }
+}
+
+public sealed class SteelDesignResult
+{
+    [JsonPropertyName("design_section")]
+    public string DesignSection { get; set; } = string.Empty;
+
+    [JsonPropertyName("status")]
+    public string Status { get; set; } = string.Empty;
+
+    [JsonPropertyName("pmm_combo")]
+    public string PmmCombo { get; set; } = string.Empty;
+
+    [JsonPropertyName("pmm_ratio")]
+    public double PmmRatio { get; set; }
+
+    [JsonPropertyName("p_ratio")]
+    public double PRatio { get; set; }
+
+    [JsonPropertyName("m_maj_ratio")]
+    public double MMajRatio { get; set; }
+
+    [JsonPropertyName("m_min_ratio")]
+    public double MMinRatio { get; set; }
+
+    [JsonPropertyName("v_maj_combo")]
+    public string VMajCombo { get; set; } = string.Empty;
+
+    [JsonPropertyName("v_maj_ratio")]
+    public double VMajRatio { get; set; }
+
+    [JsonPropertyName("v_min_combo")]
+    public string VMinCombo { get; set; } = string.Empty;
+
+    [JsonPropertyName("v_min_ratio")]
+    public double VMinRatio { get; set; }
+}
+
+public sealed class ConcreteDesignResult
+{
+    [JsonPropertyName("role")]
+    public string Role { get; set; } = string.Empty;
+
+    [JsonPropertyName("governing_combo")]
+    public string GoverningCombo { get; set; } = string.Empty;
+
+    [JsonPropertyName("as_top_cm2")]
+    public double AsTopCm2 { get; set; }
+
+    [JsonPropertyName("as_bot_cm2")]
+    public double AsBotCm2 { get; set; }
+
+    [JsonPropertyName("as_col_cm2")]
+    public double AsColCm2 { get; set; }
+
+    [JsonPropertyName("pmm_ratio")]
+    public double PmmRatio { get; set; }
+
+    [JsonPropertyName("av_maj_cm2_per_m")]
+    public double AvMajCm2PerM { get; set; }
+
+    [JsonPropertyName("error_summary")]
+    public string ErrorSummary { get; set; } = string.Empty;
+
+    [JsonPropertyName("warning_summary")]
+    public string WarningSummary { get; set; } = string.Empty;
+}
+
+public sealed class AnalysisOptions
+{
+    [JsonPropertyName("p_delta")]
+    public bool PDelta { get; set; }
+
+    [JsonPropertyName("p_delta_factors")]
+    public Dictionary<string, double> PDeltaFactors { get; set; } = new()
+    {
+        ["DEAD"] = 1.2,
+        ["LIVE"] = 0.5,
+    };
+
+    [JsonPropertyName("p_delta_large_disp")]
+    public bool PDeltaLargeDisp { get; set; }
+
+    [JsonPropertyName("buckling")]
+    public bool Buckling { get; set; }
+
+    [JsonPropertyName("buckling_modes")]
+    public int BucklingModes { get; set; } = 6;
+
+    [JsonPropertyName("buckling_factors")]
+    public Dictionary<string, double> BucklingFactors { get; set; } = new()
+    {
+        ["DEAD"] = 1.0,
+        ["LIVE"] = 1.0,
+    };
+
+    [JsonPropertyName("run_steel_design")]
+    public bool RunSteelDesign { get; set; }
+
+    [JsonPropertyName("steel_design_code")]
+    public string SteelDesignCode { get; set; } = string.Empty;
+
+    [JsonPropertyName("run_concrete_design")]
+    public bool RunConcreteDesign { get; set; }
+
+    [JsonPropertyName("concrete_design_code")]
+    public string ConcreteDesignCode { get; set; } = string.Empty;
+}
+
 public sealed class UsmResults
 {
     [JsonPropertyName("modal")]
@@ -353,6 +472,15 @@ public sealed class UsmResults
 
     [JsonPropertyName("story_drifts")]
     public Dictionary<string, List<StoryDriftResult>> StoryDrifts { get; set; } = new();
+
+    [JsonPropertyName("buckling")]
+    public List<BucklingResult> Buckling { get; set; } = new();
+
+    [JsonPropertyName("steel_design")]
+    public Dictionary<string, SteelDesignResult> SteelDesign { get; set; } = new();
+
+    [JsonPropertyName("concrete_design")]
+    public Dictionary<string, ConcreteDesignResult> ConcreteDesign { get; set; } = new();
 }
 
 public sealed class UsmModel
@@ -383,6 +511,9 @@ public sealed class UsmModel
 
     [JsonPropertyName("combinations")]
     public List<UsmCombination> Combinations { get; set; } = new();
+
+    [JsonPropertyName("analysis_options")]
+    public AnalysisOptions? AnalysisOptions { get; set; }
 
     [JsonPropertyName("results")]
     public UsmResults? Results { get; set; }

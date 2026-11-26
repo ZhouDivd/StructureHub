@@ -12,6 +12,14 @@ public static class SectionCatalog
         @"^(?:(?:COL|COLUMN|BEAM|RECT)[_\-]?)?(\d+(?:\.\d+)?)[xX×](\d+(?:\.\d+)?)$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex TaperedHRegex = new(
+        @"^(?:TH|H[WMN]?|I)[_\-]?\(?(\d+(?:\.\d+)?)[~\-](\d+(?:\.\d+)?)\)?[xX×](\d+(?:\.\d+)?)[xX×](\d+(?:\.\d+)?)[xX×](\d+(?:\.\d+)?)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex TaperedRectRegex = new(
+        @"^(?:TB|TRECT|RECT|BEAM)[_\-]?(\d+(?:\.\d+)?)[xX×]\(?(\d+(?:\.\d+)?)[~\-](\d+(?:\.\d+)?)\)?$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private static readonly Regex HSectionRegex = new(
         @"^(?:H[WMN]?|I)[_\-]?(\d+(?:\.\d+)?)[xX×](\d+(?:\.\d+)?)[xX×](\d+(?:\.\d+)?)[xX×](\d+(?:\.\d+)?)$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -45,6 +53,55 @@ public static class SectionCatalog
         }
 
         string trimmed = sectionId.Trim();
+
+        var taperedHMatch = TaperedHRegex.Match(trimmed);
+        if (taperedHMatch.Success)
+        {
+            double rawHi = double.Parse(taperedHMatch.Groups[1].Value, CultureInfo.InvariantCulture);
+            double rawHj = double.Parse(taperedHMatch.Groups[2].Value, CultureInfo.InvariantCulture);
+            double scale = Math.Max(rawHi, rawHj) > 10.0 ? 0.001 : 1.0;
+            section = new UsmSection
+            {
+                Id = trimmed,
+                Shape = "tapered",
+                Dims = new Dictionary<string, double>
+                {
+                    ["h_i"] = rawHi * scale,
+                    ["h_j"] = rawHj * scale,
+                    ["bf"] = double.Parse(taperedHMatch.Groups[3].Value, CultureInfo.InvariantCulture) * scale,
+                    ["tw"] = double.Parse(taperedHMatch.Groups[4].Value, CultureInfo.InvariantCulture) * scale,
+                    ["tf"] = double.Parse(taperedHMatch.Groups[5].Value, CultureInfo.InvariantCulture) * scale,
+                    ["ei33_var"] = 3.0,
+                    ["ei22_var"] = 1.0,
+                },
+                MaterialId = materialId,
+            };
+            return true;
+        }
+
+        var taperedRectMatch = TaperedRectRegex.Match(trimmed);
+        if (taperedRectMatch.Success)
+        {
+            double rawB = double.Parse(taperedRectMatch.Groups[1].Value, CultureInfo.InvariantCulture);
+            double rawHi = double.Parse(taperedRectMatch.Groups[2].Value, CultureInfo.InvariantCulture);
+            double rawHj = double.Parse(taperedRectMatch.Groups[3].Value, CultureInfo.InvariantCulture);
+            double scale = Math.Max(rawB, Math.Max(rawHi, rawHj)) > 10.0 ? 0.001 : 1.0;
+            section = new UsmSection
+            {
+                Id = trimmed,
+                Shape = "tapered",
+                Dims = new Dictionary<string, double>
+                {
+                    ["b"] = rawB * scale,
+                    ["h_i"] = rawHi * scale,
+                    ["h_j"] = rawHj * scale,
+                    ["ei33_var"] = 3.0,
+                    ["ei22_var"] = 1.0,
+                },
+                MaterialId = materialId,
+            };
+            return true;
+        }
 
         var hMatch = HSectionRegex.Match(trimmed);
         if (hMatch.Success)
@@ -245,6 +302,27 @@ public static class SectionCatalog
                 double innerW = Math.Max(0.0, b - 2.0 * tw);
                 double innerH = Math.Max(0.0, h - 2.0 * tf);
                 return b * h - innerW * innerH;
+            }
+            case "tapered":
+            {
+                double hi = section.Dims.GetValueOrDefault("h_i", section.Dims.GetValueOrDefault("h", 0.0));
+                double hj = section.Dims.GetValueOrDefault("h_j", hi);
+                double hMid = 0.5 * (hi + hj);
+                double tf = section.Dims.GetValueOrDefault("tf", 0.0);
+                double tw = section.Dims.GetValueOrDefault("tw", 0.0);
+                if (tf > 0.0 && tw > 0.0)
+                {
+                    double bfi = section.Dims.GetValueOrDefault("bf_i", section.Dims.GetValueOrDefault("bf", section.Dims.GetValueOrDefault("b", 0.0)));
+                    double bfj = section.Dims.GetValueOrDefault("bf_j", bfi);
+                    double bfMid = 0.5 * (bfi + bfj);
+                    double bfb = section.Dims.GetValueOrDefault("bfb", bfMid);
+                    double tfb = section.Dims.GetValueOrDefault("tfb", tf);
+                    double webH = Math.Max(0.0, hMid - tf - tfb);
+                    return bfMid * tf + bfb * tfb + webH * tw;
+                }
+                double bi = section.Dims.GetValueOrDefault("b_i", section.Dims.GetValueOrDefault("b", section.Dims.GetValueOrDefault("bf", 0.0)));
+                double bj = section.Dims.GetValueOrDefault("b_j", bi);
+                return 0.5 * (bi + bj) * hMid;
             }
             case "slab":
             case "wall":

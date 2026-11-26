@@ -97,7 +97,7 @@ def test_categorical_spec_matches_role_palette() -> None:
     spec = build_categorical_spec("构件角色", ROLE_PALETTE)
     assert spec.is_categorical
     assert len(spec.entries) == len(ROLE_PALETTE)
-    assert spec.entries[0].label.startswith("柱")
+    assert spec.entries[0].label == "Column"
     assert spec.entries[0].color == (0x25, 0x63, 0xEB)
 
 
@@ -111,7 +111,7 @@ def test_resolve_legend_spec_translates_titles_and_units() -> None:
         SimpleNamespace(mode=None),
     )
     assert spec is not None
-    assert spec.title == "位移"
+    assert spec.title == "Displacement"
     assert spec.unit == "mm"
     assert spec.ticks[-1].label == "1.52"
 
@@ -122,7 +122,7 @@ def test_resolve_legend_spec_uses_force_display_names() -> None:
         SimpleNamespace(mode="force_diagram"),
     )
     assert spec is not None
-    assert spec.title == "弯矩 M3"
+    assert spec.title == "M3"
     assert spec.unit == "kN·m"
     # diverging: zero must stay in the middle of the ramp
     assert spec.ticks[2].label == "0"
@@ -135,7 +135,7 @@ def test_resolve_legend_spec_marks_utilization_limit() -> None:
     )
     assert spec is not None
     assert spec.threshold == pytest.approx(1.0)
-    assert spec.threshold_label == "限值"
+    assert spec.threshold_label == "Limit"
 
 
 def test_resolve_legend_spec_returns_none_for_empty_range() -> None:
@@ -152,7 +152,7 @@ def test_role_legend_lists_only_roles_present_in_the_scene() -> None:
     )
     spec = resolve_legend_spec(scene, SimpleNamespace(mode=None))
     assert spec is not None
-    assert [entry.label for entry in spec.entries] == ["桁架 Truss"]
+    assert [entry.label for entry in spec.entries] == ["Truss"]
 
 
 def test_role_legend_falls_back_to_full_palette() -> None:

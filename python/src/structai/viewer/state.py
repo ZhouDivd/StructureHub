@@ -82,6 +82,7 @@ class DisplayOptions(BaseModel):
     show_loads: bool = False
     show_local_axes: bool = False
     show_areas: bool = True
+    show_value_labels: bool = True
     area_opacity: float = Field(default=0.55, ge=0.0, le=1.0)
     background_color: str = "#11161f"
     camera_preset: CameraPreset = CameraPreset.ISO

@@ -334,14 +334,19 @@ def build_local_axes_glyphs(
     e2 = np.asarray(e2_list, dtype=np.float32)
     e3 = np.asarray(e3_list, dtype=np.float32)
 
-    axis_len = float(0.03 * max(span, 1e-3))
+    # Scale local axes proportionally to each member's length with a compact upper cap
+    # so large-span buildings (e.g. 200 m factories) never get cluttered by oversized triads.
+    mem_lens = np.linalg.norm(p_j - p_i, axis=1)
+    max_axis_len = float(min(0.85, max(0.30, 0.006 * max(span, 1e-3))))
+    axis_lens = np.clip(0.12 * mem_lens, 0.08, max_axis_len).astype(np.float32)[:, None]
+
     pts = np.empty((count, 6, 3), dtype=np.float32)
     pts[:, 0, :] = mids
-    pts[:, 1, :] = mids + axis_len * e1
+    pts[:, 1, :] = mids + axis_lens * e1
     pts[:, 2, :] = mids
-    pts[:, 3, :] = mids + axis_len * e2
+    pts[:, 3, :] = mids + axis_lens * e2
     pts[:, 4, :] = mids
-    pts[:, 5, :] = mids + axis_len * e3
+    pts[:, 5, :] = mids + axis_lens * e3
 
     seg_count = 3 * count
     lines = np.column_stack(

@@ -71,11 +71,11 @@ LEGEND_THEMES: dict[str, dict[str, tuple[int, int, int, int]]] = {
 
 # Categorical palette for ``role_code`` models (distinct, colour-blind friendly).
 ROLE_PALETTE: tuple[tuple[str, str], ...] = (
-    ("柱 Column", "#2563eb"),
-    ("梁 Beam", "#f59e0b"),
-    ("斜撑 Brace", "#10b981"),
-    ("桁架 Truss", "#8b5cf6"),
-    ("其他 Other", "#94a3b8"),
+    ("Column", "#2563eb"),
+    ("Beam", "#f59e0b"),
+    ("Brace", "#10b981"),
+    ("Truss", "#8b5cf6"),
+    ("Other", "#94a3b8"),
 )
 ROLE_CODE_BY_SLUG: dict[str, int] = {
     "column": 0,
@@ -85,20 +85,20 @@ ROLE_CODE_BY_SLUG: dict[str, int] = {
     "other": 4,
 }
 
-# Chinese display names keyed by scalar name; ``None`` means "derive from title".
+# English display names keyed by scalar name for international engineering reports.
 SCALAR_DISPLAY: dict[str, tuple[str, str]] = {
-    "disp_mm": ("位移", "mm"),
-    "dc_ratio": ("应力比 D/C", ""),
-    "mode_amp": ("振型幅值", ""),
-    "role_code": ("构件角色", ""),
+    "disp_mm": ("Displacement", "mm"),
+    "dc_ratio": ("D/C Ratio", ""),
+    "mode_amp": ("Mode Amp", ""),
+    "role_code": ("Member Role", ""),
 }
 FORCE_DISPLAY: dict[str, tuple[str, str]] = {
-    "P": ("轴力 P", "kN"),
-    "V2": ("剪力 V2", "kN"),
-    "V3": ("剪力 V3", "kN"),
-    "T": ("扭矩 T", "kN·m"),
-    "M2": ("弯矩 M2", "kN·m"),
-    "M3": ("弯矩 M3", "kN·m"),
+    "P": ("P", "kN"),
+    "V2": ("V2", "kN"),
+    "V3": ("V3", "kN"),
+    "T": ("T", "kN·m"),
+    "M2": ("M2", "kN·m"),
+    "M3": ("M3", "kN·m"),
 }
 DIVERGING_SCALARS: frozenset[str] = frozenset({"p", "v2", "v3", "t", "m2", "m3", "force", "force_value"})
 
@@ -371,17 +371,17 @@ def resolve_legend_spec(scene: Any, options: Any = None) -> LegendSpec | None:
             for index, (label, hex_value) in enumerate(ROLE_PALETTE)
             if not present or index in present
         ]
-        return build_categorical_spec("构件角色", entries or ROLE_PALETTE)
+        return build_categorical_spec("Member Role", entries or ROLE_PALETTE)
 
     cat_entries = getattr(scene, "categorical_entries", None)
     if cat_entries:
-        return build_categorical_spec(raw_title or "属性分类", cat_entries)
+        return build_categorical_spec(raw_title or "Category", cat_entries)
 
     if scalar_name in SCALAR_DISPLAY:
         title, unit = SCALAR_DISPLAY[scalar_name]
     elif scalar_name == "force_value":
         name, unit = _split_title_unit(raw_title)
-        title, unit = FORCE_DISPLAY.get(name.upper(), (name or "内力", unit or ""))
+        title, unit = FORCE_DISPLAY.get(name.upper(), (name or "Force", unit or ""))
     else:
         title, unit = _split_title_unit(raw_title)
 
@@ -390,7 +390,7 @@ def resolve_legend_spec(scene: Any, options: Any = None) -> LegendSpec | None:
             index = int(getattr(options, "modal_index", 1))
         except (TypeError, ValueError):
             index = 1
-        title = f"振型 Mode {index}"
+        title = f"Mode {index}"
 
     lo, hi = float(scalar_range[0]), float(scalar_range[1])
     if not (math.isfinite(lo) and math.isfinite(hi)):
@@ -402,7 +402,7 @@ def resolve_legend_spec(scene: Any, options: Any = None) -> LegendSpec | None:
     threshold_label = ""
     if scalar_name == "dc_ratio":
         cmap = utilization_colormap()
-        threshold, threshold_label = 1.0, "限值"
+        threshold, threshold_label = 1.0, "Limit"
 
     cmap_override = str(getattr(options, "cmap_override", "") or "").strip()
     if cmap_override:

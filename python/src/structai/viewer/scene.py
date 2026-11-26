@@ -97,11 +97,12 @@ def hermite_deformed_curve(
     return (1.0 - t) * p1_arr + t * p2_arr + float(scale) * u
 
 
-def _resolve_section_hb(
+def _resolve_section_hb_ends(
     section_id: str,
     section_map: dict[str, Section],
-    cache: dict[str, tuple[float, float]],
-) -> tuple[float, float]:
+    cache: dict[str, tuple[float, float, float, float]],
+) -> tuple[float, float, float, float]:
+    """Return ``(h_i, b_i, h_j, b_j)`` in meters for prismatic or tapered sections."""
     cached = cache.get(section_id)
     if cached is not None:
         return cached
@@ -111,25 +112,32 @@ def _resolve_section_hb(
         try:
             sec = parse_section(section_id, "DEFAULT")
         except ValueError:
-            cache[section_id] = (0.35, 0.35)
-            return (0.35, 0.35)
+            default = (0.35, 0.35, 0.35, 0.35)
+            cache[section_id] = default
+            return default
 
     dims = sec.dims
     shape = sec.shape.strip().lower()
-    if shape == "pipe":
-        od = float(dims.get("od", dims.get("d", 0.35)))
-        hb = (max(od, 0.02), max(od, 0.02))
+    if shape == "tapered":
+        h_i = max(float(dims.get("h_i", dims.get("h", 0.35))), 0.02)
+        h_j = max(float(dims.get("h_j", h_i)), 0.02)
+        b_i = max(float(dims.get("bf_i", dims.get("b_i", dims.get("bf", dims.get("b", 0.25))))), 0.02)
+        b_j = max(float(dims.get("bf_j", dims.get("b_j", b_i))), 0.02)
+        ends = (h_i, b_i, h_j, b_j)
+    elif shape == "pipe":
+        od = max(float(dims.get("od", dims.get("d", 0.35))), 0.02)
+        ends = (od, od, od, od)
     elif shape == "i_section":
-        h = float(dims.get("h", 0.35))
-        b = float(dims.get("bf", dims.get("b", 0.25)))
-        hb = (max(h, 0.02), max(b, 0.02))
+        h = max(float(dims.get("h", 0.35)), 0.02)
+        b = max(float(dims.get("bf", dims.get("b", 0.25))), 0.02)
+        ends = (h, b, h, b)
     else:
-        h = float(dims.get("h", dims.get("t3", 0.35)))
-        b = float(dims.get("b", dims.get("t2", 0.35)))
-        hb = (max(h, 0.02), max(b, 0.02))
+        h = max(float(dims.get("h", dims.get("t3", 0.35))), 0.02)
+        b = max(float(dims.get("b", dims.get("t2", 0.35))), 0.02)
+        ends = (h, b, h, b)
 
-    cache[section_id] = hb
-    return hb
+    cache[section_id] = ends
+    return ends
 
 
 def build_extruded_members_mesh(
@@ -167,9 +175,11 @@ def build_extruded_members_mesh(
 
     e2_list: list[tuple[float, float, float]] = []
     e3_list: list[tuple[float, float, float]] = []
-    hb_cache: dict[str, tuple[float, float]] = {}
-    h_vals = np.empty(m_count, dtype=np.float32)
-    b_vals = np.empty(m_count, dtype=np.float32)
+    hb_cache: dict[str, tuple[float, float, float, float]] = {}
+    hi_vals = np.empty(m_count, dtype=np.float32)
+    bi_vals = np.empty(m_count, dtype=np.float32)
+    hj_vals = np.empty(m_count, dtype=np.float32)
+    bj_vals = np.empty(m_count, dtype=np.float32)
     role_codes = np.empty(m_count, dtype=np.float32)
 
     for k, mem in enumerate(valid_members):
@@ -178,26 +188,30 @@ def build_extruded_members_mesh(
             axes = compute_csi_axes(p_i[k], p_j[k], mem.beta)
         e2_list.append(axes.e2)
         e3_list.append(axes.e3)
-        h_v, b_v = _resolve_section_hb(mem.section_id, section_map, hb_cache)
-        h_vals[k] = h_v
-        b_vals[k] = b_v
+        hi_v, bi_v, hj_v, bj_v = _resolve_section_hb_ends(mem.section_id, section_map, hb_cache)
+        hi_vals[k] = hi_v
+        bi_vals[k] = bi_v
+        hj_vals[k] = hj_v
+        bj_vals[k] = bj_v
         role_codes[k] = float(ROLE_CODES.get(mem.role.lower(), 4))
 
     e2 = np.asarray(e2_list, dtype=np.float32)
     e3 = np.asarray(e3_list, dtype=np.float32)
 
-    hh = (0.5 * h_vals)[:, None] * e2
-    hb = (0.5 * b_vals)[:, None] * e3
+    hhi = (0.5 * hi_vals)[:, None] * e2
+    hbi = (0.5 * bi_vals)[:, None] * e3
+    hhj = (0.5 * hj_vals)[:, None] * e2
+    hbj = (0.5 * bj_vals)[:, None] * e3
 
     pts = np.empty((m_count, 8, 3), dtype=np.float32)
-    pts[:, 0, :] = p_i - hh - hb
-    pts[:, 1, :] = p_i + hh - hb
-    pts[:, 2, :] = p_i + hh + hb
-    pts[:, 3, :] = p_i - hh + hb
-    pts[:, 4, :] = p_j - hh - hb
-    pts[:, 5, :] = p_j + hh - hb
-    pts[:, 6, :] = p_j + hh + hb
-    pts[:, 7, :] = p_j - hh + hb
+    pts[:, 0, :] = p_i - hhi - hbi
+    pts[:, 1, :] = p_i + hhi - hbi
+    pts[:, 2, :] = p_i + hhi + hbi
+    pts[:, 3, :] = p_i - hhi + hbi
+    pts[:, 4, :] = p_j - hhj - hbj
+    pts[:, 5, :] = p_j + hhj - hbj
+    pts[:, 6, :] = p_j + hhj + hbj
+    pts[:, 7, :] = p_j - hhj + hbj
 
     base_offsets = (np.arange(m_count, dtype=np.int64) * 8)[:, None, None]
     quads = (base_offsets + _BOX_QUAD_TEMPLATE[None, :, :]).reshape(-1, 4)
@@ -513,6 +527,107 @@ def _synthesize_modal_displacements(
     return raw_vecs
 
 
+def compute_modal_factors(model: UsmModel, modal_index: int) -> dict[str, float | int | None]:
+    """Return period, frequency, and translation/torsion factors for ``modal_index`` (1-based)."""
+    k = max(1, int(modal_index))
+    period_s: float | None = None
+    freq_hz: float | None = None
+    m_rec = None
+    if model.results is not None and model.results.modal:
+        m_rec = next((m for m in model.results.modal if int(m.mode) == k), None)
+        if m_rec is not None:
+            period_s = float(m_rec.period_s)
+            freq_hz = float(m_rec.frequency_hz)
+
+    m_ux = getattr(m_rec, "ux", None) if m_rec is not None else None
+    m_uy = getattr(m_rec, "uy", None) if m_rec is not None else None
+    m_uz = getattr(m_rec, "uz", None) if m_rec is not None else None
+    m_rz = getattr(m_rec, "rz", None) if m_rec is not None else None
+    if m_ux is not None and m_uy is not None and m_rz is not None:
+        ux = max(0.0, float(m_ux))
+        uy = max(0.0, float(m_uy))
+        uz = max(0.0, float(m_uz or 0.0))
+        rz = max(0.0, float(m_rz))
+        denom = ux + uy + uz + rz
+        if denom > 1e-12:
+            tx, ty, tz, trz = ux / denom, uy / denom, uz / denom, rz / denom
+        else:
+            tx = ty = tz = trz = 0.0
+        return {
+            "mode": k,
+            "period_s": period_s,
+            "frequency_hz": freq_hz,
+            "tx": tx,
+            "ty": ty,
+            "tz": tz,
+            "torsion": trz,
+            "translation": tx + ty + tz,
+        }
+
+    # Fallback: derive geometric translation/torsion participation from the active mode shape.
+    bounds = compute_model_bounds(model)
+    modal_vectors = _lookup_modal_displacements(model, k)
+    if modal_vectors is None:
+        modal_vectors = _synthesize_modal_displacements(model.nodes, bounds, k)
+
+    if not model.nodes:
+        return {
+            "mode": k,
+            "period_s": period_s,
+            "frequency_hz": freq_hz,
+            "tx": 0.0,
+            "ty": 0.0,
+            "tz": 0.0,
+            "torsion": 0.0,
+            "translation": 0.0,
+        }
+
+    coords = np.asarray([n.xyz for n in model.nodes], dtype=np.float64)
+    zero3 = np.zeros(3, dtype=np.float64)
+    disp = np.asarray(
+        [modal_vectors.get(n.id, (zero3, zero3))[0] for n in model.nodes],
+        dtype=np.float64,
+    )
+    n_pts = float(len(model.nodes))
+    ex = n_pts * float(np.mean(disp[:, 0]) ** 2)
+    ey = n_pts * float(np.mean(disp[:, 1]) ** 2)
+    ez = n_pts * float(np.mean(disp[:, 2]) ** 2)
+
+    xc = float(np.mean(coords[:, 0]))
+    yc = float(np.mean(coords[:, 1]))
+    rx = coords[:, 0] - xc
+    ry = coords[:, 1] - yc
+    r2_sum = float(np.sum(rx * rx + ry * ry))
+    if r2_sum > 1e-12:
+        theta_z = float(np.sum(-ry * disp[:, 0] + rx * disp[:, 1])) / r2_sum
+        et = (theta_z * theta_z) * r2_sum
+    else:
+        et = 0.0
+
+    denom = ex + ey + ez + et
+    if denom > 1e-12:
+        tx, ty, tz, trz = ex / denom, ey / denom, ez / denom, et / denom
+    else:
+        # Pure local / anti-symmetric mode with zero net rigid-body translation & rotation
+        e2 = np.sum(disp * disp, axis=0)
+        tot = float(np.sum(e2))
+        if tot > 1e-12:
+            tx, ty, tz, trz = float(e2[0] / tot), float(e2[1] / tot), float(e2[2] / tot), 0.0
+        else:
+            tx = ty = tz = trz = 0.0
+
+    return {
+        "mode": k,
+        "period_s": period_s,
+        "frequency_hz": freq_hz,
+        "tx": tx,
+        "ty": ty,
+        "tz": tz,
+        "torsion": trz,
+        "translation": tx + ty + tz,
+    }
+
+
 def build_scene(
     model: UsmModel,
     options: DisplayOptions | None = None,
@@ -594,7 +709,7 @@ def build_scene(
             scalar_arr = np.asarray(codes, dtype=np.float32)
             scalar_key = "category_code"
             result.scalar_name = scalar_key
-            result.scalar_title = "应力比区间 / D/C Band"
+            result.scalar_title = "D/C Band"
             result.scalar_range = (0.0, float(len(dc_bands) - 1))
             result.categorical_entries = list(dc_bands)
         else:
@@ -630,12 +745,12 @@ def build_scene(
             )
             scalar_key = "category_code"
             title_map = {
-                "section": "截面 / Section",
-                "material": "材料 / Material",
-                "story": "楼层 / Story",
+                "section": "Section",
+                "material": "Material",
+                "story": "Story",
             }
             result.scalar_name = scalar_key
-            result.scalar_title = title_map.get(color_by_val, "属性 / Attribute")
+            result.scalar_title = title_map.get(color_by_val, "Attribute")
             result.scalar_range = (0.0, float(max(len(unique_labels) - 1, 1)))
             result.categorical_entries = [
                 (lbl, palette[i % len(palette)]) for i, lbl in enumerate(unique_labels)

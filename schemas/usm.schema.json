@@ -56,7 +56,7 @@
           "id": { "type": "string", "minLength": 1 },
           "shape": {
             "type": "string",
-            "enum": ["rect", "i_section", "pipe", "box", "slab", "wall", "user"]
+            "enum": ["rect", "i_section", "pipe", "box", "slab", "wall", "tapered", "user"]
           },
           "dims": {
             "type": "object",
@@ -329,7 +329,83 @@
             }
           },
           "default": {}
+        },
+        "buckling": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["case_name", "mode", "factor"],
+            "additionalProperties": false,
+            "properties": {
+              "case_name": { "type": "string" },
+              "mode": { "type": "integer", "minimum": 1 },
+              "factor": { "type": "number" }
+            }
+          },
+          "default": []
+        },
+        "steel_design": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "design_section": { "type": "string" },
+              "status": { "type": "string" },
+              "pmm_combo": { "type": "string" },
+              "pmm_ratio": { "type": "number" },
+              "p_ratio": { "type": "number" },
+              "m_maj_ratio": { "type": "number" },
+              "m_min_ratio": { "type": "number" },
+              "v_maj_combo": { "type": "string" },
+              "v_maj_ratio": { "type": "number" },
+              "v_min_combo": { "type": "string" },
+              "v_min_ratio": { "type": "number" }
+            }
+          },
+          "default": {}
+        },
+        "concrete_design": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "role": { "type": "string" },
+              "governing_combo": { "type": "string" },
+              "as_top_cm2": { "type": "number" },
+              "as_bot_cm2": { "type": "number" },
+              "as_col_cm2": { "type": "number" },
+              "pmm_ratio": { "type": "number" },
+              "av_maj_cm2_per_m": { "type": "number" },
+              "error_summary": { "type": "string" },
+              "warning_summary": { "type": "string" }
+            }
+          },
+          "default": {}
         }
+      }
+    },
+    "analysis_options": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "p_delta": { "type": "boolean", "default": false },
+        "p_delta_factors": {
+          "type": "object",
+          "additionalProperties": { "type": "number" }
+        },
+        "p_delta_large_disp": { "type": "boolean", "default": false },
+        "buckling": { "type": "boolean", "default": false },
+        "buckling_modes": { "type": "integer", "minimum": 1, "default": 6 },
+        "buckling_factors": {
+          "type": "object",
+          "additionalProperties": { "type": "number" }
+        },
+        "run_steel_design": { "type": "boolean", "default": false },
+        "steel_design_code": { "type": "string", "default": "" },
+        "run_concrete_design": { "type": "boolean", "default": false },
+        "concrete_design_code": { "type": "string", "default": "" }
       }
     }
   },

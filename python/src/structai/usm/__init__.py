@@ -4,9 +4,12 @@ from structai.usm.axes import compute_csi_axes
 from structai.usm.combos_gb import generate_gb50009_combos
 from structai.usm.materials_gb import gb_concrete, gb_steel
 from structai.usm.schema import (
+    AnalysisOptions,
     Area,
     AreaLoad,
+    BucklingResult,
     Combination,
+    ConcreteDesignResult,
     DisplacementResult,
     LineLoad,
     LoadPattern,
@@ -21,6 +24,7 @@ from structai.usm.schema import (
     PointLoad,
     ReactionResult,
     Section,
+    SteelDesignResult,
     StoryDriftResult,
     UsmModel,
     UsmResults,
@@ -32,9 +36,12 @@ from structai.usm.units import UnitConverter
 from structai.usm.validate import assert_valid_usm, validate_usm
 
 __all__ = [
+    "AnalysisOptions",
     "Area",
     "AreaLoad",
+    "BucklingResult",
     "Combination",
+    "ConcreteDesignResult",
     "DisplacementResult",
     "LineLoad",
     "LoadPattern",
@@ -49,6 +56,7 @@ __all__ = [
     "PointLoad",
     "ReactionResult",
     "Section",
+    "SteelDesignResult",
     "StoryDriftResult",
     "UnitConverter",
     "UsmModel",

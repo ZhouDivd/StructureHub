@@ -33,7 +33,7 @@ class Material(_StrictModel):
 
 class Section(_StrictModel):
     id: str
-    shape: Literal["rect", "i_section", "pipe", "box", "slab", "wall", "user"]
+    shape: Literal["rect", "i_section", "pipe", "box", "slab", "wall", "tapered", "user"]
     dims: dict[str, float]
     material_id: str
 
@@ -180,12 +180,64 @@ class StoryDriftResult(_StrictModel):
     z: float = 0.0
 
 
+class BucklingResult(_StrictModel):
+    case_name: str
+    mode: int = Field(ge=1)
+    factor: float
+
+
+class SteelDesignResult(_StrictModel):
+    design_section: str = ""
+    status: str = ""
+    pmm_combo: str = ""
+    pmm_ratio: float = 0.0
+    p_ratio: float = 0.0
+    m_maj_ratio: float = 0.0
+    m_min_ratio: float = 0.0
+    v_maj_combo: str = ""
+    v_maj_ratio: float = 0.0
+    v_min_combo: str = ""
+    v_min_ratio: float = 0.0
+
+
+class ConcreteDesignResult(_StrictModel):
+    role: str = ""
+    governing_combo: str = ""
+    as_top_cm2: float = 0.0
+    as_bot_cm2: float = 0.0
+    as_col_cm2: float = 0.0
+    pmm_ratio: float = 0.0
+    av_maj_cm2_per_m: float = 0.0
+    error_summary: str = ""
+    warning_summary: str = ""
+
+
+class AnalysisOptions(_StrictModel):
+    p_delta: bool = False
+    p_delta_factors: dict[str, float] = Field(
+        default_factory=lambda: {"DEAD": 1.2, "LIVE": 0.5}
+    )
+    p_delta_large_disp: bool = False
+    buckling: bool = False
+    buckling_modes: int = Field(default=6, ge=1)
+    buckling_factors: dict[str, float] = Field(
+        default_factory=lambda: {"DEAD": 1.0, "LIVE": 1.0}
+    )
+    run_steel_design: bool = False
+    steel_design_code: str = ""
+    run_concrete_design: bool = False
+    concrete_design_code: str = ""
+
+
 class UsmResults(_StrictModel):
     modal: list[ModalResult] = Field(default_factory=list)
     base_reactions: dict[str, ReactionResult] = Field(default_factory=dict)
     node_displacements: dict[str, dict[str, DisplacementResult]] = Field(default_factory=dict)
     member_forces: dict[str, dict[str, MemberForceResult]] = Field(default_factory=dict)
     story_drifts: dict[str, list[StoryDriftResult]] = Field(default_factory=dict)
+    buckling: list[BucklingResult] = Field(default_factory=list)
+    steel_design: dict[str, SteelDesignResult] = Field(default_factory=dict)
+    concrete_design: dict[str, ConcreteDesignResult] = Field(default_factory=dict)
 
 
 class UsmModel(_StrictModel):
@@ -198,6 +250,7 @@ class UsmModel(_StrictModel):
     load_patterns: list[LoadPattern] = Field(default_factory=list)
     loads: Loads = Field(default_factory=Loads)
     combinations: list[Combination] = Field(default_factory=list)
+    analysis_options: AnalysisOptions | None = None
     results: UsmResults | None = None
 
 

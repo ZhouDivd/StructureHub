@@ -537,10 +537,107 @@ def populate_plotter(
                 name="nodes_cloud",
             )
 
+    if getattr(options, "show_value_labels", True):
+        _add_member_value_labels(plotter, model, scene, options, light_bg=light_bg)
+
     plotter.add_axes()
     if reset_camera:
         apply_camera_preset(plotter, options.camera_preset, compute_model_bounds(model))
     return {k: v for k, v in actors.items() if v is not None}
+
+
+def _add_member_value_labels(
+    plotter: Any,
+    model: UsmModel,
+    scene: SceneBuildResult,
+    options: DisplayOptions,
+    *,
+    light_bg: bool,
+    max_labels: int = 160,
+) -> None:
+    """Annotate member midpoints with D/C utilization ratios or peak internal forces."""
+    color_by_val = getattr(getattr(options, "color_by", None), "value", str(getattr(options, "color_by", "role")))
+    is_dc = options.mode == ViewerMode.UTILIZATION or (
+        options.mode == ViewerMode.MODEL and color_by_val == "dc_band"
+    )
+    is_force = options.mode == ViewerMode.FORCE_DIAGRAM
+    if not (is_dc or is_force):
+        return
+    rendered_ids = set(scene.member_ids_rendered)
+    if not rendered_ids:
+        return
+
+    node_map = {n.id: n for n in model.nodes}
+    case_used = scene.case_used or options.case_name
+    candidates: list[tuple[float, tuple[float, float, float], str]] = []
+
+    if is_dc:
+        from structai.viewer.diagrams import (
+            compute_member_utilization,
+            compute_rc_member_rebar_cm2,
+        )
+
+        section_map = {s.id: s for s in model.sections}
+        material_map = {m.id: m for m in model.materials}
+        for mem in model.members:
+            if mem.id not in rendered_ids or mem.i_node not in node_map or mem.j_node not in node_map:
+                continue
+            p1, p2 = node_map[mem.i_node].xyz, node_map[mem.j_node].xyz
+            mid = (0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]), 0.5 * (p1[2] + p2[2]))
+            rc_info = compute_rc_member_rebar_cm2(
+                model, mem, case_used, section_map=section_map, material_map=material_map
+            )
+            if rc_info is not None:
+                rank = float(rc_info.get("uc", rc_info.get("as_top_cm2", 0.0)))
+                candidates.append((rank, mid, str(rc_info["label"])))
+            else:
+                dc = compute_member_utilization(
+                    model, mem, case_used, section_map=section_map, material_map=material_map
+                )
+                candidates.append((abs(dc), mid, f"{dc:.2f}"))
+    else:
+        forces_map = (
+            model.results.member_forces.get(case_used, {})
+            if (model.results is not None and case_used)
+            else {}
+        )
+        comp = options.force_component.value
+        for mem in model.members:
+            if mem.id not in rendered_ids or mem.i_node not in node_map or mem.j_node not in node_map:
+                continue
+            mf = forces_map.get(mem.id)
+            if mf is None:
+                continue
+            vals = getattr(mf, comp, None)
+            if not vals:
+                continue
+            peak = max(vals, key=lambda v: abs(float(v)))
+            p1, p2 = node_map[mem.i_node].xyz, node_map[mem.j_node].xyz
+            mid = (0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]), 0.5 * (p1[2] + p2[2]))
+            candidates.append((abs(float(peak)), mid, f"{float(peak):.1f}"))
+
+    if not candidates:
+        return
+    if len(candidates) > max_labels:
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        candidates = candidates[:max_labels]
+
+    pts = np.asarray([c[1] for c in candidates], dtype=np.float64)
+    labels = [c[2] for c in candidates]
+    try:
+        plotter.add_point_labels(
+            pts,
+            labels,
+            font_size=10,
+            text_color="#0f172a" if light_bg else "#fef08a",
+            shape_color="#ffffff" if light_bg else "#0f172a",
+            shape_opacity=0.68,
+            show_points=False,
+            always_visible=True,
+            name="value_labels",
+        )
+    except Exception:
+        pass
 
 
 def render_snapshot(

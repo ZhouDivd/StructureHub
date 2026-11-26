@@ -40,8 +40,15 @@ def _extrusion_direction(
     vec = np.asarray(raw, dtype=np.float64)
     norm = float(np.linalg.norm(vec))
     if norm < 1e-9:
-        return np.array([0.0, 0.0, 1.0], dtype=np.float64)
-    return vec / norm
+        unit = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    else:
+        unit = vec / norm
+    # Tension-side bending moment convention (ETABS / GB / YJK):
+    # Positive M3 puts -e2 (bottom) in tension -> draw downward; negative support M3 -> draw upward.
+    # Positive M2 puts -e3 in tension -> draw along -e3.
+    if comp in (ForceComponent.M3, ForceComponent.M2):
+        return -unit
+    return unit
 
 
 def build_force_diagrams(
@@ -203,6 +210,12 @@ def _resolve_section(member: Member, section_map: dict[str, Section]) -> Section
 def _section_depths(sec: Section) -> tuple[float, float]:
     dims = sec.dims
     shape = sec.shape.strip().lower()
+    if shape == "tapered":
+        h_i = float(dims.get("h_i", dims.get("h", 0.35)))
+        h_j = float(dims.get("h_j", h_i))
+        b_i = float(dims.get("bf_i", dims.get("b_i", dims.get("bf", dims.get("b", 0.25)))))
+        b_j = float(dims.get("bf_j", dims.get("b_j", b_i)))
+        return 0.5 * (h_i + h_j), 0.5 * (b_i + b_j)
     if shape == "pipe":
         od = float(dims.get("od", dims.get("d", 0.35)))
         return od, od
@@ -237,8 +250,16 @@ def compute_member_utilization(
     section_map: dict[str, Section] | None = None,
     material_map: dict[str, Material] | None = None,
 ) -> float:
-    """Compute approximate axial + biaxial bending D/C interaction ratio (>= 0.0)."""
-    if model.results is None or not case_name:
+    """Return native ETABS steel design D/C ratio when present, else approximate elastic D/C."""
+    if model.results is None:
+        return 0.0
+
+    # Prefer ETABS native steel design PMM ratio when available
+    native_steel = model.results.steel_design.get(member.id)
+    if native_steel is not None and native_steel.pmm_ratio > 0.0:
+        return float(max(0.0, native_steel.pmm_ratio))
+
+    if not case_name:
         return 0.0
 
     case_forces = model.results.member_forces.get(case_name)
@@ -283,8 +304,123 @@ def compute_member_utilization(
     return float(max(0.0, float(np.max(dc))))
 
 
+def compute_rc_member_rebar_cm2(
+    model: UsmModel,
+    member: Member,
+    case_name: str,
+    *,
+    section_map: dict[str, Section] | None = None,
+    material_map: dict[str, Material] | None = None,
+) -> dict[str, float | str] | None:
+    """Estimate YJK-style RC rebar areas (cm^2) and column axial ratio ``Uc`` for concrete members.
+
+    Returns ``None`` for non-concrete (e.g. steel) members.
+    """
+    sec_lookup = section_map if section_map is not None else {s.id: s for s in model.sections}
+    mat_lookup = material_map if material_map is not None else {m.id: m for m in model.materials}
+    sec = _resolve_section(member, sec_lookup)
+    if sec is None:
+        return None
+    mat = mat_lookup.get(sec.material_id)
+    if mat is None or mat.type != "concrete":
+        return None
+
+    h_m, b_m = _section_depths(sec)
+    h_mm = max(h_m * 1000.0, 100.0)
+    b_mm = max(b_m * 1000.0, 100.0)
+    h0_mm = max(h_mm - 40.0, 0.85 * h_mm)
+    area_m2 = max(h_m * b_m, 1e-4)
+    area_mm2 = area_m2 * 1e6
+    fy_mpa = 360.0  # HRB400 design strength (GB 50010)
+    fc_kpa = float(mat.fc) if (mat.fc and mat.fc > 0.0) else 14.3e3  # C30 design fc default
+
+    res = (
+        model.results.member_forces.get(case_name, {}).get(member.id)
+        if (model.results is not None and case_name)
+        else None
+    )
+    m3_vals = np.asarray(res.m3, dtype=np.float64) if (res is not None and res.m3) else np.zeros(1)
+    m2_vals = np.asarray(res.m2, dtype=np.float64) if (res is not None and res.m2) else np.zeros(1)
+    p_vals = np.asarray(res.p, dtype=np.float64) if (res is not None and res.p) else np.zeros(1)
+
+    if member.role == "column":
+        # Axial compression N > 0 when P < 0
+        n_comp_kn = float(max(0.0, float(np.max(-p_vals))))
+        uc = n_comp_kn / max(fc_kpa * area_m2, 1e-6)
+
+        native_rc = model.results.concrete_design.get(member.id) if model.results is not None else None
+        if native_rc is not None and native_rc.as_col_cm2 > 0.0:
+            total_cm2 = float(native_rc.as_col_cm2)
+            # Split total longitudinal rebar into B-edge & H-edge single-side areas (accounting for shared corners)
+            m3_peak = float(np.max(np.abs(m3_vals)))
+            m2_peak = float(np.max(np.abs(m2_vals)))
+            w_sum = m3_peak + m2_peak
+            w_b = 0.5 if w_sum <= 1e-6 else (0.35 + 0.30 * (m3_peak / w_sum))
+            as_b_cm2 = total_cm2 * w_b * 0.65
+            as_h_cm2 = total_cm2 * (1.0 - w_b) * 0.65
+            return {
+                "kind": "column",
+                "source": "etabs_design",
+                "uc": uc,
+                "pmm_ratio": float(native_rc.pmm_ratio),
+                "as_b_cm2": as_b_cm2,
+                "as_h_cm2": as_h_cm2,
+                "as_cm2": total_cm2,
+                "label": f"Uc={uc:.2f} B:{as_b_cm2:.1f} H:{as_h_cm2:.1f}",
+            }
+
+        # B-edge single-side rebar As_B resists M3 (lever arm h0 along H-direction)
+        # H-edge single-side rebar As_H resists M2 (lever arm b0 along B-direction)
+        b0_mm = max(b_mm - 40.0, 0.85 * b_mm)
+        m3_peak = float(np.max(np.abs(m3_vals)))
+        m2_peak = float(np.max(np.abs(m2_vals)))
+        as_min_side_mm2 = 0.002 * area_mm2  # GB 50010 >= 0.2% per side
+        as_b_mm2 = max((m3_peak * 1e6) / max(0.9 * fy_mpa * h0_mm, 1e-6), as_min_side_mm2)
+        as_h_mm2 = max((m2_peak * 1e6) / max(0.9 * fy_mpa * b0_mm, 1e-6), as_min_side_mm2)
+        # Ensure total longitudinal rebar >= 0.6% Ac (corner bars shared between B & H edges)
+        as_b_cm2 = as_b_mm2 / 100.0
+        as_h_cm2 = as_h_mm2 / 100.0
+        as_min_total_cm2 = 0.006 * area_mm2 / 100.0
+        est_total_cm2 = max(2.0 * (as_b_cm2 + as_h_cm2) * 0.75, as_min_total_cm2)
+        return {
+            "kind": "column",
+            "uc": uc,
+            "as_b_cm2": as_b_cm2,
+            "as_h_cm2": as_h_cm2,
+            "as_cm2": est_total_cm2,
+            "label": f"Uc={uc:.2f} B:{as_b_cm2:.1f} H:{as_h_cm2:.1f}",
+        }
+
+    # Beam: prefer ETABS native concrete beam design rebar when available
+    native_rc = model.results.concrete_design.get(member.id) if model.results is not None else None
+    if native_rc is not None and (native_rc.as_top_cm2 > 0.0 or native_rc.as_bot_cm2 > 0.0):
+        as_top_cm2 = float(native_rc.as_top_cm2)
+        as_bot_cm2 = float(native_rc.as_bot_cm2)
+        return {
+            "kind": "beam",
+            "source": "etabs_design",
+            "as_top_cm2": as_top_cm2,
+            "as_bot_cm2": as_bot_cm2,
+            "label": f"T:{as_top_cm2:.1f}/B:{as_bot_cm2:.1f}",
+        }
+
+    # Fallback: negative M3 -> top rebar (As_top), positive M3 -> bottom rebar (As_bot)
+    m_neg_knm = float(max(0.0, float(np.max(-m3_vals))))
+    m_pos_knm = float(max(0.0, float(np.max(m3_vals))))
+    as_min_mm2 = 0.002 * b_mm * h_mm
+    as_top_cm2 = max((m_neg_knm * 1e6) / max(0.9 * fy_mpa * h0_mm, 1e-6), as_min_mm2) / 100.0
+    as_bot_cm2 = max((m_pos_knm * 1e6) / max(0.9 * fy_mpa * h0_mm, 1e-6), as_min_mm2) / 100.0
+    return {
+        "kind": "beam",
+        "as_top_cm2": as_top_cm2,
+        "as_bot_cm2": as_bot_cm2,
+        "label": f"T:{as_top_cm2:.1f}/B:{as_bot_cm2:.1f}",
+    }
+
+
 __all__ = [
     "FORCE_UNITS",
     "build_force_diagrams",
     "compute_member_utilization",
+    "compute_rc_member_rebar_cm2",
 ]

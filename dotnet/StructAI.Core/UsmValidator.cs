@@ -6,7 +6,7 @@ namespace StructAI.Core;
 public static class UsmValidator
 {
     private static readonly HashSet<string> AllowedMaterialTypes = new() { "concrete", "steel", "other" };
-    private static readonly HashSet<string> AllowedSectionShapes = new() { "rect", "i_section", "pipe", "box", "slab", "wall", "user" };
+    private static readonly HashSet<string> AllowedSectionShapes = new() { "rect", "i_section", "pipe", "box", "slab", "wall", "tapered", "user" };
     private static readonly HashSet<string> AllowedMemberRoles = new() { "column", "beam", "brace", "truss", "other" };
     private static readonly HashSet<string> AllowedAreaTypes = new() { "slab", "wall", "membrane" };
     private static readonly HashSet<string> AllowedPatternTypes = new() { "dead", "live", "wind", "seismic", "other" };
