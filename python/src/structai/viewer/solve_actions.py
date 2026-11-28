@@ -87,7 +87,7 @@ class SolveActionsMixin:
     def _ensure_saved_usm_path(self) -> Path:
         if self._model is None:
             raise RuntimeError("No USM model loaded.")
-        out = self._model_path or Path(r"C:\Temp\structai_run\workbench_input.json")
+        out = self._model_path or Path(r"C:\Temp\structai_run\workbench_input.usm")
         if self.edit_session is not None and (self.edit_session.dirty or self._model_path is None):
             out = self.save_model(out)
         return out
@@ -98,7 +98,7 @@ class SolveActionsMixin:
         except Exception as exc:
             self.log_message(f"ETABS solve aborted: {exc}")
             return
-        usm_out = usm_in.with_name(f"{usm_in.stem}_results.json")
+        usm_out = usm_in.with_name(f"{usm_in.stem}_results.usm")
 
         def _task(token: Any) -> tuple[Path, Any]:
             from structai.runners import EtabsCliRunner

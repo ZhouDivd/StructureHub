@@ -308,20 +308,26 @@ class StructAIViewerWindow(
         self.setWindowTitle(f"StructAI 3D Workbench - {project}{dirty_mark}")
 
     def _try_autoload_sibling_results(self) -> bool:
-        """If the active USM has no results, auto-load a sibling ``*_results.json`` when present."""
+        """If the active USM has no results, auto-load a sibling ``*_results.usm`` or ``*_results.json`` when present."""
         if self._model is None or self._model.results is not None or self._model_path is None:
             return False
         src = Path(self._model_path)
         if not src.parent.is_dir():
             return False
-        candidates: list[Path] = [src.with_name(f"{src.stem}_results{src.suffix}")]
-        for extra in sorted(src.parent.glob(f"{src.stem}*results*.json")):
-            if extra not in candidates:
-                candidates.append(extra)
-        if not any(c.is_file() for c in candidates):
-            for extra in sorted(src.parent.glob("*_results.json")):
+        candidates: list[Path] = [
+            src.with_name(f"{src.stem}_results{src.suffix}"),
+            src.with_name(f"{src.stem}_results.usm"),
+            src.with_name(f"{src.stem}_results.json"),
+        ]
+        for pattern in (f"{src.stem}*results*.usm", f"{src.stem}*results*.json"):
+            for extra in sorted(src.parent.glob(pattern)):
                 if extra not in candidates:
                     candidates.append(extra)
+        if not any(c.is_file() for c in candidates):
+            for pattern in ("*_results.usm", "*_results.json"):
+                for extra in sorted(src.parent.glob(pattern)):
+                    if extra not in candidates:
+                        candidates.append(extra)
         for cand in candidates:
             if cand.is_file() and cand.resolve() != src.resolve():
                 try:

@@ -464,9 +464,9 @@ class EditActionsMixin:
     def _on_save_as_dialog(self) -> None:
         if self.edit_session is None:
             return
-        start_dir = str(self._model_path) if self._model_path is not None else "edited_model.json"
+        start_dir = str(self._model_path) if self._model_path is not None else "edited_model.usm"
         path_str, _ = QFileDialog.getSaveFileName(
-            self, "保存 USM 模型", start_dir, "USM JSON (*.json)"
+            self, "保存 USM 模型", start_dir, "StructAI USM (*.usm);;USM JSON (*.json)"
         )
         if path_str:
             self.save_model(path_str)

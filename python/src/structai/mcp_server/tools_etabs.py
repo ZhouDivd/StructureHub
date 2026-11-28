@@ -62,7 +62,7 @@ def register_etabs_tools(
             out_usm = (
                 Path(output_usm_path).resolve()
                 if output_usm_path and output_usm_path.strip()
-                else resolved_usm.with_name(f"{resolved_usm.stem}_results.json")
+                else resolved_usm.with_name(f"{resolved_usm.stem}_results.usm")
             )
             out_usm.parent.mkdir(parents=True, exist_ok=True)
             target_edb = Path(edb_path).resolve() if edb_path and edb_path.strip() else None

@@ -117,7 +117,7 @@ class ExportActionsMixin:
             self,
             "打开 USM 模型文件",
             start_dir,
-            "USM JSON (*.json);;All Files (*)",
+            "StructAI USM (*.usm *.json);;USM Files (*.usm);;USM JSON (*.json);;All Files (*)",
         )
         if not path_str:
             return

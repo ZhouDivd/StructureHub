@@ -436,7 +436,7 @@ def test_rhino_etabs_viewer_open_and_pick_monkeypatched(
 
     run_res = mcp_pkg.etabs_run_and_pull(str(in_usm), assert_equilibrium=True)
     assert run_res["ok"] is True
-    expected_out = in_usm.with_name("model_in_results.json")
+    expected_out = in_usm.with_name("model_in_results.usm")
     assert run_res["output_usm_path"] == str(expected_out.resolve())
     assert mcp_pkg.SESSION.active_usm_path == str(expected_out.resolve())
 

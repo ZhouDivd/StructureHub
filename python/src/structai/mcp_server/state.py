@@ -93,7 +93,7 @@ def inspect_workspace_status(
 
     out_dir = root / "output"
     summary: dict[str, list[str]] = {
-        "usm_json": _collect_recent_files(out_dir, "*.json", limit=6),
+        "usm_files": (_collect_recent_files(out_dir, "*.usm", limit=6) + _collect_recent_files(out_dir, "*.json", limit=6))[:6],
         "abaqus_vtu": _collect_recent_files(out_dir, "*.vtu", limit=4),
         "report_docx": _collect_recent_files(out_dir, "*.docx", limit=4),
     }
