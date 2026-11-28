@@ -41,6 +41,8 @@ class VtuSessionController:
         self.legend_spec: Any | None = None
         self.cut_state: VtuViewCutState = VtuViewCutState()
         self.clip_box: tuple[float, float, float, float, float, float] | None = None
+        self._loaded_mtime_ns: int | None = None
+        self._loaded_size: int | None = None
 
     def clear(self) -> None:
         self.active_path = None
@@ -48,12 +50,24 @@ class VtuSessionController:
         self.last_range = None
         self.legend_spec = None
         self.clip_box = None
+        self._loaded_mtime_ns = None
+        self._loaded_size = None
 
     def load(self, vtu_path: str | Path) -> pv.DataSet:
         path = Path(vtu_path)
-        if self.active_path != path or self.raw_mesh is None:
+        stat = path.stat() if path.is_file() else None
+        mtime_ns = stat.st_mtime_ns if stat is not None else None
+        size = stat.st_size if stat is not None else None
+        if (
+            self.active_path != path
+            or self.raw_mesh is None
+            or mtime_ns != self._loaded_mtime_ns
+            or size != self._loaded_size
+        ):
             self.raw_mesh = load_vtu_mesh(path)
             self.active_path = path
+            self._loaded_mtime_ns = mtime_ns
+            self._loaded_size = size
         return self.raw_mesh
 
     def cut_coordinate_mm(self) -> float | None:

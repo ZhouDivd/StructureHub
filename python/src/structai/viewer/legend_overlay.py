@@ -51,6 +51,7 @@ def create_legend_overlay(parent: Any) -> Any:
             self._custom_pos: tuple[int, int] | None = None
             self._drag_offset: Any = None
             self._card_size: tuple[int, int] = (0, 0)
+            self._top_offset: int = 12
             self.hide()
 
         # -- public API ------------------------------------------------------
@@ -74,6 +75,11 @@ def create_legend_overlay(parent: Any) -> Any:
         def spec(self) -> LegendSpec | None:
             return self._spec
 
+        def set_top_offset(self, top_offset: int) -> None:
+            self._top_offset = max(8, int(top_offset))
+            if self._custom_pos is None:
+                self.reposition_in_host()
+
         def reset_position(self) -> None:
             self._custom_pos = None
             self.reposition_in_host()
@@ -86,7 +92,7 @@ def create_legend_overlay(parent: Any) -> Any:
             w, h = self._card_size
             if self._custom_pos is None:
                 x = max(8, hw - w - 12)
-                y = 12
+                y = max(8, min(int(self._top_offset), max(8, hh - h - 8)))
             else:
                 x = max(4, min(int(self._custom_pos[0]), max(4, hw - w - 4)))
                 y = max(4, min(int(self._custom_pos[1]), max(4, hh - h - 4)))
@@ -202,6 +208,7 @@ def create_modal_info_overlay(parent: Any) -> Any:
             self._text = ""
             self._custom_pos: tuple[int, int] | None = None
             self._drag_offset: Any = None
+            self._top_offset: int = 14
 
             layout = QtWidgets.QVBoxLayout(self)
             layout.setContentsMargins(12, 8, 12, 8)
@@ -267,6 +274,11 @@ def create_modal_info_overlay(parent: Any) -> Any:
         def text(self) -> str:
             return self._text
 
+        def set_top_offset(self, top_offset: int) -> None:
+            self._top_offset = max(8, int(top_offset))
+            if self._custom_pos is None:
+                self.reposition_in_host()
+
         def reset_position(self) -> None:
             self._custom_pos = None
             self.reposition_in_host()
@@ -278,9 +290,9 @@ def create_modal_info_overlay(parent: Any) -> Any:
             hw, hh = max(1, int(host.width())), max(1, int(host.height()))
             w, h = max(1, int(self.width())), max(1, int(self.height()))
             if self._custom_pos is None:
-                # Top-left beside the orientation cube, clear of top-right legend card
+                # Top-left beside the orientation cube, clear of top HUD pill
                 x = min(max(12, 118), max(12, hw - w - 12))
-                y = 14
+                y = max(8, min(int(self._top_offset), max(8, hh - h - 8)))
             else:
                 x = max(4, min(int(self._custom_pos[0]), max(4, hw - w - 4)))
                 y = max(4, min(int(self._custom_pos[1]), max(4, hh - h - 4)))

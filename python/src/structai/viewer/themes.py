@@ -12,28 +12,29 @@ QMainWindow, QWidget {
     font-size: 12px;
 }
 QMenuBar {
-    background-color: #161e2b;
+    background-color: #131924;
     color: #e6edf3;
-    border-bottom: 1px solid #253042;
+    border-bottom: 1px solid #1c2636;
 }
 QMenuBar::item:selected, QMenu::item:selected {
-    background-color: #26354a;
+    background-color: #1c2636;
 }
 QMenu {
-    background-color: #161e2b;
-    border: 1px solid #253042;
+    background-color: #131924;
+    border: 1px solid #1c2636;
+    color: #e6edf3;
 }
 QToolBar {
-    background-color: #161e2b;
+    background-color: #131924;
     border: none;
-    border-bottom: 1px solid #253042;
+    border-bottom: 1px solid #1c2636;
     spacing: 4px;
     padding: 4px;
 }
 QToolButton {
     background-color: #1c2636;
     color: #dbe4ef;
-    border: 1px solid #2b384d;
+    border: 1px solid #283548;
     border-radius: 6px;
     padding: 4px 8px;
 }
@@ -51,14 +52,14 @@ QDockWidget {
     color: #e6edf3;
 }
 QDockWidget::title {
-    background-color: #161e2b;
+    background-color: #131924;
     padding: 6px;
-    border-bottom: 1px solid #253042;
+    border-bottom: 1px solid #1c2636;
     font-weight: 600;
 }
 QGroupBox {
-    background-color: #161e2b;
-    border: 1px solid #253042;
+    background-color: #131924;
+    border: 1px solid #1c2636;
     border-radius: 8px;
     margin-top: 14px;
     padding: 10px 8px 8px 8px;
@@ -73,17 +74,17 @@ QGroupBox::title {
     font-weight: 600;
 }
 QFrame#analysisStrip {
-    background-color: #161e2b;
-    border-bottom: 1px solid #253042;
+    background-color: #131924;
+    border-bottom: 1px solid #1c2636;
 }
 QFrame#animationBar {
-    background-color: #161e2b;
-    border-top: 1px solid #253042;
+    background-color: #131924;
+    border-top: 1px solid #1c2636;
 }
 QComboBox, QSpinBox, QDoubleSpinBox, QListWidget, QLineEdit, QPlainTextEdit, QTableWidget {
     background-color: #0f141c;
     color: #e6edf3;
-    border: 1px solid #2b384d;
+    border: 1px solid #283548;
     border-radius: 5px;
     padding: 2px 6px;
 }
@@ -93,40 +94,40 @@ QComboBox, QSpinBox, QDoubleSpinBox {
 QHeaderView::section {
     background-color: #1c2636;
     color: #dbe4ef;
-    border: 1px solid #253042;
+    border: 1px solid #1c2636;
     padding: 4px;
 }
-QTabWidget::pane {
-    border: 1px solid #253042;
+QTabWidget#documentTabs::pane {
+    border: 1px solid #1c2636;
 }
-QTabBar::tab {
-    background-color: #161e2b;
+QTabWidget#documentTabs QTabBar::tab {
+    background-color: #131924;
     color: #94a3b8;
     padding: 6px 12px;
-    border: 1px solid #253042;
+    border: 1px solid #1c2636;
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
 }
-QTabBar::tab:selected {
-    background-color: #1f2b3d;
+QTabWidget#documentTabs QTabBar::tab:selected {
+    background-color: #1c2636;
     color: #ffffff;
     border-bottom-color: #38bdf8;
 }
 QPushButton {
-    background-color: #1f2b3d;
+    background-color: #1c2636;
     color: #e6edf3;
-    border: 1px solid #2f4059;
+    border: 1px solid #283548;
     border-radius: 6px;
     padding: 4px 10px;
 }
 QPushButton:hover {
-    background-color: #293952;
+    background-color: #26354a;
     border-color: #38bdf8;
 }
 QSlider::groove:horizontal {
     height: 4px;
     border-radius: 2px;
-    background-color: #253042;
+    background-color: #1c2636;
 }
 QSlider::sub-page:horizontal {
     background-color: #38bdf8;
@@ -139,9 +140,116 @@ QSlider::handle:horizontal {
     background-color: #38bdf8;
 }
 QStatusBar {
-    background-color: #161e2b;
+    background-color: #131924;
     color: #94a3b8;
-    border-top: 1px solid #253042;
+    border-top: 1px solid #1c2636;
+}
+
+/* B+C Components Dedicated Selectors */
+QFrame#workflowHeader {
+    background-color: #131924;
+    border-bottom: 1px solid #1c2636;
+    min-height: 42px;
+    max-height: 42px;
+}
+QPushButton#workflowPillBtn {
+    background-color: #1c2636;
+    color: #94a3b8;
+    border: 1px solid #283548;
+    border-radius: 14px;
+    padding: 4px 12px;
+}
+QPushButton#workflowPillBtn:hover {
+    color: #e6edf3;
+    border-color: #38bdf8;
+}
+QPushButton#workflowPillBtn[active="true"], QPushButton#workflowPillBtn:checked {
+    background-color: #1e3a5f;
+    color: #38bdf8;
+    border-color: #38bdf8;
+    font-weight: 600;
+}
+QFrame#activityRail {
+    background-color: #131924;
+    border-right: 1px solid #1c2636;
+    min-width: 48px;
+    max-width: 48px;
+}
+QToolButton#railBtn {
+    background-color: transparent;
+    color: #94a3b8;
+    border: none;
+    border-left: 2.5px solid transparent;
+    border-radius: 0px;
+    padding: 10px;
+}
+QToolButton#railBtn:hover {
+    background-color: #1c2636;
+    color: #38bdf8;
+}
+QToolButton#railBtn:checked {
+    background-color: #1c2636;
+    color: #38bdf8;
+    border-left: 2.5px solid #38bdf8;
+}
+QFrame#sideDrawer {
+    background-color: #161e2b;
+    border-right: 1px solid #1c2636;
+}
+QSplitter::handle:horizontal {
+    background-color: #1c2636;
+    width: 5px;
+}
+QSplitter::handle:horizontal:hover {
+    background-color: #38bdf8;
+}
+QFrame#viewportHudPill, QFrame#floatingInspectorCard, QFrame#floatingAnimPill {
+    background-color: rgba(17, 24, 39, 232);
+    border: 1px solid #283548;
+    border-radius: 10px;
+}
+QFrame#bottomDrawerBar {
+    background-color: #131924;
+    border-top: 1px solid #1c2636;
+    min-height: 32px;
+}
+QFrame#bottomDrawerBody {
+    background-color: #161e2b;
+    border-top: 1px solid #1c2636;
+}
+QPushButton[chip="true"] {
+    background-color: #1c2636;
+    color: #94a3b8;
+    border: 1px solid #283548;
+    border-radius: 12px;
+    padding: 3px 10px;
+}
+QPushButton[chip="true"]:hover {
+    color: #e6edf3;
+    border-color: #38bdf8;
+}
+QPushButton[chip="true"]:checked {
+    background-color: #1e3a5f;
+    color: #38bdf8;
+    border-color: #38bdf8;
+    font-weight: 600;
+}
+QFrame#collapsibleSection {
+    background-color: #131a26;
+    border: none;
+    border-radius: 8px;
+}
+QPushButton#sectionHeaderBtn {
+    background-color: transparent;
+    color: #7dd3fc;
+    border: none;
+    border-radius: 6px;
+    padding: 5px 8px;
+    text-align: left;
+    font-weight: 600;
+}
+QPushButton#sectionHeaderBtn:hover {
+    background-color: #1c2636;
 }
 """
 
@@ -153,9 +261,9 @@ QMainWindow, QWidget {
     font-size: 12px;
 }
 QMenuBar {
-    background-color: #f1f5f9;
+    background-color: #ffffff;
     color: #0f172a;
-    border-bottom: 1px solid #cbd5e1;
+    border-bottom: 1px solid #e2e8f0;
 }
 QMenuBar::item:selected, QMenu::item:selected {
     background-color: #e2e8f0;
@@ -166,9 +274,9 @@ QMenu {
     border: 1px solid #cbd5e1;
 }
 QToolBar {
-    background-color: #f1f5f9;
+    background-color: #ffffff;
     border: none;
-    border-bottom: 1px solid #cbd5e1;
+    border-bottom: 1px solid #e2e8f0;
     spacing: 4px;
     padding: 4px;
 }
@@ -193,9 +301,9 @@ QDockWidget {
     color: #0f172a;
 }
 QDockWidget::title {
-    background-color: #f1f5f9;
+    background-color: #ffffff;
     padding: 6px;
-    border-bottom: 1px solid #cbd5e1;
+    border-bottom: 1px solid #e2e8f0;
     font-weight: 600;
 }
 QGroupBox {
@@ -215,12 +323,12 @@ QGroupBox::title {
     font-weight: 600;
 }
 QFrame#analysisStrip {
-    background-color: #f1f5f9;
-    border-bottom: 1px solid #cbd5e1;
+    background-color: #ffffff;
+    border-bottom: 1px solid #e2e8f0;
 }
 QFrame#animationBar {
-    background-color: #f1f5f9;
-    border-top: 1px solid #cbd5e1;
+    background-color: #ffffff;
+    border-top: 1px solid #e2e8f0;
 }
 QComboBox, QSpinBox, QDoubleSpinBox, QListWidget, QLineEdit, QPlainTextEdit, QTableWidget {
     background-color: #ffffff;
@@ -238,10 +346,10 @@ QHeaderView::section {
     border: 1px solid #cbd5e1;
     padding: 4px;
 }
-QTabWidget::pane {
+QTabWidget#documentTabs::pane {
     border: 1px solid #cbd5e1;
 }
-QTabBar::tab {
+QTabWidget#documentTabs QTabBar::tab {
     background-color: #f1f5f9;
     color: #475569;
     padding: 6px 12px;
@@ -249,7 +357,7 @@ QTabBar::tab {
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
 }
-QTabBar::tab:selected {
+QTabWidget#documentTabs QTabBar::tab:selected {
     background-color: #ffffff;
     color: #0f172a;
     border-bottom-color: #0284c7;
@@ -281,41 +389,150 @@ QSlider::handle:horizontal {
     background-color: #0284c7;
 }
 QStatusBar {
+    background-color: #ffffff;
+    color: #475569;
+    border-top: 1px solid #e2e8f0;
+}
+
+/* B+C Components Dedicated Selectors */
+QFrame#workflowHeader {
+    background-color: #ffffff;
+    border-bottom: 1px solid #e2e8f0;
+    min-height: 42px;
+    max-height: 42px;
+}
+QPushButton#workflowPillBtn {
     background-color: #f1f5f9;
     color: #475569;
-    border-top: 1px solid #cbd5e1;
+    border: 1px solid #cbd5e1;
+    border-radius: 14px;
+    padding: 4px 12px;
+}
+QPushButton#workflowPillBtn:hover {
+    color: #0f172a;
+    border-color: #0284c7;
+}
+QPushButton#workflowPillBtn[active="true"], QPushButton#workflowPillBtn:checked {
+    background-color: #e0f2fe;
+    color: #0284c7;
+    border-color: #0284c7;
+    font-weight: 600;
+}
+QFrame#activityRail {
+    background-color: #ffffff;
+    border-right: 1px solid #e2e8f0;
+    min-width: 48px;
+    max-width: 48px;
+}
+QToolButton#railBtn {
+    background-color: transparent;
+    color: #475569;
+    border: none;
+    border-left: 2.5px solid transparent;
+    border-radius: 0px;
+    padding: 10px;
+}
+QToolButton#railBtn:hover {
+    background-color: #f1f5f9;
+    color: #0284c7;
+}
+QToolButton#railBtn:checked {
+    background-color: #f1f5f9;
+    color: #0284c7;
+    border-left: 2.5px solid #0284c7;
+}
+QFrame#sideDrawer {
+    background-color: #f8fafc;
+    border-right: 1px solid #e2e8f0;
+}
+QSplitter::handle:horizontal {
+    background-color: #e2e8f0;
+    width: 5px;
+}
+QSplitter::handle:horizontal:hover {
+    background-color: #0284c7;
+}
+QFrame#viewportHudPill, QFrame#floatingInspectorCard, QFrame#floatingAnimPill {
+    background-color: rgba(255, 255, 255, 238);
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+}
+QFrame#bottomDrawerBar {
+    background-color: #ffffff;
+    border-top: 1px solid #e2e8f0;
+    min-height: 32px;
+}
+QFrame#bottomDrawerBody {
+    background-color: #f8fafc;
+    border-top: 1px solid #e2e8f0;
+}
+QPushButton[chip="true"] {
+    background-color: #f1f5f9;
+    color: #475569;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    padding: 3px 10px;
+}
+QPushButton[chip="true"]:hover {
+    color: #0f172a;
+    border-color: #0284c7;
+}
+QPushButton[chip="true"]:checked {
+    background-color: #e0f2fe;
+    color: #0284c7;
+    border-color: #0284c7;
+    font-weight: 600;
+}
+QFrame#collapsibleSection {
+    background-color: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+}
+QPushButton#sectionHeaderBtn {
+    background-color: transparent;
+    color: #0284c7;
+    border: none;
+    border-radius: 6px;
+    padding: 5px 8px;
+    text-align: left;
+    font-weight: 600;
+}
+QPushButton#sectionHeaderBtn:hover {
+    background-color: #f1f5f9;
 }
 """
 
 _BG_PRESET_ITEMS: list[tuple[str, str]] = [
-    ("深蓝 / Dark", "#11161f"),
-    ("纯白 / White", "#ffffff"),
-    ("浅灰 / Light", "#f8fafc"),
-    ("青灰 / Slate", "#1e293b"),
-    ("纯黑 / Black", "#000000"),
-    ("CAD蓝 / CAD", "#1a2332"),
+    ("深蓝", "#11161f"),
+    ("纯白", "#ffffff"),
+    ("浅灰", "#f8fafc"),
+    ("青灰", "#1e293b"),
+    ("纯黑", "#000000"),
+    ("CAD蓝", "#1a2332"),
 ]
 
 _MODE_LABELS: list[tuple[ViewerMode, str]] = [
-    (ViewerMode.MODEL, "模型几何 / Model"),
-    (ViewerMode.DEFORMED, "变形云图 / Deformed"),
-    (ViewerMode.FORCE_DIAGRAM, "内力图 / Force Diagram"),
-    (ViewerMode.MODAL, "模态振型 / Modal"),
-    (ViewerMode.UTILIZATION, "应力比 / Utilization"),
+    (ViewerMode.MODEL, "模型"),
+    (ViewerMode.DEFORMED, "变形"),
+    (ViewerMode.FORCE_DIAGRAM, "内力"),
+    (ViewerMode.MODAL, "振型"),
+    (ViewerMode.UTILIZATION, "应力比"),
 ]
 
 _ROLE_OPTIONS: list[tuple[str, str]] = [
-    ("column", "柱 / Column"),
-    ("beam", "梁 / Beam"),
-    ("brace", "斜撑 / Brace"),
-    ("wall", "剪力墙 / Wall"),
-    ("slab", "楼板 / Slab"),
+    ("column", "柱"),
+    ("beam", "梁"),
+    ("brace", "撑"),
+    ("wall", "墙"),
+    ("slab", "板"),
 ]
 
 _VTU_SCALAR_LABELS: dict[str, tuple[str, str]] = {
-    "Mises_MPa": ("Mises Stress", "MPa"),
-    "U_mag_mm": ("Displacement", "mm"),
-    "PEEQ": ("PEEQ", ""),
+    "Mises_MPa": ("Mises应力 (包络)", "MPa"),
+    "Mises_SNEG_MPa": ("Mises应力 (下端/内侧)", "MPa"),
+    "Mises_SPOS_MPa": ("Mises应力 (上端/外侧)", "MPa"),
+    "U_mag_mm": ("位移幅值", "mm"),
+    "PEEQ": ("塑性应变", ""),
 }
 
 _TOGGLE_SPECS: list[tuple[str, str]] = [

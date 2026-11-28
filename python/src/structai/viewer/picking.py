@@ -241,6 +241,8 @@ def _resolve_node_pick(
         [(scene.nodes_cloud, "node_index", "point")],
         point_id,
     )
+    if idx is None and scene.nodes_cloud is None and 0 <= int(point_id) < len(scene.node_ids_rendered):
+        idx = int(point_id)
     if idx is None or not (0 <= idx < len(scene.node_ids_rendered)):
         return PickEvent(object_type="none")
 

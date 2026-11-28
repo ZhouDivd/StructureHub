@@ -162,7 +162,10 @@ import math
 import os
 from xml.sax.saxutils import escape
 
+import odbAccess
 from odbAccess import openOdb
+
+ELEMENT_NODAL = getattr(odbAccess, "ELEMENT_NODAL", None)
 
 ODB_PATH = {odb_lit}
 VTU_PATH = {vtu_lit}
@@ -346,6 +349,174 @@ def _write_vtu(out_path, points, cells, cell_types, point_data, cell_data):
         fh.write("\\n".join(lines) + "\\n")
 
 
+def _extract_cell_and_nodal_scalar(
+    field_obj,
+    cells,
+    n_pts,
+    n_cells,
+    node_map,
+    node_label_only,
+    elem_map,
+    elem_label_only,
+    value_fn,
+):
+    """Aggregate Abaqus scalar field over thickness sectionPoints by ENVELOPE (max), not average.
+
+    For shell elements (e.g. S4R/S3R with SNEG/SPOS sectionPoints), averaging across
+    thickness skins cancels bending stress. Instead:
+      - At each (element, integration_point), take max across sectionPoints; then average
+        across in-plane integration points for cell values.
+      - When ELEMENT_NODAL is supported, compute nodal values from corner extrapolations
+        with Abaqus-style 75% relative averaging threshold.
+      - Also track separate SNEG (min sp.number) and SPOS (max sp.number) surfaces.
+    """
+    ip_env = {{}}
+    ip_by_sp = {{}}
+    no_sp_sum = [0.0] * n_cells
+    no_sp_cnt = [0] * n_cells
+    all_sp_nums = set()
+
+    for val in field_obj.values:
+        inst_obj = getattr(val, "instance", None)
+        inst_name = inst_obj.name if inst_obj is not None else ""
+        e_lbl = int(getattr(val, "elementLabel", -1))
+        c_idx = elem_map.get((inst_name, e_lbl))
+        if c_idx is None:
+            c_idx = elem_label_only.get(e_lbl)
+        if c_idx is None:
+            continue
+        sval = float(value_fn(val))
+        sp = getattr(val, "sectionPoint", None)
+        sp_num = getattr(sp, "number", None) if sp is not None else None
+        if sp_num is None:
+            no_sp_sum[c_idx] += sval
+            no_sp_cnt[c_idx] += 1
+            continue
+        sp_num = int(sp_num)
+        all_sp_nums.add(sp_num)
+        ip_raw = getattr(val, "integrationPoint", None)
+        ip_idx = int(ip_raw) if ip_raw is not None else 0
+        ip_key = (c_idx, ip_idx)
+        prev = ip_env.get(ip_key)
+        if prev is None or sval > prev:
+            ip_env[ip_key] = sval
+        ip_by_sp[(c_idx, ip_idx, sp_num)] = sval
+
+    cell_env = [0.0] * n_cells
+    cell_has = [False] * n_cells
+    if ip_env:
+        c_sum = [0.0] * n_cells
+        c_cnt = [0] * n_cells
+        for (c_idx, _ip), sval in ip_env.items():
+            c_sum[c_idx] += sval
+            c_cnt[c_idx] += 1
+        for i in range(n_cells):
+            if c_cnt[i] > 0:
+                cell_env[i] = c_sum[i] / c_cnt[i]
+                cell_has[i] = True
+    for i in range(n_cells):
+        if no_sp_cnt[i] > 0 and not cell_has[i]:
+            cell_env[i] = no_sp_sum[i] / no_sp_cnt[i]
+            cell_has[i] = True
+
+    sp_min_num = min(all_sp_nums) if len(all_sp_nums) > 1 else None
+    sp_max_num = max(all_sp_nums) if len(all_sp_nums) > 1 else None
+    cell_sneg = None
+    cell_spos = None
+    if sp_min_num is not None and sp_max_num is not None:
+        sneg_sum = [0.0] * n_cells
+        sneg_cnt = [0] * n_cells
+        spos_sum = [0.0] * n_cells
+        spos_cnt = [0] * n_cells
+        for (c_idx, _ip, sp_num), sval in ip_by_sp.items():
+            if sp_num == sp_min_num:
+                sneg_sum[c_idx] += sval
+                sneg_cnt[c_idx] += 1
+            if sp_num == sp_max_num:
+                spos_sum[c_idx] += sval
+                spos_cnt[c_idx] += 1
+        cell_sneg = [
+            sneg_sum[i] / sneg_cnt[i] if sneg_cnt[i] > 0 else cell_env[i]
+            for i in range(n_cells)
+        ]
+        cell_spos = [
+            spos_sum[i] / spos_cnt[i] if spos_cnt[i] > 0 else cell_env[i]
+            for i in range(n_cells)
+        ]
+
+    def _nodal_75(per_elem_node_vals, fallback_cell):
+        if not per_elem_node_vals:
+            p_sum = [0.0] * n_pts
+            p_cnt = [0] * n_pts
+            for c_i, conn in enumerate(cells):
+                if not cell_has[c_i]:
+                    continue
+                val_c = fallback_cell[c_i]
+                for pt_idx in conn:
+                    p_sum[pt_idx] += val_c
+                    p_cnt[pt_idx] += 1
+            return [p_sum[i] / p_cnt[i] if p_cnt[i] > 0 else 0.0 for i in range(n_pts)]
+
+        by_pt = {{}}
+        g_min = None
+        g_max = None
+        for (_inst_e, _e_lbl, pt_idx), sval in per_elem_node_vals.items():
+            by_pt.setdefault(pt_idx, []).append(sval)
+            if g_min is None or sval < g_min:
+                g_min = sval
+            if g_max is None or sval > g_max:
+                g_max = sval
+        g_range = (g_max - g_min) if (g_min is not None and g_max is not None) else 0.0
+        out = [0.0] * n_pts
+        for pt_idx, vals in by_pt.items():
+            v_hi = max(vals)
+            v_lo = min(vals)
+            if g_range <= 1e-12 or (v_hi - v_lo) <= 0.75 * g_range:
+                out[pt_idx] = sum(vals) / len(vals)
+            else:
+                out[pt_idx] = v_hi
+        return out
+
+    en_env = {{}}
+    en_sneg = {{}}
+    en_spos = {{}}
+    if ELEMENT_NODAL is not None and hasattr(field_obj, "getSubset"):
+        try:
+            en_field = field_obj.getSubset(position=ELEMENT_NODAL)
+            for val in en_field.values:
+                inst_obj = getattr(val, "instance", None)
+                inst_name = inst_obj.name if inst_obj is not None else ""
+                n_lbl = int(getattr(val, "nodeLabel", -1))
+                pt_idx = node_map.get((inst_name, n_lbl))
+                if pt_idx is None:
+                    pt_idx = node_label_only.get(n_lbl)
+                if pt_idx is None:
+                    continue
+                e_lbl = int(getattr(val, "elementLabel", -1))
+                sval = float(value_fn(val))
+                key = (inst_name, e_lbl, pt_idx)
+                prev = en_env.get(key)
+                if prev is None or sval > prev:
+                    en_env[key] = sval
+                sp = getattr(val, "sectionPoint", None)
+                sp_num = getattr(sp, "number", None) if sp is not None else None
+                if sp_num is not None:
+                    sp_num = int(sp_num)
+                    if sp_min_num is not None and sp_num == sp_min_num:
+                        en_sneg[key] = sval
+                    if sp_max_num is not None and sp_num == sp_max_num:
+                        en_spos[key] = sval
+        except Exception:
+            en_env = {{}}
+            en_sneg = {{}}
+            en_spos = {{}}
+
+    pt_env = _nodal_75(en_env, cell_env)
+    pt_sneg = _nodal_75(en_sneg, cell_sneg) if cell_sneg is not None else None
+    pt_spos = _nodal_75(en_spos, cell_spos) if cell_spos is not None else None
+    return cell_env, pt_env, cell_sneg, pt_sneg, cell_spos, pt_spos
+
+
 def main():
     odb = openOdb(path=ODB_PATH, readOnly=True)
     try:
@@ -428,61 +599,45 @@ def main():
                 u_vec[pt_idx] = (ux, uy, uz)
                 u_mag[pt_idx] = math.sqrt(ux * ux + uy * uy + uz * uz)
 
-        mises_sum = [0.0] * n_cells
-        mises_cnt = [0] * n_cells
+        cell_mises = [0.0] * n_cells
+        point_mises = [0.0] * n_pts
+        cell_sneg = None
+        point_sneg = None
+        cell_spos = None
+        point_spos = None
         if "S" in frame.fieldOutputs:
-            for val in frame.fieldOutputs["S"].values:
-                inst_obj = getattr(val, "instance", None)
-                inst_name = inst_obj.name if inst_obj is not None else ""
-                e_lbl = int(getattr(val, "elementLabel", -1))
-                c_idx = elem_map.get((inst_name, e_lbl))
-                if c_idx is None:
-                    c_idx = elem_label_only.get(e_lbl)
-                if c_idx is None:
-                    continue
-                mises_sum[c_idx] += _extract_mises(val)
-                mises_cnt[c_idx] += 1
+            (
+                cell_mises,
+                point_mises,
+                cell_sneg,
+                point_sneg,
+                cell_spos,
+                point_spos,
+            ) = _extract_cell_and_nodal_scalar(
+                frame.fieldOutputs["S"],
+                cells,
+                n_pts,
+                n_cells,
+                node_map,
+                node_label_only,
+                elem_map,
+                elem_label_only,
+                _extract_mises,
+            )
 
-        cell_mises = [
-            mises_sum[i] / mises_cnt[i] if mises_cnt[i] > 0 else 0.0
-            for i in range(n_cells)
-        ]
-
-        pt_mises_sum = [0.0] * n_pts
-        pt_mises_cnt = [0] * n_pts
-        for c_idx, conn in enumerate(cells):
-            if mises_cnt[c_idx] == 0:
-                continue
-            m_val = cell_mises[c_idx]
-            for pt_idx in conn:
-                pt_mises_sum[pt_idx] += m_val
-                pt_mises_cnt[pt_idx] += 1
-        point_mises = [
-            pt_mises_sum[i] / pt_mises_cnt[i] if pt_mises_cnt[i] > 0 else 0.0
-            for i in range(n_pts)
-        ]
-
-        peeq_sum = [0.0] * n_cells
-        peeq_cnt = [0] * n_cells
+        cell_peeq = [0.0] * n_cells
         if "PEEQ" in frame.fieldOutputs:
-            for val in frame.fieldOutputs["PEEQ"].values:
-                inst_obj = getattr(val, "instance", None)
-                inst_name = inst_obj.name if inst_obj is not None else ""
-                e_lbl = int(getattr(val, "elementLabel", -1))
-                c_idx = elem_map.get((inst_name, e_lbl))
-                if c_idx is None:
-                    c_idx = elem_label_only.get(e_lbl)
-                if c_idx is None:
-                    continue
-                d = val.data
-                p_val = float(d[0]) if hasattr(d, "__len__") else float(d)
-                peeq_sum[c_idx] += p_val
-                peeq_cnt[c_idx] += 1
-
-        cell_peeq = [
-            peeq_sum[i] / peeq_cnt[i] if peeq_cnt[i] > 0 else 0.0
-            for i in range(n_cells)
-        ]
+            cell_peeq, _, _, _, _, _ = _extract_cell_and_nodal_scalar(
+                frame.fieldOutputs["PEEQ"],
+                cells,
+                n_pts,
+                n_cells,
+                node_map,
+                node_label_only,
+                elem_map,
+                elem_label_only,
+                lambda val: float(val.data[0]) if hasattr(val.data, "__len__") else float(val.data),
+            )
 
         point_data = {{
             "U_mm": u_vec,
@@ -493,6 +648,12 @@ def main():
             "Mises_MPa": cell_mises,
             "PEEQ": cell_peeq,
         }}
+        if cell_sneg is not None and point_sneg is not None:
+            point_data["Mises_SNEG_MPa"] = point_sneg
+            cell_data["Mises_SNEG_MPa"] = cell_sneg
+        if cell_spos is not None and point_spos is not None:
+            point_data["Mises_SPOS_MPa"] = point_spos
+            cell_data["Mises_SPOS_MPa"] = cell_spos
         _write_vtu(VTU_PATH, points, cells, cell_types, point_data, cell_data)
 
         job_data = getattr(odb, "jobData", None)

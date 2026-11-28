@@ -3,29 +3,30 @@
 from __future__ import annotations
 
 import math
-from pathlib import Path
 from typing import Any
 
-import imageio
 import numpy as np
-import pyvista as pv
-from PIL import Image, ImageDraw, ImageFont
 
 from structai.usm import UsmModel
+from structai.viewer.banner_utils import (
+    find_cjk_font_path,
+    overlay_chinese_banner,
+)
 from structai.viewer.legend import (
     DIVERGING_SCALARS,
-    draw_legend_pil,
-    legend_extent,
-    resolve_legend_spec,
     role_colormap,
     symmetric_range,
     utilization_colormap,
+)
+from structai.viewer.offscreen_export import (
+    render_deformed_animation,
+    render_multiview_grid,
+    render_snapshot,
 )
 from structai.viewer.state import (
     CameraPreset,
     DisplayOptions,
     SceneBuildResult,
-    ViewerFilter,
     ViewerMode,
     compute_model_bounds,
     is_light_background,
@@ -39,144 +40,12 @@ except ImportError:  # pragma: no cover - allows unit tests when scene.py is bui
     build_scene = None  # type: ignore[assignment]
 
 
-_CJK_FONT_CANDIDATES: tuple[str, ...] = (
-    r"C:\Windows\Fonts\msyh.ttc",
-    r"C:\Windows\Fonts\simhei.ttf",
-    r"C:\Windows\Fonts\Deng.ttf",
-    r"C:\Windows\Fonts\simsun.ttc",
-    r"C:\Windows\Fonts\msyhbd.ttc",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-    "/System/Library/Fonts/PingFang.ttc",
-    "/System/Library/Fonts/STHeiti Light.ttc",
-)
-
 def _get_build_scene() -> Any:
     if build_scene is not None:
         return build_scene
     from structai.viewer.scene import build_scene as imported_build_scene
 
     return imported_build_scene
-
-
-def find_cjk_font_path() -> Path | None:
-    """Locate an installed TrueType/OpenType font with CJK glyph support."""
-    for raw_path in _CJK_FONT_CANDIDATES:
-        candidate = Path(raw_path)
-        if candidate.is_file():
-            return candidate
-    return None
-
-
-def _load_font(font_path: Path | None, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    if font_path is not None:
-        try:
-            return ImageFont.truetype(str(font_path), size=size)
-        except OSError:
-            pass
-    return ImageFont.load_default()
-
-
-def _background_rgb(background_color: str) -> tuple[int, int, int]:
-    """Resolve a background colour string into an RGB triple."""
-    hex_value = resolve_background_color(background_color).lstrip("#")
-    if len(hex_value) == 3:
-        hex_value = "".join(ch * 2 for ch in hex_value)
-    try:
-        return (int(hex_value[0:2], 16), int(hex_value[2:4], 16), int(hex_value[4:6], 16))
-    except ValueError:
-        return (255, 255, 255)
-
-
-def overlay_chinese_banner(
-    image: np.ndarray,
-    title: str = "",
-    subtitle: str = "",
-    footer: str = "",
-    *,
-    light_theme: bool = False,
-) -> np.ndarray:
-    """Draw semi-transparent header/footer strips with CJK/ASCII text via Pillow."""
-    arr = np.asarray(image)
-    if arr.ndim != 3 or arr.shape[2] not in (3, 4):
-        raise ValueError(f"Expected HxWx3 or HxWx4 image array, got shape {arr.shape}")
-
-    has_alpha = arr.shape[2] == 4
-    arr_u8 = arr.astype(np.uint8, copy=False)
-    if not (title or subtitle or footer):
-        return arr_u8.copy()
-
-    base = Image.fromarray(arr_u8, mode="RGBA" if has_alpha else "RGB").convert("RGBA")
-    width, height = base.size
-    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-
-    font_path = find_cjk_font_path()
-    title_size = max(18, min(32, height // 30))
-    sub_size = max(13, min(22, height // 44))
-    footer_size = max(12, min(18, height // 50))
-
-    title_font = _load_font(font_path, title_size)
-    sub_font = _load_font(font_path, sub_size)
-    footer_font = _load_font(font_path, footer_size)
-
-    pad_x = max(16, width // 64)
-    pad_y = max(10, height // 80)
-
-    if light_theme:
-        strip_fill = (248, 250, 252, 232)
-        accent_line = (2, 132, 199, 220)
-        title_color = (15, 23, 42, 255)
-        sub_color = (71, 85, 105, 255)
-        footer_border = (148, 163, 184, 210)
-        footer_color = (30, 41, 59, 255)
-    else:
-        strip_fill = (15, 23, 42, 210)
-        accent_line = (56, 189, 248, 220)
-        title_color = (248, 250, 252, 255)
-        sub_color = (203, 213, 225, 255)
-        footer_border = (100, 116, 139, 200)
-        footer_color = (226, 232, 240, 255)
-
-    if title or subtitle:
-        lines: list[tuple[str, Any, tuple[int, int, int, int], int]] = []
-        total_h = pad_y * 2
-        if title:
-            bbox = draw.textbbox((0, 0), title, font=title_font)
-            th = max(title_size, bbox[3] - bbox[1])
-            lines.append((title, title_font, title_color, th))
-            total_h += th
-        if subtitle:
-            bbox = draw.textbbox((0, 0), subtitle, font=sub_font)
-            sh = max(sub_size, bbox[3] - bbox[1])
-            if lines:
-                total_h += 4
-            lines.append((subtitle, sub_font, sub_color, sh))
-            total_h += sh
-
-        draw.rectangle([(0, 0), (width, total_h)], fill=strip_fill)
-        draw.line([(0, total_h), (width, total_h)], fill=accent_line, width=2)
-
-        y_cursor = pad_y
-        for idx, (text, font, color, line_h) in enumerate(lines):
-            draw.text((pad_x, y_cursor), text, font=font, fill=color)
-            y_cursor += line_h + (4 if idx == 0 and len(lines) > 1 else 0)
-
-    if footer:
-        bbox = draw.textbbox((0, 0), footer, font=footer_font)
-        fh = max(footer_size, bbox[3] - bbox[1])
-        strip_h = fh + pad_y * 2
-        y_top = max(0, height - strip_h)
-        draw.rectangle([(0, y_top), (width, height)], fill=strip_fill)
-        draw.line([(0, y_top), (width, y_top)], fill=footer_border, width=1)
-        draw.text((pad_x, y_top + pad_y), footer, font=footer_font, fill=footer_color)
-
-    composited = Image.alpha_composite(base, overlay)
-    if not has_alpha:
-        composited = composited.convert("RGB")
-    return np.asarray(composited, dtype=np.uint8)
 
 
 def apply_camera_preset(
@@ -689,209 +558,6 @@ def _add_member_value_labels(
             )
     except Exception:
         pass
-
-
-def render_snapshot(
-    model: UsmModel,
-    output_path: str | Path,
-    options: DisplayOptions | None = None,
-    flt: ViewerFilter | None = None,
-    width: int = 1600,
-    height: int = 1000,
-    title: str = "",
-    subtitle: str = "",
-) -> Path:
-    """Render a single offscreen PNG snapshot with optional CJK banner."""
-    opts = options or DisplayOptions()
-    light_theme = is_light_background(opts.background_color)
-    build_scene_fn = _get_build_scene()
-    scene = build_scene_fn(model, opts, flt)
-
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-
-    plotter = pv.Plotter(off_screen=True, window_size=(width, height))
-    try:
-        populate_plotter(plotter, model, scene, opts)
-        img = plotter.screenshot(return_img=True)
-    finally:
-        plotter.close()
-
-    img = draw_legend_pil(
-        img,
-        resolve_legend_spec(scene, opts),
-        theme="light" if light_theme else "dark",
-        position="right",
-        top_inset=76 if (title or subtitle) else 18,
-        bottom_inset=18,
-    )
-
-    if title or subtitle:
-        img = overlay_chinese_banner(
-            img,
-            title=title,
-            subtitle=subtitle,
-            light_theme=light_theme,
-        )
-
-    Image.fromarray(img).save(out)
-    return out
-
-
-def render_multiview_grid(
-    model: UsmModel,
-    output_path: str | Path,
-    options: DisplayOptions | None = None,
-    flt: ViewerFilter | None = None,
-    panel_size: tuple[int, int] = (900, 620),
-    title: str = "",
-    legend_gutter: bool = True,
-) -> Path:
-    """Render a 2x2 multiview grid (ISO, TOP, FRONT, RIGHT) into a single PNG.
-
-    With ``legend_gutter`` the canvas is widened on the right so the colour
-    legend sits in its own strip instead of covering a panel; the four panels
-    keep their requested size.
-    """
-    opts = options or DisplayOptions()
-    light_theme = is_light_background(opts.background_color)
-    build_scene_fn = _get_build_scene()
-    scene = build_scene_fn(model, opts, flt)
-    bounds = compute_model_bounds(model)
-
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-
-    panels_spec: tuple[tuple[CameraPreset, str], ...] = (
-        (CameraPreset.ISO, "等轴测 ISO"),
-        (CameraPreset.TOP, "平面 TOP"),
-        (CameraPreset.FRONT, "正立面 FRONT"),
-        (CameraPreset.RIGHT, "侧立面 RIGHT"),
-    )
-
-    panel_w, panel_h = int(panel_size[0]), int(panel_size[1])
-    rendered_panels: list[np.ndarray] = []
-
-    plotter = pv.Plotter(off_screen=True, window_size=(panel_w, panel_h))
-    try:
-        populate_plotter(plotter, model, scene, opts)
-        for preset, label in panels_spec:
-            apply_camera_preset(plotter, preset, bounds)
-            img = plotter.screenshot(return_img=True)
-            rendered_panels.append(
-                overlay_chinese_banner(img, footer=label, light_theme=light_theme)
-            )
-    finally:
-        plotter.close()
-
-    top_row = np.concatenate([rendered_panels[0], rendered_panels[1]], axis=1)
-    bottom_row = np.concatenate([rendered_panels[2], rendered_panels[3]], axis=1)
-    grid = np.concatenate([top_row, bottom_row], axis=0)
-
-    spec = resolve_legend_spec(scene, opts)
-    theme = "light" if light_theme else "dark"
-    if spec is not None and (spec.entries or spec.ticks):
-        if legend_gutter:
-            # Reserve a gutter on the right so the card never covers a panel.
-            scale = max(0.8, min(1.5, grid.shape[0] / 900.0))
-            card_w, _card_h = legend_extent(spec, image_height=int(grid.shape[0]), theme=theme)
-            gutter = card_w + int(round(42 * scale))
-            channels = grid.shape[2] if grid.ndim == 3 else 1
-            strip = np.empty((grid.shape[0], gutter, channels), dtype=grid.dtype)
-            strip[:, :] = np.asarray(_background_rgb(opts.background_color), dtype=grid.dtype).reshape(
-                1, 1, channels
-            )
-            grid = np.concatenate([grid, strip], axis=1)
-
-    grid = draw_legend_pil(
-        grid,
-        spec,
-        theme=theme,
-        position="right",
-        top_inset=84 if title else 20,
-        bottom_inset=20,
-        max_height=int(panel_h * 0.92),
-    )
-
-    if title:
-        grid = overlay_chinese_banner(grid, title=title, light_theme=light_theme)
-
-    Image.fromarray(grid).save(out)
-    return out
-
-
-def render_deformed_animation(
-    model: UsmModel,
-    output_path: str | Path,
-    options: DisplayOptions | None = None,
-    flt: ViewerFilter | None = None,
-    n_frames: int = 24,
-    fps: int = 15,
-    width: int = 1280,
-    height: int = 720,
-    title: str = "",
-) -> Path:
-    """Render a deformed or modal phase animation to MP4 (or GIF)."""
-    base_opts = (options or DisplayOptions(mode=ViewerMode.DEFORMED)).model_copy()
-    if base_opts.mode not in (ViewerMode.DEFORMED, ViewerMode.MODAL):
-        base_opts = base_opts.model_copy(update={"mode": ViewerMode.DEFORMED})
-    light_theme = is_light_background(base_opts.background_color)
-
-    aligned_w = max(16, (int(width) // 16) * 16)
-    aligned_h = max(16, (int(height) // 16) * 16)
-    total_frames = max(2, int(n_frames))
-
-    build_scene_fn = _get_build_scene()
-    ref_scene = build_scene_fn(model, base_opts, flt)
-    base_scale = (
-        float(base_opts.scale_factor)
-        if base_opts.scale_factor is not None
-        else float(ref_scene.auto_scale_used or 1.0)
-    )
-
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    is_gif = out.suffix.lower() == ".gif"
-
-    writer = (
-        imageio.get_writer(str(out), mode="I", fps=fps, loop=0)
-        if is_gif
-        else imageio.get_writer(str(out), fps=fps, codec="libx264", macro_block_size=1)
-    )
-    plotter = pv.Plotter(off_screen=True, window_size=(aligned_w, aligned_h))
-    try:
-        for k in range(total_frames):
-            angle = 2.0 * math.pi * k / total_frames
-            phase = (
-                math.sin(angle)
-                if base_opts.mode == ViewerMode.MODAL
-                else 0.5 * (1.0 - math.cos(angle))
-            )
-            frame_opts = base_opts.model_copy(update={"scale_factor": base_scale * phase})
-            frame_scene = build_scene_fn(model, frame_opts, flt)
-            populate_plotter(plotter, model, frame_scene, frame_opts)
-            frame_img = plotter.screenshot(return_img=True)
-            frame_img = draw_legend_pil(
-                frame_img,
-                resolve_legend_spec(frame_scene, frame_opts),
-                theme="light" if light_theme else "dark",
-                position="right",
-                top_inset=76 if title else 18,
-                bottom_inset=18,
-            )
-            if title:
-                frame_img = overlay_chinese_banner(
-                    frame_img,
-                    title=title,
-                    subtitle=f"Frame {k + 1}/{total_frames} | Scale x{phase:.2f}",
-                    light_theme=light_theme,
-                )
-            writer.append_data(frame_img)
-    finally:
-        plotter.close()
-        writer.close()
-
-    return out
 
 
 __all__ = [

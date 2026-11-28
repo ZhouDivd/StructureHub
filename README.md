@@ -60,6 +60,7 @@ StructAI-Hub/
 │  └─ adr/                                  # 架构决策记录
 ├─ dotnet/
 │  ├─ StructAI.Core/                        # net8.0: USM、单位、局部轴、国标库、平衡校验
+│  ├─ StructAI.Cad/                         # net8.0-windows: ACadSharp + Rhino3dm 无头 DWG/DXF -> .3dm / USM CLI
 │  ├─ StructAI.Rhino/                       # net10.0-windows: RhinoCommon 导出/导入/RTree
 │  ├─ StructAI.Grasshopper/                 # net10.0-windows: .gha 原生 GH1 电池库
 │  ├─ StructAI.Etabs/                       # net8.0-windows: ETABS 22 OAPI 强类型适配器 CLI
@@ -68,7 +69,7 @@ StructAI-Hub/
 │  ├─ pyproject.toml
 │  ├─ src/structai/
 │  │  ├─ usm/                               # Pydantic USM、单位、局部轴、截面与组合库
-│  │  ├─ runners/                           # etabs_cli.py / rhino_bridge.py / gh_bridge.py
+│  │  ├─ runners/                           # etabs_cli.py / rhino_bridge.py / gh_bridge.py / cad_bridge.py
 │  │  ├─ viewer/                            # PySide6 + VTK 桌面工作台、View Cut、PMM 曲线与离屏渲染
 │  │  ├─ abaqus/                            # 节点下传、壳/实体 Abaqus 2025 模板、ODB->VTU 与 JGJ 7 校核
 │  │  ├─ codes/                             # GB 50017 / GB 50011 / GB 50010 规范校核引擎
@@ -192,6 +193,21 @@ render_abaqus_section_cuts(res.vtu_path, "output/abaqus_N00_1/view_cuts", backgr
 # 导出 2×2 四视图汇总或模态/变形动画
 .\python\.venv\Scripts\python.exe -m structai.viewer output\final_results.json `
   --mode modal --modal-index 1 --animate output\mode1.mp4
+```
+
+---
+
+### 五、CAD (DWG / DXF) 轻量化无头翻模（`StructAI.Cad`）
+
+基于纯开源 **`ACadSharp` + `Rhino3dm`**，无需启动 AutoCAD 或 Rhino 即可从二进制 `.dwg` / `.dxf` 直接提取图层、中心线、块引用（`Insert`）、闭合柱轮廓与标注文字，输出带 `str.*` 属性的 **`.3dm`** 与通过校验的 **USM JSON**：
+
+```powershell
+# 1. 先检查 DWG/DXF 图层、线条、闭合柱多边形与标注文本（供人工/AI 制定映射）
+.\python\.venv\Scripts\python.exe -m structai.runners.cad_bridge inspect plan.dwg --out output\cad_summary.json
+
+# 2. 直接翻模输出 Rhino .3dm（单位米、带 str.* UserText）与 USM JSON
+.\python\.venv\Scripts\python.exe -m structai.runners.cad_bridge convert plan.dwg `
+  --out-3dm output\plan.3dm --out-usm output\plan.usm.json --elevation 4.0 --story-height 4.0 --split-intersections
 ```
 
 ---

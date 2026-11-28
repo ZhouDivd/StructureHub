@@ -1,0 +1,201 @@
+"""Document-style viewport tabs (Global 3D / Abaqus VTU / Results Table) for StructAI VTK Workbench."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pyvista as pv
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSplitter,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+_VTU_SCALAR_ITEMS: tuple[tuple[str, str], ...] = (
+    ("Mises_MPa", "Mises 包络应力 Env (MPa)"),
+    ("Mises_SNEG_MPa", "Mises 下表面 SNEG (MPa)"),
+    ("Mises_SPOS_MPa", "Mises 上表面 SPOS (MPa)"),
+    ("PEEQ", "等效塑性应变 PEEQ"),
+    ("U_mag_mm", "节点位移 U (mm)"),
+)
+
+
+class DocumentViewportTabs(QWidget):
+    """Tabbed central viewport supporting Global 3D, Abaqus VTU, Results Table, and split compare."""
+
+    activeTabChanged = Signal(int)
+    splitCompareToggled = Signal(bool)
+    backToGlobalRequested = Signal()
+
+    def __init__(
+        self,
+        *,
+        global_widget: QWidget,
+        results_table_widget: QWidget,
+        headless: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("DocumentViewportTabs")
+        self._headless = headless
+        self._split_active = False
+
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        self.tab_widget = QTabWidget(self)
+        self.tab_widget.setObjectName("documentTabs")
+        self.tab_widget.setDocumentMode(True)
+        self.tab_widget.currentChanged.connect(self.activeTabChanged.emit)
+        root_layout.addWidget(self.tab_widget)
+
+        # Tab 0: Global 3D (with dynamic right slot for VTU side-by-side comparison)
+        self.global_page = QWidget(self.tab_widget)
+        global_layout = QVBoxLayout(self.global_page)
+        global_layout.setContentsMargins(0, 0, 0, 0)
+        global_layout.setSpacing(0)
+
+        self.global_splitter = QSplitter(Qt.Orientation.Horizontal, self.global_page)
+        self.global_splitter.addWidget(global_widget)
+        global_layout.addWidget(self.global_splitter)
+        self.tab_widget.addTab(self.global_page, "整体结构 3D")
+
+        # Tab 1: Abaqus Node VTU
+        self.vtu_page = QWidget(self.tab_widget)
+        vtu_layout = QVBoxLayout(self.vtu_page)
+        vtu_layout.setContentsMargins(0, 0, 0, 0)
+        vtu_layout.setSpacing(0)
+
+        self.vtu_sub_bar = QFrame(self.vtu_page)
+        self.vtu_sub_bar.setObjectName("vtuSubBar")
+        sub_bar_layout = QHBoxLayout(self.vtu_sub_bar)
+        sub_bar_layout.setContentsMargins(8, 4, 8, 4)
+        sub_bar_layout.setSpacing(8)
+
+        self.vtu_path_label = QLabel("未加载 Abaqus VTU", self.vtu_sub_bar)
+        sub_bar_layout.addWidget(self.vtu_path_label, stretch=1)
+
+        self.vtu_scalar_combo = QComboBox(self.vtu_sub_bar)
+        for key, label in _VTU_SCALAR_ITEMS:
+            self.vtu_scalar_combo.addItem(label, key)
+        sub_bar_layout.addWidget(self.vtu_scalar_combo)
+
+        self.vtu_cut_quick_check = QCheckBox("剖切", self.vtu_sub_bar)
+        sub_bar_layout.addWidget(self.vtu_cut_quick_check)
+
+        self.vtu_split_btn = QPushButton("整体-节点分屏对照", self.vtu_sub_bar)
+        self.vtu_split_btn.setCheckable(True)
+        self.vtu_split_btn.toggled.connect(self._on_split_btn_toggled)
+        sub_bar_layout.addWidget(self.vtu_split_btn)
+
+        self.vtu_back_btn = QPushButton("返回整体", self.vtu_sub_bar)
+        self.vtu_back_btn.clicked.connect(self.backToGlobalRequested.emit)
+        sub_bar_layout.addWidget(self.vtu_back_btn)
+
+        vtu_layout.addWidget(self.vtu_sub_bar)
+
+        self.vtu_canvas_host = QWidget(self.vtu_page)
+        self._vtu_host_layout = QVBoxLayout(self.vtu_canvas_host)
+        self._vtu_host_layout.setContentsMargins(0, 0, 0, 0)
+        self._vtu_host_layout.setSpacing(0)
+
+        self.vtu_canvas_frame = QFrame(self.vtu_canvas_host)
+        vtu_frame_layout = QVBoxLayout(self.vtu_canvas_frame)
+        vtu_frame_layout.setContentsMargins(0, 0, 0, 0)
+        vtu_frame_layout.setSpacing(0)
+
+        if self._headless:
+            self.vtu_placeholder = QLabel(
+                "Headless VTU Offscreen Viewport", self.vtu_canvas_frame
+            )
+            self.vtu_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.vtu_placeholder.setStyleSheet("color: #64748b; font-size: 13px;")
+            vtu_frame_layout.addWidget(self.vtu_placeholder)
+            self.vtu_plotter: Any = pv.Plotter(off_screen=True, window_size=(900, 680))
+        else:
+            from pyvistaqt import QtInteractor
+
+            self.vtu_plotter = QtInteractor(self.vtu_canvas_frame)
+            vtu_frame_layout.addWidget(self.vtu_plotter.interactor)
+
+        self._vtu_host_layout.addWidget(self.vtu_canvas_frame)
+        vtu_layout.addWidget(self.vtu_canvas_host, stretch=1)
+        self.tab_widget.addTab(self.vtu_page, "Abaqus 节点 VTU")
+
+        # Tab 2: Results Data Table
+        self.results_page = results_table_widget
+        self.tab_widget.addTab(results_table_widget, "结果数据表")
+
+    def _on_split_btn_toggled(self, checked: bool) -> None:
+        self.set_global_vtu_split(checked)
+        self.splitCompareToggled.emit(checked)
+
+    def current_index(self) -> int:
+        """Return the active tab index."""
+        return self.tab_widget.currentIndex()
+
+    def set_current_index(self, index: int) -> None:
+        """Switch to the tab at *index*."""
+        self.tab_widget.setCurrentIndex(index)
+
+    def show_global_tab(self) -> None:
+        """Switch to the Global 3D viewport tab."""
+        self.set_current_index(0)
+
+    def show_vtu_tab(self) -> None:
+        """Switch to the Abaqus Node VTU viewport tab."""
+        self.set_current_index(1)
+
+    def show_results_table_tab(self) -> None:
+        """Switch to the Results Data Table tab."""
+        self.set_current_index(2)
+
+    def is_split_active(self) -> bool:
+        """Return whether Global 3D + Abaqus VTU side-by-side split is active."""
+        return self._split_active
+
+    def set_global_vtu_split(self, enabled: bool) -> None:
+        """Toggle side-by-side Global 3D (left) and Abaqus VTU (right) comparison."""
+        enabled = bool(enabled)
+        self._split_active = enabled
+        with QSignalBlocker(self.vtu_split_btn):
+            self.vtu_split_btn.setChecked(enabled)
+
+        if enabled:
+            self._vtu_host_layout.removeWidget(self.vtu_canvas_frame)
+            if self.global_splitter.indexOf(self.vtu_canvas_frame) == -1:
+                self.global_splitter.insertWidget(1, self.vtu_canvas_frame)
+            self.vtu_canvas_frame.show()
+            self.global_splitter.setSizes([600, 500])
+            self.set_current_index(0)
+        else:
+            if self.global_splitter.indexOf(self.vtu_canvas_frame) != -1:
+                self.vtu_canvas_frame.setParent(self.vtu_canvas_host)
+            if self._vtu_host_layout.indexOf(self.vtu_canvas_frame) == -1:
+                self._vtu_host_layout.addWidget(self.vtu_canvas_frame)
+            self.vtu_canvas_frame.show()
+
+    def set_vtu_loaded(self, vtu_name: str | None) -> None:
+        """Update the VTU sub-bar label with the loaded file name or default text."""
+        self.vtu_path_label.setText(vtu_name or "未加载 Abaqus VTU")
+
+    def shutdown(self) -> None:
+        """Safely close the VTU plotter during teardown."""
+        try:
+            plotter = getattr(self, "vtu_plotter", None)
+            if plotter is not None:
+                plotter.close()
+        except Exception:
+            pass
+
+
+__all__ = ["DocumentViewportTabs"]

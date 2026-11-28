@@ -120,6 +120,12 @@ public sealed class UsmMember
     [JsonPropertyName("releases_j")]
     public bool[] ReleasesJ { get; set; } = new bool[6];
 
+    [JsonPropertyName("cardinal_point")]
+    public int CardinalPoint { get; set; } = 10;
+
+    [JsonPropertyName("offset_local")]
+    public double[] OffsetLocal { get; set; } = new double[3];
+
     [JsonPropertyName("group")]
     public string? Group { get; set; }
 }

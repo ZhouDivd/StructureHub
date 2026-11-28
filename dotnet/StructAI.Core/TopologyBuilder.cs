@@ -2,86 +2,6 @@ using System.Globalization;
 
 namespace StructAI.Core;
 
-public interface ISpatialIndex
-{
-    void Insert(int id, double x, double y, double z);
-    int? FindNearestWithin(double x, double y, double z, double tolerance);
-}
-
-/// <summary>
-/// Pure-C# 3D spatial hash bucket index for tolerance-based node merging.
-/// </summary>
-public sealed class GridSpatialIndex : ISpatialIndex
-{
-    private readonly double _cellSize;
-    private readonly List<(double X, double Y, double Z)> _points = new();
-    private readonly Dictionary<(long, long, long), List<int>> _buckets = new();
-
-    public GridSpatialIndex(double cellSize = 1.0e-3)
-    {
-        _cellSize = Math.Max(cellSize, 1.0e-6);
-    }
-
-    public void Insert(int id, double x, double y, double z)
-    {
-        while (_points.Count <= id)
-        {
-            _points.Add((0, 0, 0));
-        }
-        _points[id] = (x, y, z);
-
-        var cell = GetCell(x, y, z);
-        if (!_buckets.TryGetValue(cell, out var list))
-        {
-            list = new List<int>();
-            _buckets[cell] = list;
-        }
-        list.Add(id);
-    }
-
-    public int? FindNearestWithin(double x, double y, double z, double tolerance)
-    {
-        double tolSq = tolerance * tolerance;
-        var (cx, cy, cz) = GetCell(x, y, z);
-        int range = (int)Math.Ceiling(tolerance / _cellSize);
-
-        int? bestId = null;
-        double bestDistSq = double.MaxValue;
-
-        for (long dx = -range; dx <= range; dx++)
-        {
-            for (long dy = -range; dy <= range; dy++)
-            {
-                for (long dz = -range; dz <= range; dz++)
-                {
-                    if (!_buckets.TryGetValue((cx + dx, cy + dy, cz + dz), out var ids))
-                    {
-                        continue;
-                    }
-                    foreach (int id in ids)
-                    {
-                        var pt = _points[id];
-                        double ddx = pt.X - x;
-                        double ddy = pt.Y - y;
-                        double ddz = pt.Z - z;
-                        double distSq = ddx * ddx + ddy * ddy + ddz * ddz;
-                        if (distSq <= tolSq && distSq < bestDistSq)
-                        {
-                            bestDistSq = distSq;
-                            bestId = id;
-                        }
-                    }
-                }
-            }
-        }
-
-        return bestId;
-    }
-
-    private (long, long, long) GetCell(double x, double y, double z)
-        => ((long)Math.Floor(x / _cellSize), (long)Math.Floor(y / _cellSize), (long)Math.Floor(z / _cellSize));
-}
-
 public sealed record RawLineElement(
     double[] Start,
     double[] End,
@@ -131,234 +51,37 @@ public sealed class TopologyDiagnostics
 public sealed record TopologyBuildResult(UsmModel Model, TopologyDiagnostics Diagnostics);
 
 /// <summary>
-/// Parses StructAI UserText attributes (`str.*`) into typed structural fields.
-/// </summary>
-public static class UserTextParser
-{
-    public static Dictionary<string, string> NormalizeKeys(IReadOnlyDictionary<string, string>? raw)
-    {
-        var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (raw == null)
-        {
-            return dict;
-        }
-        foreach (var kv in raw)
-        {
-            if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value != null)
-            {
-                dict[kv.Key.Trim()] = kv.Value.Trim();
-            }
-        }
-        return dict;
-    }
-
-    public static (bool[] ReleasesI, bool[] ReleasesJ) ParseRelease(string? value)
-    {
-        var relI = new bool[6];
-        var relJ = new bool[6];
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return (relI, relJ);
-        }
-
-        string trimmed = value.Trim();
-        if (trimmed.Equals("pin", StringComparison.OrdinalIgnoreCase)
-            || trimmed.Equals("pinned", StringComparison.OrdinalIgnoreCase)
-            || trimmed.Equals("hinge", StringComparison.OrdinalIgnoreCase))
-        {
-            relI[4] = true;
-            relI[5] = true;
-            relJ[4] = true;
-            relJ[5] = true;
-            return (relI, relJ);
-        }
-
-        foreach (string rawPart in trimmed.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            int colonIdx = rawPart.IndexOf(':');
-            if (colonIdx < 0)
-            {
-                ApplyReleaseTokens(rawPart, relI);
-                ApplyReleaseTokens(rawPart, relJ);
-                continue;
-            }
-
-            string endSpec = rawPart[..colonIdx].Trim().ToLowerInvariant();
-            string dofSpec = rawPart[(colonIdx + 1)..].Trim();
-            if (endSpec is "i" or "start")
-            {
-                ApplyReleaseTokens(dofSpec, relI);
-            }
-            else if (endSpec is "j" or "end")
-            {
-                ApplyReleaseTokens(dofSpec, relJ);
-            }
-            else if (endSpec is "both" or "ij" or "all")
-            {
-                ApplyReleaseTokens(dofSpec, relI);
-                ApplyReleaseTokens(dofSpec, relJ);
-            }
-        }
-
-        return (relI, relJ);
-    }
-
-    public static bool[] ParseRestraint(string? value)
-    {
-        var rest = new bool[6];
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return rest;
-        }
-
-        string trimmed = value.Trim();
-        string lower = trimmed.ToLowerInvariant();
-        if (lower is "fixed" or "fix" or "rigid")
-        {
-            return new[] { true, true, true, true, true, true };
-        }
-        if (lower is "pinned" or "pin" or "hinge")
-        {
-            return new[] { true, true, true, false, false, false };
-        }
-        if (lower is "roller_z" or "roller")
-        {
-            return new[] { false, false, true, false, false, false };
-        }
-
-        if (trimmed.Length == 6 && trimmed.All(c => c is '0' or '1'))
-        {
-            for (int i = 0; i < 6; i++)
-            {
-                rest[i] = trimmed[i] == '1';
-            }
-            return rest;
-        }
-
-        string[] parts = trimmed.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (parts.Length == 6 && parts.All(p => p is "0" or "1" or "true" or "false" or "True" or "False"))
-        {
-            for (int i = 0; i < 6; i++)
-            {
-                rest[i] = parts[i] == "1" || parts[i].Equals("true", StringComparison.OrdinalIgnoreCase);
-            }
-            return rest;
-        }
-
-        ApplyReleaseTokens(trimmed, rest);
-        return rest;
-    }
-
-    public static IEnumerable<(string Pattern, string Spec)> EnumerateLoads(IReadOnlyDictionary<string, string> userText)
-    {
-        const string prefix = "str.load.";
-        foreach (var kv in userText)
-        {
-            if (kv.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            {
-                string pat = kv.Key[prefix.Length..].Trim();
-                if (!string.IsNullOrWhiteSpace(pat) && !string.IsNullOrWhiteSpace(kv.Value))
-                {
-                    yield return (pat, kv.Value.Trim());
-                }
-            }
-        }
-    }
-
-    public static (double Value, string Direction) ParseAreaLoad(string spec)
-    {
-        string[] parts = spec.Split('@', 2, StringSplitOptions.TrimEntries);
-        double val = double.Parse(parts[0], CultureInfo.InvariantCulture);
-        string dir = parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1])
-            ? parts[1].ToLowerInvariant()
-            : "gravity";
-        return (val, dir);
-    }
-
-    public static (double ValI, double ValJ, string Direction) ParseLineLoad(string spec)
-    {
-        string[] parts = spec.Split('@', 2, StringSplitOptions.TrimEntries);
-        string dir = parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1])
-            ? parts[1].ToLowerInvariant()
-            : "gravity";
-        string[] vals = parts[0].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        double valI = double.Parse(vals[0], CultureInfo.InvariantCulture);
-        double valJ = vals.Length > 1 ? double.Parse(vals[1], CultureInfo.InvariantCulture) : valI;
-        return (valI, valJ, dir);
-    }
-
-    public static double[] ParsePointLoad(string spec)
-    {
-        var forces = new double[6];
-        string[] parts = spec.Split('@', 2, StringSplitOptions.TrimEntries);
-        string[] nums = parts[0].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-        if (parts.Length == 2 && nums.Length == 1)
-        {
-            double v = double.Parse(nums[0], CultureInfo.InvariantCulture);
-            switch (parts[1].Trim().ToLowerInvariant())
-            {
-                case "global_x" or "x":
-                    forces[0] = v;
-                    return forces;
-                case "global_y" or "y":
-                    forces[1] = v;
-                    return forces;
-                case "global_z" or "z":
-                    forces[2] = v;
-                    return forces;
-                case "gravity":
-                    forces[2] = -v;
-                    return forces;
-            }
-        }
-
-        if (nums.Length is not (3 or 6))
-        {
-            throw new FormatException($"Point load '{spec}' must contain 3 or 6 numeric components.");
-        }
-        for (int i = 0; i < nums.Length; i++)
-        {
-            forces[i] = double.Parse(nums[i], CultureInfo.InvariantCulture);
-        }
-        return forces;
-    }
-
-    private static void ApplyReleaseTokens(string dofSpec, bool[] target)
-    {
-        if (dofSpec.Length == 6 && dofSpec.All(c => c is '0' or '1'))
-        {
-            for (int i = 0; i < 6; i++)
-            {
-                if (dofSpec[i] == '1')
-                {
-                    target[i] = true;
-                }
-            }
-            return;
-        }
-
-        string upper = dofSpec.ToUpperInvariant();
-        if (upper.Contains("U1") || upper.Contains("FX") || System.Text.RegularExpressions.Regex.IsMatch(upper, @"(?<![A-Z0-9])P(?![A-Z0-9])"))
-            target[0] = true;
-        if (upper.Contains("U2") || upper.Contains("FY") || upper.Contains("V2"))
-            target[1] = true;
-        if (upper.Contains("U3") || upper.Contains("FZ") || upper.Contains("V3"))
-            target[2] = true;
-        if (upper.Contains("R1") || upper.Contains("MX") || System.Text.RegularExpressions.Regex.IsMatch(upper, @"(?<![A-Z0-9])T(?![A-Z0-9])"))
-            target[3] = true;
-        if (upper.Contains("R2") || upper.Contains("MY") || upper.Contains("M2"))
-            target[4] = true;
-        if (upper.Contains("R3") || upper.Contains("MZ") || upper.Contains("M3"))
-            target[5] = true;
-    }
-}
-
-/// <summary>
 /// Converts raw line/area/point geometry + UserText into a validated USM model with topology cleaning.
 /// </summary>
 public static class TopologyBuilder
 {
+    public static Dictionary<string, string> NormalizeKeys(IReadOnlyDictionary<string, string>? raw)
+        => UserTextParser.NormalizeKeys(raw);
+
+    public static (bool[] ReleasesI, bool[] ReleasesJ) ParseRelease(string? value)
+        => UserTextParser.ParseRelease(value);
+
+    public static bool[] ParseRestraint(string? value)
+        => UserTextParser.ParseRestraint(value);
+
+    public static IEnumerable<(string Pattern, string Spec)> EnumerateLoads(IReadOnlyDictionary<string, string> userText)
+        => UserTextParser.EnumerateLoads(userText);
+
+    public static (double Value, string Direction) ParseAreaLoad(string spec)
+        => UserTextParser.ParseAreaLoad(spec);
+
+    public static (double ValI, double ValJ, string Direction) ParseLineLoad(string spec)
+        => UserTextParser.ParseLineLoad(spec);
+
+    public static double[] ParsePointLoad(string spec)
+        => UserTextParser.ParsePointLoad(spec);
+
+    public static int ParseCardinalPoint(string? value)
+        => UserTextParser.ParseCardinalPoint(value);
+
+    public static double[] ParseLocalOffset(string? value)
+        => UserTextParser.ParseLocalOffset(value);
+
     public static TopologyBuildResult Build(
         IEnumerable<RawLineElement> lines,
         IEnumerable<RawAreaElement> areas,
@@ -416,7 +139,7 @@ public static class TopologyBuilder
         if (options.SplitIntersections && rawLines.Count > 1)
         {
             int beforeCount = rawLines.Count;
-            rawLines = SplitIntersectingLines(rawLines, tol, minLen);
+            rawLines = LineIntersectionSplitter.SplitIntersectingLines(rawLines, tol, minLen);
             diagnostics.SplitMemberCount = Math.Max(0, rawLines.Count - beforeCount);
         }
 
@@ -565,7 +288,7 @@ public static class TopologyBuilder
                 continue;
             }
 
-            double rawDist = Distance3D(line.Start, line.End);
+            double rawDist = LineIntersectionSplitter.Distance3D(line.Start, line.End);
             if (rawDist < minLen)
             {
                 diagnostics.SkippedZeroLengthMembers++;
@@ -605,6 +328,14 @@ public static class TopologyBuilder
                 ? UserTextParser.ParseRelease(relStr)
                 : (new bool[6], new bool[6]);
 
+            int cardinalPoint = line.UserText.TryGetValue("str.cardinal", out string? cardStr)
+                ? UserTextParser.ParseCardinalPoint(cardStr)
+                : 10;
+
+            double[] offsetLocal = line.UserText.TryGetValue("str.offset", out string? offStr)
+                ? UserTextParser.ParseLocalOffset(offStr)
+                : new double[3];
+
             string memberId = line.UserText.TryGetValue("str.id", out string? memIdVal)
                 && !string.IsNullOrWhiteSpace(memIdVal)
                 && usedMemberIds.Add(memIdVal)
@@ -630,6 +361,8 @@ public static class TopologyBuilder
                 Beta = beta,
                 ReleasesI = relI,
                 ReleasesJ = relJ,
+                CardinalPoint = cardinalPoint,
+                OffsetLocal = offsetLocal,
                 Group = group,
             });
             referencedNodes.Add(iNodeId);
@@ -798,171 +531,6 @@ public static class TopologyBuilder
         return new TopologyBuildResult(model, diagnostics);
     }
 
-    private static List<RawLineElement> SplitIntersectingLines(
-        List<RawLineElement> lines,
-        double tol,
-        double minLen)
-    {
-        var splitParams = lines.Select(_ => new List<double> { 0.0, 1.0 }).ToArray();
-
-        for (int i = 0; i < lines.Count; i++)
-        {
-            double lenA = Distance3D(lines[i].Start, lines[i].End);
-            if (lenA < minLen)
-            {
-                continue;
-            }
-            for (int j = i + 1; j < lines.Count; j++)
-            {
-                double lenB = Distance3D(lines[j].Start, lines[j].End);
-                if (lenB < minLen)
-                {
-                    continue;
-                }
-
-                if (TrySegmentIntersection(lines[i].Start, lines[i].End, lines[j].Start, lines[j].End, tol, out double s, out double t))
-                {
-                    double dsTol = tol / lenA;
-                    double dtTol = tol / lenB;
-                    if (s > dsTol && s < 1.0 - dsTol)
-                    {
-                        splitParams[i].Add(s);
-                    }
-                    if (t > dtTol && t < 1.0 - dtTol)
-                    {
-                        splitParams[j].Add(t);
-                    }
-                }
-            }
-        }
-
-        var result = new List<RawLineElement>();
-        for (int i = 0; i < lines.Count; i++)
-        {
-            var line = lines[i];
-            double len = Distance3D(line.Start, line.End);
-            var sorted = splitParams[i].OrderBy(v => v).ToList();
-            var dedup = new List<double> { 0.0 };
-            double minParamDelta = Math.Max(tol / Math.Max(len, minLen), 1.0e-6);
-
-            foreach (double val in sorted)
-            {
-                if (val - dedup[^1] > minParamDelta && 1.0 - val > minParamDelta)
-                {
-                    dedup.Add(val);
-                }
-            }
-            dedup.Add(1.0);
-
-            if (dedup.Count == 2)
-            {
-                result.Add(line);
-                continue;
-            }
-
-            line.UserText.TryGetValue("str.id", out string? baseId);
-            line.UserText.TryGetValue("str.release", out string? rawRel);
-            var (relI, relJ) = UserTextParser.ParseRelease(rawRel);
-
-            for (int k = 0; k < dedup.Count - 1; k++)
-            {
-                double t0 = dedup[k];
-                double t1 = dedup[k + 1];
-                double[] p0 = Lerp(line.Start, line.End, t0);
-                double[] p1 = Lerp(line.Start, line.End, t1);
-                var subUt = new Dictionary<string, string>(line.UserText, StringComparer.OrdinalIgnoreCase);
-
-                if (!string.IsNullOrWhiteSpace(baseId))
-                {
-                    subUt["str.id"] = $"{baseId}_{k + 1}";
-                }
-                if (subUt.ContainsKey("str.release"))
-                {
-                    subUt.Remove("str.release");
-                    string? segRel = FormatSubsegmentRelease(
-                        k == 0 ? relI : new bool[6],
-                        k == dedup.Count - 2 ? relJ : new bool[6]);
-                    if (!string.IsNullOrEmpty(segRel))
-                    {
-                        subUt["str.release"] = segRel;
-                    }
-                }
-
-                result.Add(new RawLineElement(p0, p1, subUt, line.LayerName, line.ObjectName));
-            }
-        }
-
-        return result;
-    }
-
-    private static string? FormatSubsegmentRelease(bool[] relI, bool[] relJ)
-    {
-        var parts = new List<string>();
-        if (relI.Any(b => b))
-        {
-            parts.Add("i:" + string.Concat(relI.Select(b => b ? '1' : '0')));
-        }
-        if (relJ.Any(b => b))
-        {
-            parts.Add("j:" + string.Concat(relJ.Select(b => b ? '1' : '0')));
-        }
-        return parts.Count > 0 ? string.Join(';', parts) : null;
-    }
-
-    private static bool TrySegmentIntersection(
-        double[] p1, double[] q1,
-        double[] p2, double[] q2,
-        double tol,
-        out double s,
-        out double t)
-    {
-        double d1x = q1[0] - p1[0], d1y = q1[1] - p1[1], d1z = q1[2] - p1[2];
-        double d2x = q2[0] - p2[0], d2y = q2[1] - p2[1], d2z = q2[2] - p2[2];
-        double rx = p1[0] - p2[0], ry = p1[1] - p2[1], rz = p1[2] - p2[2];
-
-        double a = d1x * d1x + d1y * d1y + d1z * d1z;
-        double e = d2x * d2x + d2y * d2y + d2z * d2z;
-        double f = d2x * rx + d2y * ry + d2z * rz;
-
-        if (a <= 1e-18 || e <= 1e-18)
-        {
-            s = 0.0;
-            t = 0.0;
-            return false;
-        }
-
-        double c = d1x * rx + d1y * ry + d1z * rz;
-        double b = d1x * d2x + d1y * d2y + d1z * d2z;
-        double denom = a * e - b * b;
-
-        if (Math.Abs(denom) < 1e-12 * a * e)
-        {
-            // Parallel segments: do not invent arbitrary split points unless endpoint touches interior (handled separately if needed)
-            s = 0.0;
-            t = 0.0;
-            return false;
-        }
-
-        s = Math.Clamp((b * f - c * e) / denom, 0.0, 1.0);
-        t = (b * s + f) / e;
-        if (t < 0.0)
-        {
-            t = 0.0;
-            s = Math.Clamp(-c / a, 0.0, 1.0);
-        }
-        else if (t > 1.0)
-        {
-            t = 1.0;
-            s = Math.Clamp((b - c) / a, 0.0, 1.0);
-        }
-
-        double cx = p1[0] + s * d1x - (p2[0] + t * d2x);
-        double cy = p1[1] + s * d1y - (p2[1] + t * d2y);
-        double cz = p1[2] + s * d1z - (p2[2] + t * d2z);
-        double distSq = cx * cx + cy * cy + cz * cz;
-        return distSq <= tol * tol;
-    }
-
     private static string ResolveMemberRole(RawLineElement line)
     {
         if (line.UserText.TryGetValue("str.role", out string? roleVal) && !string.IsNullOrWhiteSpace(roleVal))
@@ -1076,17 +644,6 @@ public static class TopologyBuilder
 
     private static double[] ScalePoint(double[] p, double scale)
         => new[] { p[0] * scale, p[1] * scale, p[2] * scale };
-
-    private static double[] Lerp(double[] a, double[] b, double t)
-        => new[] { a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t };
-
-    private static double Distance3D(double[] a, double[] b)
-    {
-        double dx = b[0] - a[0];
-        double dy = b[1] - a[1];
-        double dz = b[2] - a[2];
-        return Math.Sqrt(dx * dx + dy * dy + dz * dz);
-    }
 
     private static double[] ComputePolygonNormal(IReadOnlyList<double[]> pts)
     {

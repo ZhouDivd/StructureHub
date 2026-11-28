@@ -116,6 +116,14 @@ public static class UsmValidator
             {
                 errors.Add($"Member {m.Id} releases_i/j must have 6 elements.");
             }
+            if (m.CardinalPoint < 1 || m.CardinalPoint > 11)
+            {
+                errors.Add($"Member {m.Id} cardinal_point must be between 1 and 11.");
+            }
+            if (m.OffsetLocal.Length != 3)
+            {
+                errors.Add($"Member {m.Id} offset_local must have 3 elements.");
+            }
 
             ValidateAxes(m.Id, m.LocalAxes, errors);
         }

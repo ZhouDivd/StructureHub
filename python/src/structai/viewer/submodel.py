@@ -49,14 +49,18 @@ ABAQUS_RAINBOW_HEX: tuple[str, ...] = (
 ABAQUS_RAINBOW_CMAP = ListedColormap(ABAQUS_RAINBOW_HEX, name="abaqus_rainbow")
 
 _SUBMODEL_SCALAR_MAP: dict[str, tuple[Any, str]] = {
-    "Mises_MPa": (ABAQUS_RAINBOW_CMAP, "S, Mises (MPa)"),
+    "Mises_MPa": (ABAQUS_RAINBOW_CMAP, "S, Mises Env (MPa)"),
+    "Mises_SNEG_MPa": (ABAQUS_RAINBOW_CMAP, "S, Mises SNEG (MPa)"),
+    "Mises_SPOS_MPa": (ABAQUS_RAINBOW_CMAP, "S, Mises SPOS (MPa)"),
     "PEEQ": (ABAQUS_RAINBOW_CMAP, "PEEQ"),
     "U_mag_mm": (ABAQUS_RAINBOW_CMAP, "U, Magnitude (mm)"),
 }
 
 # English/international legend titles for the Abaqus scalars, keyed by scalar name.
 _SUBMODEL_LEGEND_LABELS: dict[str, tuple[str, str]] = {
-    "Mises_MPa": ("S, Mises", "MPa"),
+    "Mises_MPa": ("S, Mises (Env)", "MPa"),
+    "Mises_SNEG_MPa": ("S, Mises (SNEG)", "MPa"),
+    "Mises_SPOS_MPa": ("S, Mises (SPOS)", "MPa"),
     "PEEQ": ("PEEQ", ""),
     "U_mag_mm": ("U, Mag", "mm"),
 }

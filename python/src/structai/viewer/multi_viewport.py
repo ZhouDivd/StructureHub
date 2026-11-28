@@ -172,8 +172,9 @@ class MultiViewportGrid(QWidget):
         ctrl = QHBoxLayout()
         ctrl.setContentsMargins(8, 2, 8, 2)
         ctrl.setSpacing(8)
-        self.sync_cam_check = QCheckBox("同步相机 / Sync Camera", self)
-        self.sync_cam_check.setChecked(True)
+        self.sync_cam_check = QCheckBox("同步视角 / Sync Camera", self)
+        self.sync_cam_check.setChecked(False)
+        self.sync_cam_check.setToolTip("勾选后在一个视口旋转/缩放时同步更新其他分屏视口")
         ctrl.addWidget(self.sync_cam_check)
 
         self.sync_now_btn = QPushButton("对齐视角", self)
@@ -268,12 +269,26 @@ class MultiViewportGrid(QWidget):
             return
         self._syncing_camera = True
         try:
-            cam = self._panes[source_index].plotter.camera_position
+            src_plotter = self._panes[source_index].plotter
+            cam_pos = src_plotter.camera_position
+            src_cam = getattr(src_plotter, "camera", None)
+            parallel = bool(src_cam.GetParallelProjection()) if src_cam is not None else False
+            parallel_scale = float(src_cam.GetParallelScale()) if src_cam is not None else None
             for i, pane in enumerate(self._panes):
                 if i == source_index:
                     continue
                 try:
-                    pane.plotter.camera_position = cam
+                    dst_cam = getattr(pane.plotter, "camera", None)
+                    if dst_cam is not None:
+                        if parallel:
+                            pane.plotter.enable_parallel_projection()
+                        else:
+                            pane.plotter.disable_parallel_projection()
+                    pane.plotter.camera_position = cam_pos
+                    if dst_cam is not None and parallel_scale is not None:
+                        dst_cam.SetParallelScale(parallel_scale)
+                    if getattr(pane.plotter, "renderer", None) is not None:
+                        pane.plotter.renderer.ResetCameraClippingRange()
                     pane.plotter.render()
                 except Exception:
                     pass

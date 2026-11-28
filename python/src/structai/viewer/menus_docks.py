@@ -1,16 +1,15 @@
-"""Menus, toolbar, central viewport layout, and dock construction mixin for StructAIViewerWindow."""
+"""Modern B+C Fusion workbench shell construction mixin for StructAIViewerWindow."""
 
 from __future__ import annotations
 
 from typing import Any
 
 import pyvista as pv
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDockWidget,
     QDoubleSpinBox,
     QFormLayout,
     QFrame,
@@ -18,51 +17,67 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListWidget,
-    QPlainTextEdit,
+    QMenu,
     QPushButton,
     QScrollArea,
-    QSlider,
     QSpinBox,
+    QSplitter,
     QStackedWidget,
     QStyle,
-    QTabWidget,
-    QToolBar,
     QVBoxLayout,
     QWidget,
 )
 
+from structai.viewer.chrome_widgets import (
+    ActivityRail,
+    CollapsibleBottomDrawer,
+    WorkflowHeaderBar,
+)
+from structai.viewer.document_tabs import DocumentViewportTabs
+from structai.viewer.layout_manager import WORKSPACE_LABELS, WorkspacePreset
 from structai.viewer.multi_viewport import MultiViewportGrid
 from structai.viewer.panels_p2 import ModelTreePanel, PlanElevationPanel, ResultsTablePanel
+from structai.viewer.pipeline_panel import PipelineTreePanel
 from structai.viewer.state import CameraPreset, ColorBy, ForceComponent
 from structai.viewer.themes import (
-    _BG_PRESET_ITEMS,
-    _MODE_LABELS,
     _ROLE_OPTIONS,
     _TOGGLE_SPECS,
 )
+from structai.viewer.viewport_hud import (
+    FloatingAnimBar,
+    FloatingInspectorCard,
+    ViewportHudBar,
+)
 from structai.viewer.workbench import ManualOpsPanel
+
+_RAIL_PAGE_ORDER: tuple[str, ...] = ("pipeline", "filter", "edit", "vtu", "solve", "style")
 
 
 class MenusDocksMixin:
-    """UI construction mixin: menus, icon toolbar, central viewport, and left/right/bottom docks."""
+    """UI construction mixin assembling WorkflowHeaderBar, ActivityRail, DocumentTabs, and Viewport HUDs."""
 
     def _build_menus_and_toolbar(self) -> None:
-        menu_bar = self.menuBar()
-        file_menu = menu_bar.addMenu("文件 / File")
-        edit_menu = menu_bar.addMenu("编辑 / Edit")
-        view_menu = menu_bar.addMenu("视图 / View")
-        options_menu = menu_bar.addMenu("选项 / Options")
-        export_menu = menu_bar.addMenu("导出 / Export")
+        self.menuBar().hide()
+        self.header_bar = WorkflowHeaderBar(self)
+
+        self.main_menu = QMenu(self)
+        file_menu = self.main_menu.addMenu("文件 / File")
+        edit_menu = self.main_menu.addMenu("编辑 / Edit")
+        view_menu = self.main_menu.addMenu("视图 / View")
+        options_menu = self.main_menu.addMenu("选项 / Options")
+        export_menu = self.main_menu.addMenu("导出 / Export")
 
         self.action_open = QAction("打开 USM", self)
         self.action_open.setShortcut("Ctrl+O")
         self.action_open.triggered.connect(self._on_open_dialog)
         file_menu.addAction(self.action_open)
+        self.addAction(self.action_open)
 
         self.action_save_usm = QAction("保存 USM", self)
         self.action_save_usm.setShortcut("Ctrl+S")
         self.action_save_usm.triggered.connect(self._on_save_usm_action)
         file_menu.addAction(self.action_save_usm)
+        self.addAction(self.action_save_usm)
 
         self.action_save_as = QAction("另存为 USM...", self)
         self.action_save_as.triggered.connect(self._on_save_as_dialog)
@@ -78,11 +93,13 @@ class MenusDocksMixin:
         self.action_save_session.setShortcut("Ctrl+Shift+S")
         self.action_save_session.triggered.connect(self._on_save_session_dialog)
         file_menu.addAction(self.action_save_session)
+        self.addAction(self.action_save_session)
 
         self.action_load_session = QAction("加载工作台会话...", self)
         self.action_load_session.setShortcut("Ctrl+Shift+O")
         self.action_load_session.triggered.connect(self._on_load_session_dialog)
         file_menu.addAction(self.action_load_session)
+        self.addAction(self.action_load_session)
 
         file_menu.addSeparator()
         self.recent_menu = file_menu.addMenu("最近打开 / Recent Files")
@@ -92,16 +109,19 @@ class MenusDocksMixin:
         self.action_undo.setShortcut("Ctrl+Z")
         self.action_undo.triggered.connect(self.undo_edit)
         edit_menu.addAction(self.action_undo)
+        self.addAction(self.action_undo)
 
         self.action_redo = QAction("重做", self)
         self.action_redo.setShortcut("Ctrl+Y")
         self.action_redo.triggered.connect(self.redo_edit)
         edit_menu.addAction(self.action_redo)
+        self.addAction(self.action_redo)
 
         self.action_screenshot = QAction("导出截图", self)
         self.action_screenshot.setShortcut("Ctrl+Shift+P")
         self.action_screenshot.triggered.connect(self._on_export_screenshot_dialog)
         export_menu.addAction(self.action_screenshot)
+        self.addAction(self.action_screenshot)
 
         self.action_multiview = QAction("导出四视图", self)
         self.action_multiview.triggered.connect(self._on_export_multiview_dialog)
@@ -110,6 +130,16 @@ class MenusDocksMixin:
         self.action_animate = QAction("导出动画", self)
         self.action_animate.triggered.connect(self._on_export_animation_dialog)
         export_menu.addAction(self.action_animate)
+
+        export_menu.addSeparator()
+
+        self.action_export_yjk = QAction("导出 YJK 模型 (.ydb)...", self)
+        self.action_export_yjk.triggered.connect(self._on_export_yjk_dialog)
+        export_menu.addAction(self.action_export_yjk)
+
+        self.action_export_etabs = QAction("导出 ETABS 模型 (.edb)...", self)
+        self.action_export_etabs.triggered.connect(self._on_export_etabs_dialog)
+        export_menu.addAction(self.action_export_etabs)
 
         st = self.style()
         self.action_open.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton))
@@ -122,30 +152,15 @@ class MenusDocksMixin:
         self.action_screenshot.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DesktopIcon))
         self.action_multiview.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_FileDialogDetailedView))
         self.action_animate.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
-
-        toolbar = QToolBar("主工具栏", self)
-        toolbar.setMovable(False)
-        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        toolbar.setIconSize(QSize(18, 18))
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, toolbar)
-        toolbar.addAction(self.action_open)
-        toolbar.addAction(self.action_save_usm)
-        toolbar.addAction(self.action_undo)
-        toolbar.addAction(self.action_redo)
-        toolbar.addSeparator()
-        toolbar.addAction(self.action_screenshot)
-        toolbar.addAction(self.action_multiview)
-        toolbar.addAction(self.action_animate)
-        toolbar.addSeparator()
+        self.action_export_yjk.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
+        self.action_export_etabs.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
 
         for preset in (CameraPreset.ISO, CameraPreset.TOP, CameraPreset.FRONT, CameraPreset.RIGHT):
             act = QAction(preset.value.upper(), self)
             act.triggered.connect(lambda _checked=False, p=preset: self.set_camera(p))
             self.camera_actions[preset] = act
-            toolbar.addAction(act)
             view_menu.addAction(act)
 
-        toolbar.addSeparator()
         view_menu.addSeparator()
 
         for attr, label in _TOGGLE_SPECS:
@@ -154,18 +169,32 @@ class MenusDocksMixin:
             act.setChecked(bool(getattr(self._options, attr)))
             act.toggled.connect(lambda checked, k=attr: self._on_toggle_option(k, checked))
             self.toggle_actions[attr] = act
-            toolbar.addAction(act)
             view_menu.addAction(act)
+
+        view_menu.addSeparator()
+        self.view_menu = view_menu
+        self.workspace_menu = view_menu.addMenu("工作区布局 / Workspace")
+        for preset, label in WORKSPACE_LABELS:
+            act = QAction(label, self)
+            act.setCheckable(True)
+            act.triggered.connect(lambda _checked=False, p=preset: self.set_workspace(p))
+            self.workspace_actions[preset] = act
+            self.workspace_menu.addAction(act)
+        self.workspace_menu.addSeparator()
+        self.action_reset_layout = QAction("重置默认布局 / Reset Layout", self)
+        self.action_reset_layout.triggered.connect(self.reset_layout)
+        self.workspace_menu.addAction(self.action_reset_layout)
+        self.panels_menu = view_menu.addMenu("面板 / Panels")
 
         view_menu.addSeparator()
         self.action_bg_color = QAction("图形颜色 / 背景颜色...", self)
         self.action_bg_color.triggered.connect(self._on_pick_background_color)
         view_menu.addAction(self.action_bg_color)
 
-        # ETABS-style Options menu
         self.action_graphics_prefs = QAction("图形首选项(P)...", self)
         self.action_graphics_prefs.setShortcut("Ctrl+,")
         self.action_graphics_prefs.triggered.connect(self.show_graphics_preferences_dialog)
+        self.addAction(self.action_graphics_prefs)
         options_menu.addAction(self.action_graphics_prefs)
         options_menu.addAction(self.action_bg_color)
         options_menu.addSeparator()
@@ -173,107 +202,86 @@ class MenusDocksMixin:
         self.action_reset_prefs.triggered.connect(self._on_reset_graphics_defaults)
         options_menu.addAction(self.action_reset_prefs)
 
+        # Attach folded menus & export popup to header bar
+        self.header_bar.menu_btn.setMenu(self.main_menu)
+        export_popup = QMenu(self)
+        for act in (
+            self.action_screenshot,
+            self.action_multiview,
+            self.action_animate,
+        ):
+            export_popup.addAction(act)
+        export_popup.addSeparator()
+        export_popup.addAction(self.action_export_yjk)
+        export_popup.addAction(self.action_export_etabs)
+        self.header_bar.export_menu_btn.setMenu(export_popup)
+
+        self.header_bar.open_btn.clicked.connect(self.action_open.trigger)
+        self.header_bar.save_btn.clicked.connect(self.action_save_usm.trigger)
+        self.header_bar.undo_btn.clicked.connect(self.action_undo.trigger)
+        self.header_bar.redo_btn.clicked.connect(self.action_redo.trigger)
+        self.header_bar.workflowSelected.connect(self._on_header_workflow_selected)
+        self.header_bar.theme_toggle_btn.clicked.connect(self._on_quick_theme_toggle)
+
+        self.split_combo = self.header_bar.split_combo
+        self.split_combo.currentIndexChanged.connect(self._on_split_combo_changed)
+
+        # Compatibility hidden combo synced with header workflow pills & workspace_actions
+        self.workspace_combo = QComboBox(self)
+        for preset, label in WORKSPACE_LABELS:
+            self.workspace_combo.addItem(label, preset.value)
+        self.workspace_combo.currentIndexChanged.connect(self._on_workspace_combo_changed)
+        self.workspace_combo.hide()
+
     def _build_central_area(self) -> None:
         central = QWidget(self)
-        root_layout = QVBoxLayout(central)
-        root_layout.setContentsMargins(0, 0, 0, 0)
-        root_layout.setSpacing(0)
+        outer_layout = QVBoxLayout(central)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
 
-        strip = QFrame(central)
-        strip.setObjectName("analysisStrip")
-        strip_layout = QHBoxLayout(strip)
-        strip_layout.setContentsMargins(10, 6, 10, 6)
-        strip_layout.setSpacing(10)
+        outer_layout.addWidget(self.header_bar)
 
-        strip_layout.addWidget(QLabel("显示模式:", strip))
-        self.mode_combo = QComboBox(strip)
-        for mode_enum, label in _MODE_LABELS:
-            self.mode_combo.addItem(label, mode_enum.value)
-        self.mode_combo.currentIndexChanged.connect(self._on_mode_combo_changed)
-        strip_layout.addWidget(self.mode_combo)
+        body_row = QHBoxLayout()
+        body_row.setContentsMargins(0, 0, 0, 0)
+        body_row.setSpacing(0)
 
-        strip_layout.addWidget(QLabel("着色:", strip))
-        self.color_by_combo = QComboBox(strip)
-        for cb_enum, cb_label in (
-            (ColorBy.ROLE, "角色 / Role"),
-            (ColorBy.SECTION, "截面 / Section"),
-            (ColorBy.MATERIAL, "材料 / Material"),
-            (ColorBy.STORY, "楼层 / Story"),
-            (ColorBy.DC_BAND, "应力比区间 / D/C"),
-        ):
-            self.color_by_combo.addItem(cb_label, cb_enum.value)
-        self.color_by_combo.currentIndexChanged.connect(self._on_color_by_combo_changed)
-        strip_layout.addWidget(self.color_by_combo)
+        self.activity_rail = ActivityRail(central)
+        self.activity_rail.pageToggled.connect(self._on_rail_page_toggled)
+        self.activity_rail.preferencesRequested.connect(self.show_graphics_preferences_dialog)
+        body_row.addWidget(self.activity_rail)
 
-        strip_layout.addWidget(QLabel("工况:", strip))
-        self.case_combo = QComboBox(strip)
-        self.case_combo.setMinimumWidth(140)
-        self.case_combo.currentIndexChanged.connect(self._on_case_combo_changed)
-        strip_layout.addWidget(self.case_combo)
+        self.main_splitter = QSplitter(Qt.Orientation.Horizontal, central)
+        self.main_splitter.setHandleWidth(5)
+        self.main_splitter.setChildrenCollapsible(False)
 
-        strip_layout.addWidget(QLabel("内力分量:", strip))
-        self.component_combo = QComboBox(strip)
-        for comp in ForceComponent:
-            self.component_combo.addItem(comp.value.upper(), comp.value)
-        self.component_combo.currentIndexChanged.connect(self._on_component_combo_changed)
-        strip_layout.addWidget(self.component_combo)
+        # Left collapsible single-layer drawer (replaces legacy filter_dock + left_tabs)
+        self.side_drawer = QFrame(self.main_splitter)
+        self.side_drawer.setObjectName("sideDrawer")
+        self.side_drawer.setMinimumWidth(220)
+        self.side_drawer.setMaximumWidth(640)
+        drawer_layout = QVBoxLayout(self.side_drawer)
+        drawer_layout.setContentsMargins(6, 6, 6, 6)
+        drawer_layout.setSpacing(6)
 
-        strip_layout.addWidget(QLabel("缩放:", strip))
-        self.auto_scale_check = QCheckBox("自动", strip)
-        self.auto_scale_check.setChecked(self._options.scale_factor is None)
-        self.auto_scale_check.toggled.connect(self._on_scale_controls_changed)
-        strip_layout.addWidget(self.auto_scale_check)
+        self.side_drawer_stack = QStackedWidget(self.side_drawer)
+        drawer_layout.addWidget(self.side_drawer_stack, stretch=1)
+        self.main_splitter.addWidget(self.side_drawer)
 
-        self.scale_spin = QDoubleSpinBox(strip)
-        self.scale_spin.setRange(0.0, 100000.0)
-        self.scale_spin.setDecimals(2)
-        self.scale_spin.setSingleStep(5.0)
-        self.scale_spin.setSpecialValueText("Auto")
-        self.scale_spin.setValue(self._options.scale_factor or 0.0)
-        self.scale_spin.valueChanged.connect(self._on_scale_controls_changed)
-        strip_layout.addWidget(self.scale_spin)
+        self.filter_dock = self.side_drawer
+        self.left_tabs = self.side_drawer_stack
 
-        strip_layout.addWidget(QLabel("模态阶数:", strip))
-        self.mode_spin = QSpinBox(strip)
-        self.mode_spin.setRange(1, 99)
-        self.mode_spin.setValue(self._options.modal_index)
-        self.mode_spin.valueChanged.connect(self._on_modal_index_changed)
-        strip_layout.addWidget(self.mode_spin)
+        # Right column: Document tabs (Global 3D / Abaqus VTU / Results Table) + Bottom drawer
+        center_col = QWidget(self.main_splitter)
+        center_layout = QVBoxLayout(center_col)
+        center_layout.setContentsMargins(0, 0, 0, 0)
+        center_layout.setSpacing(0)
 
-        self.modal_info_label = QLabel("", strip)
-        self.modal_info_label.setStyleSheet("color: #38bdf8; font-weight: 600; padding: 0 4px;")
-        self.modal_info_label.setVisible(False)
-        strip_layout.addWidget(self.modal_info_label)
-
-        strip_layout.addWidget(QLabel("背景:", strip))
-        self.bg_combo = QComboBox(strip)
-        for label, hex_val in _BG_PRESET_ITEMS:
-            self.bg_combo.addItem(label, hex_val)
-        self.bg_combo.addItem("自定义...", "__custom__")
-        self.bg_combo.currentIndexChanged.connect(self._on_bg_combo_changed)
-        strip_layout.addWidget(self.bg_combo)
-
-        self.bg_color_btn = QPushButton("选色", strip)
-        self.bg_color_btn.setToolTip("选择任意背景颜色 / Pick custom background color")
-        self.bg_color_btn.clicked.connect(self._on_pick_background_color)
-        strip_layout.addWidget(self.bg_color_btn)
-
-        strip_layout.addWidget(QLabel("分屏:", strip))
-        self.split_combo = QComboBox(strip)
-        self.split_combo.addItem("单视口 1×1", "1x1")
-        self.split_combo.addItem("左右分屏 1×2", "1x2")
-        self.split_combo.addItem("四分屏 2×2", "2x2")
-        self.split_combo.currentIndexChanged.connect(self._on_split_combo_changed)
-        strip_layout.addWidget(self.split_combo)
-
-        strip_layout.addStretch(1)
-        root_layout.addWidget(strip)
-
-        self.viewport_stack = QStackedWidget(central)
+        self.viewport_stack = QStackedWidget(center_col)
         viewport_container = QWidget(self.viewport_stack)
         self._viewport_container = viewport_container
         vp_layout = QVBoxLayout(viewport_container)
         vp_layout.setContentsMargins(0, 0, 0, 0)
+        vp_layout.setSpacing(0)
 
         if self._headless:
             self.viewport_placeholder = QLabel(
@@ -293,78 +301,162 @@ class MenusDocksMixin:
             self._install_vtk_pick_observer()
             self._apply_render_quality()
 
+        # Floating viewport HUD overlays inside _viewport_container
+        self._build_viewport_overlays(viewport_container)
+        viewport_container.installEventFilter(self)
+
         if not self._headless:
             self._install_legend_overlay(viewport_container)
 
         self.multi_viewport = MultiViewportGrid(headless=self._headless, parent=self.viewport_stack)
         self.viewport_stack.addWidget(viewport_container)
         self.viewport_stack.addWidget(self.multi_viewport)
-        root_layout.addWidget(self.viewport_stack, stretch=1)
 
-        anim_bar = QFrame(central)
-        anim_bar.setObjectName("animationBar")
-        anim_layout = QHBoxLayout(anim_bar)
-        anim_layout.setContentsMargins(10, 4, 10, 4)
-        anim_layout.setSpacing(8)
-        anim_layout.addWidget(QLabel("动画:", anim_bar))
+        self.results_table_panel = ResultsTablePanel(center_col)
+        self.results_table_panel.memberSelected.connect(self._on_results_table_member_selected)
+        self.results_table_panel.membersSelected.connect(self._on_results_table_members_selected)
 
-        self.anim_play_btn = QPushButton("播放", anim_bar)
-        self.anim_play_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
-        self.anim_play_btn.clicked.connect(self._on_anim_toggle_clicked)
-        anim_layout.addWidget(self.anim_play_btn)
+        self.doc_tabs = DocumentViewportTabs(
+            global_widget=self.viewport_stack,
+            results_table_widget=self.results_table_panel,
+            headless=self._headless,
+            parent=center_col,
+        )
+        self.doc_tabs.activeTabChanged.connect(self._on_document_tab_changed)
+        self.doc_tabs.splitCompareToggled.connect(self._on_vtu_split_toggled)
+        self.doc_tabs.backToGlobalRequested.connect(self._on_back_to_global_requested)
+        self.doc_tabs.vtu_cut_quick_check.toggled.connect(self._on_doc_vtu_cut_quick_toggled)
+        self.doc_tabs.vtu_scalar_combo.currentIndexChanged.connect(self._on_doc_vtu_scalar_changed)
 
-        self.anim_slider = QSlider(Qt.Orientation.Horizontal, anim_bar)
-        self.anim_slider.setRange(0, self._anim_frames - 1)
-        self.anim_slider.setValue(0)
-        self.anim_slider.valueChanged.connect(self._on_anim_slider_changed)
-        anim_layout.addWidget(self.anim_slider, stretch=1)
+        self.right_tabs = self.doc_tabs.tab_widget
+        self.vtu_plotter = self.doc_tabs.vtu_plotter
+        self._vtu_legend_overlay: Any | None = None
+        if not self._headless:
+            self._install_vtu_legend_overlay(self.doc_tabs.vtu_canvas_frame)
 
-        self.anim_speed_combo = QComboBox(anim_bar)
-        self.anim_speed_combo.addItem("0.5×", 0.5)
-        self.anim_speed_combo.addItem("1×", 1.0)
-        self.anim_speed_combo.addItem("2×", 2.0)
-        self.anim_speed_combo.setCurrentIndex(1)
-        self.anim_speed_combo.currentIndexChanged.connect(self._on_anim_speed_changed)
-        anim_layout.addWidget(self.anim_speed_combo)
+        center_layout.addWidget(self.doc_tabs, stretch=1)
 
-        self.anim_frame_label = QLabel(f"帧 0/{self._anim_frames}", anim_bar)
-        self.anim_frame_label.setMinimumWidth(58)
-        anim_layout.addWidget(self.anim_frame_label)
+        self.bottom_drawer = CollapsibleBottomDrawer(center_col)
+        self.log_dock = self.bottom_drawer
+        self.log_view = self.bottom_drawer.log_view
+        center_layout.addWidget(self.bottom_drawer)
 
-        self.anim_bar = anim_bar
-        self.anim_bar.setEnabled(False)
-        root_layout.addWidget(anim_bar)
+        if hasattr(self, "panels_menu"):
+            self.panels_menu.addAction(self.bottom_drawer.toggleViewAction())
+
+        self.main_splitter.addWidget(center_col)
+        self.main_splitter.setStretchFactor(0, 0)
+        self.main_splitter.setStretchFactor(1, 1)
+        self.main_splitter.setSizes([296, 1096])
+
+        body_row.addWidget(self.main_splitter, stretch=1)
+        outer_layout.addLayout(body_row, stretch=1)
 
         self.setCentralWidget(central)
 
-    def _build_filter_dock(self) -> None:
-        self.filter_dock = QDockWidget("模型树与过滤 / Model Tree & Filter", self)
-        self.filter_dock.setMinimumWidth(250)
+    def _build_viewport_overlays(self, container: QWidget) -> None:
+        self.viewport_hud = ViewportHudBar(container)
+        self.mode_combo = self.viewport_hud.mode_combo
+        self.color_by_combo = self.viewport_hud.color_by_combo
+        self.case_combo = self.viewport_hud.case_combo
+        self.component_label = self.viewport_hud.component_label
+        self.component_combo = self.viewport_hud.component_combo
+        self.scale_label = self.viewport_hud.scale_label
+        self.auto_scale_check = self.viewport_hud.auto_scale_check
+        self.scale_spin = self.viewport_hud.scale_spin
+        self.modal_label = self.viewport_hud.modal_label
+        self.mode_spin = self.viewport_hud.mode_spin
+        self.modal_info_label = self.viewport_hud.modal_info_label
+        self.bg_combo = self.viewport_hud.bg_combo
+        self.bg_color_btn = self.viewport_hud.bg_color_btn
 
-        self.left_tabs = QTabWidget(self.filter_dock)
-        self.model_tree_panel = ModelTreePanel(self.left_tabs)
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_combo_changed)
+        self.color_by_combo.currentIndexChanged.connect(self._on_color_by_combo_changed)
+        self.case_combo.currentIndexChanged.connect(self._on_case_combo_changed)
+        self.component_combo.currentIndexChanged.connect(self._on_component_combo_changed)
+        self.auto_scale_check.toggled.connect(self._on_scale_controls_changed)
+        self.scale_spin.valueChanged.connect(self._on_scale_controls_changed)
+        self.mode_spin.valueChanged.connect(self._on_modal_index_changed)
+        self.bg_combo.currentIndexChanged.connect(self._on_bg_combo_changed)
+        self.bg_color_btn.clicked.connect(self._on_pick_background_color)
+
+        for key, preset in (
+            ("iso", CameraPreset.ISO),
+            ("top", CameraPreset.TOP),
+            ("front", CameraPreset.FRONT),
+            ("right", CameraPreset.RIGHT),
+        ):
+            btn = self.viewport_hud.camera_buttons[key]
+            btn.clicked.connect(lambda _checked=False, p=preset: self.set_camera(p))
+
+        for attr, _label in _TOGGLE_SPECS:
+            act = self.toggle_actions.get(attr)
+            if act is not None:
+                self.viewport_hud.display_menu.addAction(act)
+
+        self.floating_inspector = FloatingInspectorCard(container)
+        self.inspector_dock = self.floating_inspector
+        self.pick_labels = self.floating_inspector.pick_labels
+        self.inspect_force_btn = self.floating_inspector.inspect_force_btn
+        self.pmm_btn = self.floating_inspector.pmm_btn
+        self.inspect_force_btn.clicked.connect(lambda: self.show_member_force_dialog())
+        self.pmm_btn.clicked.connect(lambda: self.show_column_pmm_dialog())
+        self.floating_inspector.handoff_quick_btn.clicked.connect(self._on_handoff_clicked)
+        self.floating_inspector.abaqus_quick_btn.clicked.connect(self._on_run_abaqus_clicked)
+        self.floating_inspector.closeRequested.connect(self.clear_selection)
+        self.floating_inspector.visibilityChanged.connect(lambda _vis: self._reposition_overlays())
+
+        self.floating_anim_bar = FloatingAnimBar(container)
+        self.anim_bar = self.floating_anim_bar
+        self.anim_play_btn = self.floating_anim_bar.anim_play_btn
+        self.anim_slider = self.floating_anim_bar.anim_slider
+        self.anim_speed_combo = self.floating_anim_bar.anim_speed_combo
+        self.anim_frame_label = self.floating_anim_bar.anim_frame_label
+        self.anim_slider.setRange(0, self._anim_frames - 1)
+        self.anim_frame_label.setText(f"帧 0/{self._anim_frames}")
+        self.anim_play_btn.clicked.connect(self._on_anim_toggle_clicked)
+        self.anim_slider.valueChanged.connect(self._on_anim_slider_changed)
+        self.anim_speed_combo.currentIndexChanged.connect(self._on_anim_speed_changed)
+
+        self.viewport_hud.reposition_in_host()
+        self.floating_anim_bar.reposition_in_host()
+
+    def _build_filter_dock(self) -> None:
+        # Page 0: Pipeline + Model Tree
+        p0 = QWidget(self.side_drawer_stack)
+        p0_layout = QVBoxLayout(p0)
+        p0_layout.setContentsMargins(0, 0, 0, 0)
+        p0_layout.setSpacing(6)
+
+        self.pipeline_panel = PipelineTreePanel(p0)
+        self.pipeline_panel.pipelineActivated.connect(self._on_pipeline_activated)
+        self.summary_labels = self.pipeline_panel.summary_labels
+        p0_layout.addWidget(self.pipeline_panel)
+
+        self.model_tree_panel = ModelTreePanel(p0)
         self.model_tree_panel.hiddenMembersChanged.connect(self._on_tree_hidden_changed)
         self.model_tree_panel.isolateMembersRequested.connect(self._on_tree_isolate_requested)
         self.model_tree_panel.selectMembersRequested.connect(self._on_tree_select_requested)
         self.model_tree_panel.showAllRequested.connect(self._on_reset_filter)
-        self.model_tree_panel.planViewRequested.connect(
-            lambda name, z: self.set_plan_view(name, z)
-        )
+        self.model_tree_panel.planViewRequested.connect(lambda name, z: self.set_plan_view(name, z))
+        p0_layout.addWidget(self.model_tree_panel, stretch=1)
+        self.side_drawer_stack.addWidget(p0)
 
-        scroll = QScrollArea(self.left_tabs)
-        scroll.setWidgetResizable(True)
-        panel = QWidget(scroll)
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(8, 8, 8, 8)
+        # Page 1: Floor Slice & Filter
+        filter_scroll = QScrollArea(self.side_drawer_stack)
+        filter_scroll.setWidgetResizable(True)
+        filter_panel = QWidget(filter_scroll)
+        layout = QVBoxLayout(filter_panel)
+        layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(8)
 
-        self.plan_elev_panel = PlanElevationPanel(panel)
+        self.plan_elev_panel = PlanElevationPanel(filter_panel)
         self.plan_elev_panel.planRequested.connect(self.set_plan_view)
         self.plan_elev_panel.elevationRequested.connect(self.set_elevation_view)
         self.plan_elev_panel.reset3dRequested.connect(self.reset_3d_view)
         layout.addWidget(self.plan_elev_panel)
 
-        story_group = QGroupBox("楼层 / Stories", panel)
+        story_group = QGroupBox("楼层过滤", filter_panel)
         story_layout = QVBoxLayout(story_group)
         self.story_list = QListWidget(story_group)
         self.story_list.setMinimumHeight(110)
@@ -372,17 +464,22 @@ class MenusDocksMixin:
         story_layout.addWidget(self.story_list)
         layout.addWidget(story_group)
 
-        role_group = QGroupBox("构件类型 / Roles", panel)
-        role_layout = QVBoxLayout(role_group)
+        role_group = QGroupBox("构件类型", filter_panel)
+        role_layout = QHBoxLayout(role_group)
+        role_layout.setContentsMargins(6, 8, 6, 6)
+        role_layout.setSpacing(4)
         for role_key, role_label in _ROLE_OPTIONS:
-            cb = QCheckBox(role_label, role_group)
-            cb.setChecked(True)
-            cb.toggled.connect(self._on_filter_widget_changed)
-            self.role_checks[role_key] = cb
-            role_layout.addWidget(cb)
+            chip = QPushButton(role_label, role_group)
+            chip.setProperty("chip", True)
+            chip.setCheckable(True)
+            chip.setChecked(True)
+            chip.setMinimumWidth(0)
+            chip.toggled.connect(self._on_filter_widget_changed)
+            self.role_checks[role_key] = chip
+            role_layout.addWidget(chip, stretch=1)
         layout.addWidget(role_group)
 
-        sec_group = QGroupBox("截面过滤 / Section", panel)
+        sec_group = QGroupBox("截面过滤", filter_panel)
         sec_layout = QVBoxLayout(sec_group)
         self.section_combo = QComboBox(sec_group)
         self.section_combo.addItem("全部截面 / All", "")
@@ -390,93 +487,44 @@ class MenusDocksMixin:
         sec_layout.addWidget(self.section_combo)
         layout.addWidget(sec_group)
 
-        self.reset_filter_btn = QPushButton("重置过滤", panel)
+        self.reset_filter_btn = QPushButton("重置过滤", filter_panel)
         self.reset_filter_btn.clicked.connect(self._on_reset_filter)
         layout.addWidget(self.reset_filter_btn)
         layout.addStretch(1)
 
-        scroll.setWidget(panel)
-        self.left_tabs.addTab(self.model_tree_panel, "模型树")
-        self.left_tabs.addTab(scroll, "过滤与视图")
-        self.filter_dock.setWidget(self.left_tabs)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.filter_dock)
+        filter_scroll.setWidget(filter_panel)
+        self.side_drawer_stack.addWidget(filter_scroll)
+
+        # Pages 2, 3, 4: Detached single-layer pages from ManualOpsPanel
+        self.workbench_panel = ManualOpsPanel(self)
+        self.workbench_panel.hide()
+        edit_page, clip_vtu_page, solve_page = self.workbench_panel.detach_pages_for_rail(
+            self._on_workbench_tab_requested
+        )
+        self.side_drawer_stack.addWidget(edit_page)
+        self.side_drawer_stack.addWidget(clip_vtu_page)
+        self.side_drawer_stack.addWidget(solve_page)
+
+        # Page 5: Colormap & Display Style
+        self.side_drawer_stack.addWidget(self._build_cmap_tab())
 
     def _build_inspector_dock(self) -> None:
-        self.inspector_dock = QDockWidget("检视与交互工作台 / Inspector & Workbench", self)
-        self.inspector_dock.setMinimumWidth(330)
+        # Replaced by FloatingInspectorCard in the viewport & PipelineTreePanel summary card.
+        pass
 
-        self.right_tabs = QTabWidget(self.inspector_dock)
-
-        scroll = QScrollArea(self.right_tabs)
-        scroll.setWidgetResizable(True)
-        panel = QWidget(scroll)
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(10)
-
-        summary_group = QGroupBox("模型概览 / Model Summary", panel)
-        summary_form = QFormLayout(summary_group)
-        summary_fields = [
-            ("nodes", "Nodes:"),
-            ("members", "Members:"),
-            ("areas", "Areas:"),
-            ("max_disp", "Max Disp:"),
-            ("cases", "Cases:"),
-            ("modal_t1", "Modal Period T1:"),
-        ]
-        for key, title in summary_fields:
-            lbl = QLabel("-", summary_group)
-            lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self.summary_labels[key] = lbl
-            summary_form.addRow(title, lbl)
-        layout.addWidget(summary_group)
-
-        pick_group = QGroupBox("选中对象 / Picked Object", panel)
-        pick_form = QFormLayout(pick_group)
-        pick_fields = [
-            ("id", "ID:"),
-            ("role", "Role:"),
-            ("story", "Story:"),
-            ("section", "Section:"),
-            ("material", "Material:"),
-            ("coords", "Coords:"),
-            ("metrics", "Metrics:"),
-        ]
-        for key, title in pick_fields:
-            lbl = QLabel("-", pick_group)
-            lbl.setWordWrap(True)
-            lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self.pick_labels[key] = lbl
-            pick_form.addRow(title, lbl)
-        layout.addWidget(pick_group)
-        self.inspect_force_btn = QPushButton("查看选中杆件内力图 / Member Forces...", panel)
-        self.inspect_force_btn.clicked.connect(lambda: self.show_member_force_dialog())
-        layout.addWidget(self.inspect_force_btn)
-        self.pmm_btn = QPushButton("绘制柱 PMM 曲线 / Column P-M-M...", panel)
-        self.pmm_btn.clicked.connect(lambda: self.show_column_pmm_dialog())
-        layout.addWidget(self.pmm_btn)
-        layout.addStretch(1)
-
-        scroll.setWidget(panel)
-        self.workbench_panel = ManualOpsPanel(self.right_tabs)
-        self.results_table_panel = ResultsTablePanel(self.right_tabs)
-        self.results_table_panel.memberSelected.connect(self._on_results_table_member_selected)
-        self.results_table_panel.membersSelected.connect(self._on_results_table_members_selected)
-        self.right_tabs.addTab(scroll, "构件检视")
-        self.right_tabs.addTab(self.workbench_panel, "手工操作")
-        self.right_tabs.addTab(self._build_cmap_tab(), "色阶")
-        self.right_tabs.addTab(self.results_table_panel, "结果表格")
-
-        self.inspector_dock.setWidget(self.right_tabs)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.inspector_dock)
+    def _build_log_dock(self) -> None:
+        # Replaced by CollapsibleBottomDrawer mounted in _build_central_area.
+        pass
 
     def _build_cmap_tab(self) -> QWidget:
-        scroll = QScrollArea(self.right_tabs)
+        scroll = QScrollArea(self.side_drawer_stack)
         scroll.setWidgetResizable(True)
         container = QWidget(scroll)
         layout = QVBoxLayout(container)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(8)
 
-        group = QGroupBox("色阶 / Color Map", container)
+        group = QGroupBox("色阶配置", container)
         form = QFormLayout(group)
 
         self.cmap_combo = QComboBox(group)
@@ -495,7 +543,7 @@ class MenusDocksMixin:
         self.cmap_combo.currentIndexChanged.connect(self._on_cmap_controls_changed)
         form.addRow("配色方案:", self.cmap_combo)
 
-        self.cmap_reverse_check = QCheckBox("反转色阶 / Reverse", group)
+        self.cmap_reverse_check = QCheckBox("反转色阶", group)
         self.cmap_reverse_check.toggled.connect(self._on_cmap_controls_changed)
         form.addRow("", self.cmap_reverse_check)
 
@@ -513,7 +561,7 @@ class MenusDocksMixin:
         n_layout.addWidget(self.discrete_12_btn)
         form.addRow("色阶数:", n_row)
 
-        self.clim_lock_check = QCheckBox("锁定范围 / Lock Range", group)
+        self.clim_lock_check = QCheckBox("锁定范围", group)
         self.clim_lock_check.toggled.connect(self._on_cmap_controls_changed)
         form.addRow("", self.clim_lock_check)
 
@@ -536,17 +584,116 @@ class MenusDocksMixin:
         form.addRow("", self.clim_from_scene_btn)
 
         layout.addWidget(group)
+
+        toggles_group = QGroupBox("显示项开关", container)
+        toggles_layout = QVBoxLayout(toggles_group)
+        toggles_layout.setSpacing(4)
+        for attr, label in _TOGGLE_SPECS:
+            act = self.toggle_actions.get(attr)
+            if act is None:
+                continue
+            cb = QCheckBox(label, toggles_group)
+            cb.setChecked(act.isChecked())
+            cb.toggled.connect(lambda checked, a=attr: self._on_style_toggle_checked(a, checked))
+            act.toggled.connect(cb.setChecked)
+            toggles_layout.addWidget(cb)
+        layout.addWidget(toggles_group)
         layout.addStretch(1)
         scroll.setWidget(container)
         return scroll
 
-    def _build_log_dock(self) -> None:
-        self.log_dock = QDockWidget("操作日志 / Console", self)
-        self.log_view = QPlainTextEdit(self.log_dock)
-        self.log_view.setReadOnly(True)
-        self.log_view.setMaximumHeight(95)
-        self.log_dock.setWidget(self.log_view)
-        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.log_dock)
+    def _on_style_toggle_checked(self, attr: str, checked: bool) -> None:
+        act = self.toggle_actions.get(attr)
+        if act is not None and act.isChecked() != checked:
+            act.setChecked(checked)
+
+    def _open_rail_page(self, page_key: str, *, drawer_open: bool = True) -> None:
+        if page_key not in _RAIL_PAGE_ORDER:
+            return
+        idx = _RAIL_PAGE_ORDER.index(page_key)
+        self.side_drawer_stack.setCurrentIndex(idx)
+        self.side_drawer.setVisible(drawer_open)
+        self.activity_rail.set_active_page(page_key, drawer_open)
+        if hasattr(self, "workbench_panel") and hasattr(self.workbench_panel.tabs, "sync_index"):
+            if idx in (2, 3, 4):
+                self.workbench_panel.tabs.sync_index(idx - 2)
+
+    def _on_rail_page_toggled(self, page_key: str, drawer_open: bool) -> None:
+        self._open_rail_page(page_key, drawer_open=drawer_open)
+
+    def _on_workbench_tab_requested(self, wb_index: int) -> None:
+        key_map = {0: "edit", 1: "vtu", 2: "solve"}
+        key = key_map.get(int(wb_index))
+        if key:
+            self._open_rail_page(key, drawer_open=True)
+
+    def _on_header_workflow_selected(self, key: str) -> None:
+        if key == "modeling":
+            self.set_workspace(WorkspacePreset.MODELING)
+        elif key == "analysis":
+            self.set_workspace(WorkspacePreset.ANALYSIS)
+        elif key == "results":
+            self.set_workspace(WorkspacePreset.ANALYSIS)
+            self._open_rail_page("style", drawer_open=True)
+            if self._model is not None and self._model.results is not None and self._options.mode == self._options.mode.MODEL:
+                self.set_mode(self._options.mode.UTILIZATION)
+        elif key == "detail":
+            self.set_workspace(WorkspacePreset.DETAIL)
+        elif key == "code":
+            self._open_rail_page("solve", drawer_open=True)
+            if self._model is not None and self._last_code_report is None:
+                self.run_code_check_interactive()
+
+    def _on_quick_theme_toggle(self) -> None:
+        from structai.viewer.state import is_light_background
+
+        is_light = is_light_background(self._options.background_color)
+        self.set_background_color("#11161f" if is_light else "#ffffff")
+
+    def _on_pipeline_activated(self, node_key: str) -> None:
+        if node_key == "global_model":
+            self.doc_tabs.show_global_tab()
+        elif node_key == "etabs_results":
+            self.doc_tabs.show_global_tab()
+            if self._model is not None and self._model.results is not None:
+                self.set_mode(self._options.mode.DEFORMED)
+        elif node_key == "plan_cut":
+            self._open_rail_page("filter", drawer_open=True)
+        elif node_key == "abaqus_vtu":
+            self._open_rail_page("vtu", drawer_open=True)
+            if self._vtu_active_path is not None:
+                self.doc_tabs.show_vtu_tab()
+        elif node_key == "code_check":
+            self._open_rail_page("solve", drawer_open=True)
+
+    def _on_document_tab_changed(self, _index: int) -> None:
+        self._reposition_overlays()
+
+    def _on_vtu_split_toggled(self, enabled: bool) -> None:
+        if hasattr(self, "viewport_hud"):
+            self.viewport_hud.reposition_in_host()
+        self._reposition_overlays()
+        if enabled and self._vtu_active_path is not None and self._vtu_active_path.is_file():
+            scalar = str(self.workbench_panel.vtu_scalar_combo.currentData() or "Mises_MPa")
+            self.load_vtu_file(self._vtu_active_path, scalar=scalar, reset_camera=False, switch_tab=False)
+
+    def _on_back_to_global_requested(self) -> None:
+        if hasattr(self, "doc_tabs"):
+            self.doc_tabs.set_global_vtu_split(False)
+            self.doc_tabs.show_global_tab()
+
+    def _on_doc_vtu_cut_quick_toggled(self, checked: bool) -> None:
+        if self._updating_controls:
+            return
+        self.workbench_panel.vtu_cut_enable_check.setChecked(checked)
+
+    def _on_doc_vtu_scalar_changed(self) -> None:
+        if self._updating_controls:
+            return
+        data = self.doc_tabs.vtu_scalar_combo.currentData()
+        idx = self.workbench_panel.vtu_scalar_combo.findData(data)
+        if idx >= 0 and self.workbench_panel.vtu_scalar_combo.currentIndex() != idx:
+            self.workbench_panel.vtu_scalar_combo.setCurrentIndex(idx)
 
     def _wire_workbench_signals(self) -> None:
         wp = self.workbench_panel

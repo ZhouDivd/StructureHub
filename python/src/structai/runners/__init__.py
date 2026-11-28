@@ -29,6 +29,11 @@ from structai.runners.rhino_bridge import (
     build_import_csharp_script,
     stage_rhino_assemblies,
 )
+from structai.runners.yjk_bridge import (
+    YdbExportReport,
+    export_ydb,
+    find_yjk_cli,
+)
 
 __all__ = [
     "EquilibriumCaseSummary",
@@ -54,4 +59,7 @@ __all__ = [
     "stage_rhino_assemblies",
     "summarize_etabs_sweep",
     "verify_gh_plugin_installed",
+    "YdbExportReport",
+    "export_ydb",
+    "find_yjk_cli",
 ]

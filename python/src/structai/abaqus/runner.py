@@ -289,16 +289,26 @@ class AbaqusJointRunner:
         )
         stage_export_script.write_text(export_script_text, encoding="ascii")
 
+        run_kwargs: dict[str, Any] = {
+            "cwd": str(staging_dir),
+            "stdin": subprocess.DEVNULL,
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": self.timeout_s,
+            "check": False,
+        }
+        if os.name == "nt":
+            # Isolate abq2025.bat from parent console Ctrl+C / window signals (0xC000013A).
+            run_kwargs["creationflags"] = (
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
+
         cae_proc = subprocess.run(
             [str(exe), "cae", f"noGUI={stage_run_script.name}"],
-            cwd=str(staging_dir),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=self.timeout_s,
-            check=False,
+            **run_kwargs,
         )
 
         sta_text = stage_sta.read_text(encoding="utf-8", errors="replace") if stage_sta.is_file() else ""
@@ -325,14 +335,7 @@ class AbaqusJointRunner:
 
         exp_proc = subprocess.run(
             [str(exe), "python", stage_export_script.name],
-            cwd=str(staging_dir),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=self.timeout_s,
-            check=False,
+            **run_kwargs,
         )
         if exp_proc.returncode != 0 or not stage_vtu.is_file() or not stage_summary.is_file():
             diag = _collect_diagnostics(staging_dir, safe_job, exp_proc.stdout, exp_proc.stderr)

@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
-    QGroupBox,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -51,8 +52,80 @@ class BackgroundTaskWorker(QThread):
         self.succeeded.emit(result)
 
 
+class _CollapsibleSection(QFrame):
+    """Borderless modern accordion section card with clickable header and collapsible body."""
+
+    def __init__(
+        self,
+        title: str,
+        parent: QWidget | None = None,
+        *,
+        expanded: bool = True,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("collapsibleSection")
+        self._title = title
+        self._expanded = bool(expanded)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(4, 4, 4, 6)
+        root.setSpacing(4)
+
+        self.header_btn = QPushButton(self)
+        self.header_btn.setObjectName("sectionHeaderBtn")
+        self.header_btn.setCheckable(True)
+        self.header_btn.setChecked(self._expanded)
+        self.header_btn.clicked.connect(self.set_expanded)
+        root.addWidget(self.header_btn)
+
+        self.body = QWidget(self)
+        self.body_layout = QVBoxLayout(self.body)
+        self.body_layout.setContentsMargins(6, 2, 6, 4)
+        self.body_layout.setSpacing(6)
+        root.addWidget(self.body)
+
+        self.set_expanded(self._expanded)
+
+    def set_expanded(self, expanded: bool) -> None:
+        self._expanded = bool(expanded)
+        self.body.setVisible(self._expanded)
+        self.header_btn.setChecked(self._expanded)
+        arrow = "▾" if self._expanded else "▸"
+        self.header_btn.setText(f"{arrow}  {self._title}")
+
+    def is_expanded(self) -> bool:
+        return self._expanded
+
+
+class _RailTabsProxy:
+    """Adapter preserving ``workbench_panel.tabs`` API after pages move into the single-layer rail."""
+
+    def __init__(self, pages: list[QWidget], on_set_index: Any) -> None:
+        self._pages = pages
+        self._on_set_index = on_set_index
+        self._index = 0
+
+    def count(self) -> int:
+        return len(self._pages)
+
+    def currentIndex(self) -> int:  # noqa: N802 - Qt naming
+        return self._index
+
+    def setCurrentIndex(self, index: int) -> None:  # noqa: N802 - Qt naming
+        if 0 <= index < len(self._pages):
+            self._index = int(index)
+            self._on_set_index(self._index)
+
+    def sync_index(self, index: int) -> None:
+        if 0 <= index < len(self._pages):
+            self._index = int(index)
+
+    def widget(self, index: int) -> QWidget | None:
+        return self._pages[index] if 0 <= index < len(self._pages) else None
+
+
 class ManualOpsPanel(QWidget):
-    """Three-tab interactive panel for manual editing, clipping/VTU, and solve/code-check."""
+    """Three-page interactive panel for manual editing, clipping/VTU, and solve/code-check."""
 
     code_row_selected = Signal(str)
 
@@ -62,127 +135,162 @@ class ManualOpsPanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(4)
 
-        self.tabs = QTabWidget(self)
-        self.tabs.addTab(self._build_edit_tab(), "模型编辑 / Edit")
-        self.tabs.addTab(self._build_clip_vtu_tab(), "剖切与 VTU")
-        self.tabs.addTab(self._build_solve_tab(), "求解与校核")
+        self.edit_page = self._build_edit_tab()
+        self.clip_vtu_page = self._build_clip_vtu_tab()
+        self.solve_page = self._build_solve_tab()
+        for page in (self.edit_page, self.clip_vtu_page, self.solve_page):
+            self._make_page_compact_responsive(page)
+
+        self.tabs: Any = QTabWidget(self)
+        self.tabs.addTab(self.edit_page, "模型编辑 / Edit")
+        self.tabs.addTab(self.clip_vtu_page, "剖切与 VTU")
+        self.tabs.addTab(self.solve_page, "求解与校核")
         root.addWidget(self.tabs)
 
+    def detach_pages_for_rail(
+        self, on_index_changed: Any
+    ) -> tuple[QWidget, QWidget, QWidget]:
+        """Extract the 3 sub-pages into an external single-layer stack and proxy ``self.tabs``."""
+        pages = [self.edit_page, self.clip_vtu_page, self.solve_page]
+        if isinstance(self.tabs, QTabWidget):
+            self.tabs.clear()
+            self.tabs.hide()
+        self.tabs = _RailTabsProxy(pages, on_index_changed)
+        return self.edit_page, self.clip_vtu_page, self.solve_page
+
+    @staticmethod
+    def _make_page_compact_responsive(page: QWidget) -> None:
+        """Prevent inner combos/spins/buttons from forcing horizontal overflow inside the side drawer."""
+        for combo in page.findChildren(QComboBox):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(8)
+            combo.setMinimumWidth(0)
+        for cls in (QPushButton, QDoubleSpinBox, QSpinBox, QLineEdit):
+            for widget in page.findChildren(cls):
+                if widget.objectName() != "sectionHeaderBtn":
+                    widget.setMinimumWidth(0)
+
     # ------------------------------------------------------------------
-    # Tab 1: Manual Edit
+    # Tab 1: Manual Edit (Accordion Sections + Sticky Action Bar)
     # ------------------------------------------------------------------
 
     def _build_edit_tab(self) -> QWidget:
-        scroll = QScrollArea(self)
+        wrapper = QWidget(self)
+        wrapper_layout = QVBoxLayout(wrapper)
+        wrapper_layout.setContentsMargins(0, 0, 0, 0)
+        wrapper_layout.setSpacing(6)
+
+        scroll = QScrollArea(wrapper)
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         panel = QWidget(scroll)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(8)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setSpacing(6)
 
-        # Locate & visibility isolation
-        vis_group = QGroupBox("对象定位与可见性 / Selection", panel)
-        vis_layout = QVBoxLayout(vis_group)
+        # 1. Selection & Visibility (Expanded by default)
+        vis_sec = _CollapsibleSection("对象定位与可见性", panel, expanded=True)
+        vis_layout = vis_sec.body_layout
 
         search_row = QHBoxLayout()
-        self.search_edit = QLineEdit(vis_group)
+        search_row.setSpacing(4)
+        self.search_edit = QLineEdit(vis_sec)
         self.search_edit.setPlaceholderText("输入杆件/节点/面 ID...")
-        self.locate_btn = QPushButton("定位", vis_group)
+        self.locate_btn = QPushButton("定位", vis_sec)
         search_row.addWidget(self.search_edit, stretch=1)
         search_row.addWidget(self.locate_btn)
         vis_layout.addLayout(search_row)
 
-        iso_row = QHBoxLayout()
-        self.isolate_btn = QPushButton("隔离选中", vis_group)
-        self.hide_btn = QPushButton("隐藏选中", vis_group)
-        self.show_all_btn = QPushButton("显示全部", vis_group)
-        iso_row.addWidget(self.isolate_btn)
-        iso_row.addWidget(self.hide_btn)
-        iso_row.addWidget(self.show_all_btn)
-        vis_layout.addLayout(iso_row)
+        vis_grid = QGridLayout()
+        vis_grid.setSpacing(4)
+        self.isolate_btn = QPushButton("隔离选中", vis_sec)
+        self.hide_btn = QPushButton("隐藏选中", vis_sec)
+        self.show_all_btn = QPushButton("显示全部", vis_sec)
+        self.clear_sel_btn = QPushButton("清空选择", vis_sec)
+        vis_grid.addWidget(self.isolate_btn, 0, 0)
+        vis_grid.addWidget(self.hide_btn, 0, 1)
+        vis_grid.addWidget(self.show_all_btn, 1, 0)
+        vis_grid.addWidget(self.clear_sel_btn, 1, 1)
+        vis_layout.addLayout(vis_grid)
 
         sel_row = QHBoxLayout()
-        sel_row.setSpacing(4)
-        self.multi_select_btn = QPushButton("多选模式 (Ctrl)", vis_group)
+        sel_row.setSpacing(6)
+        self.multi_select_btn = QPushButton("多选模式 (Ctrl)", vis_sec)
         self.multi_select_btn.setCheckable(True)
         self.multi_select_btn.setToolTip("开启后左键单击自动追加/反选，也可随时按住 Ctrl + 左键多选")
-        self.clear_sel_btn = QPushButton("清空选择", vis_group)
-        self.selection_count_label = QLabel("已选: 0", vis_group)
-        sel_row.addWidget(self.multi_select_btn)
-        sel_row.addWidget(self.clear_sel_btn)
+        self.selection_count_label = QLabel("已选: 0", vis_sec)
+        sel_row.addWidget(self.multi_select_btn, stretch=1)
         sel_row.addWidget(self.selection_count_label)
         vis_layout.addLayout(sel_row)
-        layout.addWidget(vis_group)
+        layout.addWidget(vis_sec)
 
-        # Geometry editing (nodes & members)
-        geo_group = QGroupBox("几何节点与杆件编辑 / Geometry", panel)
-        geo_layout = QVBoxLayout(geo_group)
-        geo_layout.setSpacing(6)
+        # 2. Geometry Editing (Expanded by default)
+        geo_sec = _CollapsibleSection("几何节点与杆件编辑", panel, expanded=True)
+        geo_layout = geo_sec.body_layout
 
         xyz_row = QHBoxLayout()
         xyz_row.setSpacing(4)
-        self.node_x_spin = QDoubleSpinBox(geo_group)
-        self.node_y_spin = QDoubleSpinBox(geo_group)
-        self.node_z_spin = QDoubleSpinBox(geo_group)
+        self.node_x_spin = QDoubleSpinBox(geo_sec)
+        self.node_y_spin = QDoubleSpinBox(geo_sec)
+        self.node_z_spin = QDoubleSpinBox(geo_sec)
         for prefix, sp in (("X:", self.node_x_spin), ("Y:", self.node_y_spin), ("Z:", self.node_z_spin)):
             sp.setRange(-10000.0, 10000.0)
-            sp.setDecimals(3)
+            sp.setDecimals(2)
             sp.setSingleStep(0.5)
             sp.setPrefix(prefix)
-            xyz_row.addWidget(sp)
+            xyz_row.addWidget(sp, stretch=1)
         geo_layout.addLayout(xyz_row)
 
-        node_btn_row = QHBoxLayout()
-        node_btn_row.setSpacing(4)
-        self.move_node_btn = QPushButton("移动节点", geo_group)
-        self.add_node_btn = QPushButton("新增节点", geo_group)
-        self.delete_node_btn = QPushButton("删除节点", geo_group)
-        node_btn_row.addWidget(self.move_node_btn)
-        node_btn_row.addWidget(self.add_node_btn)
-        node_btn_row.addWidget(self.delete_node_btn)
-        geo_layout.addLayout(node_btn_row)
+        node_btn_grid = QGridLayout()
+        node_btn_grid.setSpacing(4)
+        self.move_node_btn = QPushButton("移动节点", geo_sec)
+        self.add_node_btn = QPushButton("新增节点", geo_sec)
+        self.delete_node_btn = QPushButton("删除节点", geo_sec)
+        self.pick_connect_btn = QPushButton("视口连杆", geo_sec)
+        self.pick_connect_btn.setCheckable(True)
+        self.pick_connect_btn.setToolTip("开启后在 3D 视口依次点击两个节点直接生成杆件")
+        node_btn_grid.addWidget(self.move_node_btn, 0, 0)
+        node_btn_grid.addWidget(self.add_node_btn, 0, 1)
+        node_btn_grid.addWidget(self.delete_node_btn, 1, 0)
+        node_btn_grid.addWidget(self.pick_connect_btn, 1, 1)
+        geo_layout.addLayout(node_btn_grid)
 
         conn_row = QHBoxLayout()
         conn_row.setSpacing(4)
-        self.member_i_edit = QLineEdit(geo_group)
-        self.member_i_edit.setPlaceholderText("起点节点 ID")
-        self.member_j_edit = QLineEdit(geo_group)
-        self.member_j_edit.setPlaceholderText("终点节点 ID")
-        conn_row.addWidget(self.member_i_edit)
-        conn_row.addWidget(self.member_j_edit)
+        self.member_i_edit = QLineEdit(geo_sec)
+        self.member_i_edit.setPlaceholderText("起点 ID")
+        self.member_j_edit = QLineEdit(geo_sec)
+        self.member_j_edit.setPlaceholderText("终点 ID")
+        self.add_member_btn = QPushButton("连杆", geo_sec)
+        conn_row.addWidget(self.member_i_edit, stretch=1)
+        conn_row.addWidget(self.member_j_edit, stretch=1)
+        conn_row.addWidget(self.add_member_btn)
         geo_layout.addLayout(conn_row)
-
-        mem_add_row = QHBoxLayout()
-        mem_add_row.setSpacing(4)
-        self.pick_connect_btn = QPushButton("视口点选连杆", geo_group)
-        self.pick_connect_btn.setCheckable(True)
-        self.pick_connect_btn.setToolTip("开启后在 3D 视口依次点击两个节点直接生成杆件")
-        self.add_member_btn = QPushButton("新增杆件", geo_group)
-        mem_add_row.addWidget(self.pick_connect_btn)
-        mem_add_row.addWidget(self.add_member_btn)
-        geo_layout.addLayout(mem_add_row)
 
         split_row = QHBoxLayout()
         split_row.setSpacing(4)
-        self.split_segments_spin = QSpinBox(geo_group)
+        self.split_segments_spin = QSpinBox(geo_sec)
         self.split_segments_spin.setRange(2, 20)
         self.split_segments_spin.setValue(2)
         self.split_segments_spin.setSuffix(" 段")
-        self.split_member_btn = QPushButton("打断杆件", geo_group)
-        self.delete_member_btn = QPushButton("删除杆件", geo_group)
+        self.split_member_btn = QPushButton("打断杆件", geo_sec)
+        self.delete_member_btn = QPushButton("删除杆件", geo_sec)
         split_row.addWidget(self.split_segments_spin)
-        split_row.addWidget(self.split_member_btn)
-        split_row.addWidget(self.delete_member_btn)
+        split_row.addWidget(self.split_member_btn, stretch=1)
+        split_row.addWidget(self.delete_member_btn, stretch=1)
         geo_layout.addLayout(split_row)
-        layout.addWidget(geo_group)
+        layout.addWidget(geo_sec)
 
-        # Section & role
-        sec_group = QGroupBox("截面与角色指派 / Section & Role", panel)
-        sec_form = QFormLayout(sec_group)
-        self.edit_section_combo = QComboBox(sec_group)
+        # 3. Section & role (Collapsed by default)
+        sec_acc = _CollapsibleSection("截面与角色指派", panel, expanded=False)
+        sec_form = QFormLayout()
+        sec_form.setContentsMargins(0, 0, 0, 0)
+        sec_form.setSpacing(6)
+        self.edit_section_combo = QComboBox(sec_acc)
         self.edit_section_combo.setEditable(True)
         self.edit_section_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.edit_role_combo = QComboBox(sec_group)
+        self.edit_role_combo = QComboBox(sec_acc)
         self.edit_role_combo.addItem("(保持原角色)", "")
         for role_id, label in (
             ("column", "column (柱)"),
@@ -192,18 +300,19 @@ class ManualOpsPanel(QWidget):
             ("other", "other (其他)"),
         ):
             self.edit_role_combo.addItem(label, role_id)
-        self.apply_section_btn = QPushButton("应用截面/角色到选中杆件", sec_group)
+        self.apply_section_btn = QPushButton("应用截面/角色", sec_acc)
         sec_form.addRow("截面:", self.edit_section_combo)
         sec_form.addRow("角色:", self.edit_role_combo)
-        sec_form.addRow(self.apply_section_btn)
-        layout.addWidget(sec_group)
+        sec_acc.body_layout.addLayout(sec_form)
+        sec_acc.body_layout.addWidget(self.apply_section_btn)
+        layout.addWidget(sec_acc)
 
-        # Node restraints
-        rest_group = QGroupBox("节点支座约束 / Support Restraint", panel)
-        rest_layout = QVBoxLayout(rest_group)
+        # 4. Node restraints (Collapsed by default)
+        rest_acc = _CollapsibleSection("节点支座约束", panel, expanded=False)
         preset_row = QHBoxLayout()
-        preset_row.addWidget(QLabel("预设:", rest_group))
-        self.restraint_preset_combo = QComboBox(rest_group)
+        preset_row.setSpacing(4)
+        preset_row.addWidget(QLabel("预设:", rest_acc))
+        self.restraint_preset_combo = QComboBox(rest_acc)
         for key, label in (
             ("FIXED", "刚接 FIXED (全约束)"),
             ("PINNED", "铰接 PINNED (U1,U2,U3)"),
@@ -213,24 +322,24 @@ class ManualOpsPanel(QWidget):
             self.restraint_preset_combo.addItem(label, key)
         self.restraint_preset_combo.currentIndexChanged.connect(self._on_restraint_preset_changed)
         preset_row.addWidget(self.restraint_preset_combo, stretch=1)
-        rest_layout.addLayout(preset_row)
+        rest_acc.body_layout.addLayout(preset_row)
 
-        dof_row = QHBoxLayout()
+        dof_grid = QGridLayout()
+        dof_grid.setSpacing(4)
         self.dof_checks: dict[str, QCheckBox] = {}
         for idx, dof_name in enumerate(("Ux", "Uy", "Uz", "Rx", "Ry", "Rz")):
-            cb = QCheckBox(dof_name, rest_group)
+            cb = QCheckBox(dof_name, rest_acc)
             cb.setChecked(True)
             self.dof_checks[dof_name] = cb
-            dof_row.addWidget(cb)
-        rest_layout.addLayout(dof_row)
-        self.apply_restraint_btn = QPushButton("应用支座到选中节点", rest_group)
-        rest_layout.addWidget(self.apply_restraint_btn)
-        layout.addWidget(rest_group)
+            dof_grid.addWidget(cb, idx // 3, idx % 3)
+        rest_acc.body_layout.addLayout(dof_grid)
+        self.apply_restraint_btn = QPushButton("应用支座到选中节点", rest_acc)
+        rest_acc.body_layout.addWidget(self.apply_restraint_btn)
+        layout.addWidget(rest_acc)
 
-        # Member end releases
-        rel_group = QGroupBox("杆端释放 / End Releases", panel)
-        rel_layout = QVBoxLayout(rel_group)
-        self.release_preset_combo = QComboBox(rel_group)
+        # 5. Member end releases (Collapsed by default)
+        rel_acc = _CollapsibleSection("杆端释放", panel, expanded=False)
+        self.release_preset_combo = QComboBox(rel_acc)
         for key, label in (
             ("FIXED_FIXED", "两端刚接 (FIXED_FIXED)"),
             ("PIN_PIN", "两端铰接 (PIN_PIN)"),
@@ -238,22 +347,24 @@ class ManualOpsPanel(QWidget):
             ("PIN_J", "j 端铰接 (PIN_J)"),
         ):
             self.release_preset_combo.addItem(label, key)
-        rel_layout.addWidget(self.release_preset_combo)
-        self.apply_release_btn = QPushButton("应用杆端释放到选中杆件", rel_group)
-        rel_layout.addWidget(self.apply_release_btn)
-        layout.addWidget(rel_group)
+        self.apply_release_btn = QPushButton("应用杆端释放", rel_acc)
+        rel_acc.body_layout.addWidget(self.release_preset_combo)
+        rel_acc.body_layout.addWidget(self.apply_release_btn)
+        layout.addWidget(rel_acc)
 
-        # Point load
-        load_group = QGroupBox("节点荷载 / Point Load (kN)", panel)
-        load_form = QFormLayout(load_group)
-        self.load_pattern_combo = QComboBox(load_group)
+        # 6. Point load (Collapsed by default)
+        load_acc = _CollapsibleSection("节点荷载 (kN)", panel, expanded=False)
+        load_form = QFormLayout()
+        load_form.setContentsMargins(0, 0, 0, 0)
+        load_form.setSpacing(6)
+        self.load_pattern_combo = QComboBox(load_acc)
         self.load_pattern_combo.setEditable(True)
         for pat in ("DEAD", "LIVE", "WIND_X", "WIND_Y"):
             self.load_pattern_combo.addItem(pat, pat)
 
-        self.fx_spin = QDoubleSpinBox(load_group)
-        self.fy_spin = QDoubleSpinBox(load_group)
-        self.fz_spin = QDoubleSpinBox(load_group)
+        self.fx_spin = QDoubleSpinBox(load_acc)
+        self.fy_spin = QDoubleSpinBox(load_acc)
+        self.fz_spin = QDoubleSpinBox(load_acc)
         for sp in (self.fx_spin, self.fy_spin, self.fz_spin):
             sp.setRange(-100000.0, 100000.0)
             sp.setDecimals(2)
@@ -261,128 +372,67 @@ class ManualOpsPanel(QWidget):
         self.fz_spin.setValue(-10.0)
 
         load_form.addRow("工况:", self.load_pattern_combo)
-        load_form.addRow("Fx (kN):", self.fx_spin)
-        load_form.addRow("Fy (kN):", self.fy_spin)
-        load_form.addRow("Fz (kN):", self.fz_spin)
+        load_form.addRow("Fx:", self.fx_spin)
+        load_form.addRow("Fy:", self.fy_spin)
+        load_form.addRow("Fz:", self.fz_spin)
+        load_acc.body_layout.addLayout(load_form)
 
         load_btn_row = QHBoxLayout()
-        self.apply_load_btn = QPushButton("施加点荷载", load_group)
-        self.clear_load_btn = QPushButton("清除荷载", load_group)
-        load_btn_row.addWidget(self.apply_load_btn)
-        load_btn_row.addWidget(self.clear_load_btn)
-        load_form.addRow(load_btn_row)
-        layout.addWidget(load_group)
-
-        # Session actions
-        act_group = QGroupBox("编辑历史与保存 / History & Save", panel)
-        act_layout = QHBoxLayout(act_group)
-        self.undo_btn = QPushButton("撤销", act_group)
-        self.redo_btn = QPushButton("重做", act_group)
-        self.validate_btn = QPushButton("校验", act_group)
-        self.save_usm_btn = QPushButton("保存 USM", act_group)
-        act_layout.addWidget(self.undo_btn)
-        act_layout.addWidget(self.redo_btn)
-        act_layout.addWidget(self.validate_btn)
-        act_layout.addWidget(self.save_usm_btn)
-        layout.addWidget(act_group)
+        load_btn_row.setSpacing(4)
+        self.apply_load_btn = QPushButton("施加荷载", load_acc)
+        self.clear_load_btn = QPushButton("清除荷载", load_acc)
+        load_btn_row.addWidget(self.apply_load_btn, stretch=1)
+        load_btn_row.addWidget(self.clear_load_btn, stretch=1)
+        load_acc.body_layout.addLayout(load_btn_row)
+        layout.addWidget(load_acc)
 
         layout.addStretch(1)
         scroll.setWidget(panel)
-        return scroll
+        wrapper_layout.addWidget(scroll, stretch=1)
+
+        # Sticky bottom session bar
+        act_bar = QFrame(wrapper)
+        act_bar.setObjectName("collapsibleSection")
+        act_layout = QHBoxLayout(act_bar)
+        act_layout.setContentsMargins(6, 6, 6, 6)
+        act_layout.setSpacing(4)
+        self.undo_btn = QPushButton("撤销", act_bar)
+        self.redo_btn = QPushButton("重做", act_bar)
+        self.validate_btn = QPushButton("校验", act_bar)
+        self.save_usm_btn = QPushButton("保存", act_bar)
+        act_layout.addWidget(self.undo_btn, stretch=1)
+        act_layout.addWidget(self.redo_btn, stretch=1)
+        act_layout.addWidget(self.validate_btn, stretch=1)
+        act_layout.addWidget(self.save_usm_btn, stretch=1)
+        wrapper_layout.addWidget(act_bar)
+
+        return wrapper
 
     # ------------------------------------------------------------------
-    # Tab 2: Clip Box & VTU Viewer
+    # Tab 2: Abaqus VTU & Clip Box
     # ------------------------------------------------------------------
 
     def _build_clip_vtu_tab(self) -> QWidget:
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         panel = QWidget(scroll)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(8)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setSpacing(6)
 
-        clip_group = QGroupBox("三维盒体剖切 / 3D Clipping Box", panel)
-        clip_layout = QVBoxLayout(clip_group)
-
-        top_row = QHBoxLayout()
-        self.clip_enable_check = QCheckBox("启用剖切", clip_group)
-        self.reset_clip_btn = QPushButton("重置剖切", clip_group)
-        top_row.addWidget(self.clip_enable_check)
-        top_row.addStretch(1)
-        top_row.addWidget(self.reset_clip_btn)
-        clip_layout.addLayout(top_row)
-
-        self.clip_spins: dict[str, QSpinBox] = {}
-        clip_form = QFormLayout()
-        for axis_key, label, default_val in (
-            ("x_min", "X 下限 (%)", 0),
-            ("x_max", "X 上限 (%)", 100),
-            ("y_min", "Y 下限 (%)", 0),
-            ("y_max", "Y 上限 (%)", 100),
-            ("z_min", "Z 下限 (%)", 0),
-            ("z_max", "Z 上限 (%)", 100),
-        ):
-            sp = QSpinBox(clip_group)
-            sp.setRange(0, 100)
-            sp.setValue(default_val)
-            sp.setSingleStep(5)
-            self.clip_spins[axis_key] = sp
-            clip_form.addRow(label, sp)
-        clip_layout.addLayout(clip_form)
-        layout.addWidget(clip_group)
-
-        style_group = QGroupBox("显示精细调节 / Render Style", panel)
-        style_form = QFormLayout(style_group)
-        self.line_width_spin = QDoubleSpinBox(style_group)
-        self.line_width_spin.setRange(1.0, 12.0)
-        self.line_width_spin.setDecimals(1)
-        self.line_width_spin.setSingleStep(0.5)
-        self.line_width_spin.setValue(4.5)
-
-        self.area_opacity_slider = QSlider(Qt.Orientation.Horizontal, style_group)
-        self.area_opacity_slider.setRange(0, 100)
-        self.area_opacity_slider.setValue(55)
-
-        self.show_all_labels_check = QCheckBox("显示全部构件数值", style_group)
-        self.show_all_labels_check.setChecked(True)
-
-        self.label_font_size_spin = QSpinBox(style_group)
-        self.label_font_size_spin.setRange(6, 32)
-        self.label_font_size_spin.setValue(10)
-        self.label_font_size_spin.setSuffix(" pt")
-
-        self.label_font_family_combo = QComboBox(style_group)
-        for fam_key, fam_label in (
-            ("arial", "Arial (无衬线)"),
-            ("courier", "Courier (等宽)"),
-            ("times", "Times (衬线)"),
-        ):
-            self.label_font_family_combo.addItem(fam_label, fam_key)
-
-        self.export_scale_combo = QComboBox(style_group)
-        for sc_val, sc_label in (
-            (1, "1x (视口原始分辨率)"),
-            (2, "2x (高清 · 推荐)"),
-            (3, "3x (超清 4K)"),
-        ):
-            self.export_scale_combo.addItem(sc_label, sc_val)
-        self.export_scale_combo.setCurrentIndex(1)
-
-        style_form.addRow("单线线宽:", self.line_width_spin)
-        style_form.addRow("楼板透明度 (%):", self.area_opacity_slider)
-        style_form.addRow("构件标注:", self.show_all_labels_check)
-        style_form.addRow("标注字号:", self.label_font_size_spin)
-        style_form.addRow("标注字体:", self.label_font_family_combo)
-        style_form.addRow("导出清晰度:", self.export_scale_combo)
-        layout.addWidget(style_group)
-
-        vtu_group = QGroupBox("Abaqus VTU 局部应力查看 / VTU", panel)
-        vtu_layout = QVBoxLayout(vtu_group)
+        # 1. Abaqus VTU (Primary, expanded by default)
+        vtu_acc = _CollapsibleSection("Abaqus VTU 局部应力与剖切", panel, expanded=True)
+        vtu_layout = vtu_acc.body_layout
         vtu_form = QFormLayout()
-        self.vtu_scalar_combo = QComboBox(vtu_group)
+        vtu_form.setContentsMargins(0, 0, 0, 0)
+        vtu_form.setSpacing(6)
+        self.vtu_scalar_combo = QComboBox(vtu_acc)
         for key, label in (
-            ("Mises_MPa", "Mises 应力 (MPa)"),
+            ("Mises_MPa", "Mises 包络应力 Env (MPa)"),
+            ("Mises_SNEG_MPa", "Mises 下表面 SNEG (MPa)"),
+            ("Mises_SPOS_MPa", "Mises 上表面 SPOS (MPa)"),
             ("PEEQ", "等效塑性应变 PEEQ"),
             ("U_mag_mm", "节点位移 U (mm)"),
         ):
@@ -391,18 +441,19 @@ class ManualOpsPanel(QWidget):
         vtu_layout.addLayout(vtu_form)
 
         vtu_btn_row = QHBoxLayout()
-        self.load_vtu_btn = QPushButton("加载 Abaqus VTU...", vtu_group)
-        self.exit_vtu_btn = QPushButton("返回整体模型", vtu_group)
+        vtu_btn_row.setSpacing(4)
+        self.load_vtu_btn = QPushButton("加载 VTU...", vtu_acc)
+        self.exit_vtu_btn = QPushButton("返回整体", vtu_acc)
         self.exit_vtu_btn.setEnabled(False)
-        vtu_btn_row.addWidget(self.load_vtu_btn)
-        vtu_btn_row.addWidget(self.exit_vtu_btn)
+        vtu_btn_row.addWidget(self.load_vtu_btn, stretch=1)
+        vtu_btn_row.addWidget(self.exit_vtu_btn, stretch=1)
         vtu_layout.addLayout(vtu_btn_row)
 
-        # Interactive Abaqus-style View Cut controls
         vtu_cut_row = QHBoxLayout()
-        self.vtu_cut_enable_check = QCheckBox("启用剖切 (View Cut)", vtu_group)
-        self.vtu_cut_invert_check = QCheckBox("反转 Flip", vtu_group)
-        self.vtu_deform_check = QCheckBox("显示变形", vtu_group)
+        vtu_cut_row.setSpacing(4)
+        self.vtu_cut_enable_check = QCheckBox("剖切", vtu_acc)
+        self.vtu_cut_invert_check = QCheckBox("反转", vtu_acc)
+        self.vtu_deform_check = QCheckBox("变形", vtu_acc)
         self.vtu_deform_check.setChecked(False)
         vtu_cut_row.addWidget(self.vtu_cut_enable_check)
         vtu_cut_row.addWidget(self.vtu_cut_invert_check)
@@ -410,7 +461,9 @@ class ManualOpsPanel(QWidget):
         vtu_layout.addLayout(vtu_cut_row)
 
         cut_form = QFormLayout()
-        self.vtu_cut_axis_combo = QComboBox(vtu_group)
+        cut_form.setContentsMargins(0, 0, 0, 0)
+        cut_form.setSpacing(6)
+        self.vtu_cut_axis_combo = QComboBox(vtu_acc)
         for ax_key, ax_label in (
             ("x", "X 平面 (YZ 纵剖)"),
             ("y", "Y 平面 (XZ 纵剖)"),
@@ -420,21 +473,102 @@ class ManualOpsPanel(QWidget):
         cut_form.addRow("剖切面:", self.vtu_cut_axis_combo)
 
         slider_row = QHBoxLayout()
-        self.vtu_cut_slider = QSlider(Qt.Orientation.Horizontal, vtu_group)
+        slider_row.setSpacing(4)
+        self.vtu_cut_slider = QSlider(Qt.Orientation.Horizontal, vtu_acc)
         self.vtu_cut_slider.setRange(1, 99)
         self.vtu_cut_slider.setValue(50)
-        self.vtu_cut_pos_label = QLabel("50%", vtu_group)
-        self.vtu_cut_pos_label.setMinimumWidth(88)
+        self.vtu_cut_pos_label = QLabel("50%", vtu_acc)
         slider_row.addWidget(self.vtu_cut_slider, stretch=1)
         slider_row.addWidget(self.vtu_cut_pos_label)
-        cut_form.addRow("剖切位置:", slider_row)
+        cut_form.addRow("位置:", slider_row)
         vtu_layout.addLayout(cut_form)
 
-        self.vtu_export_cuts_btn = QPushButton("离线导出四向剖切图 (Full + X/Y/Z)...", vtu_group)
+        self.vtu_export_cuts_btn = QPushButton("导出四向剖切图...", vtu_acc)
         self.vtu_export_cuts_btn.setEnabled(False)
         vtu_layout.addWidget(self.vtu_export_cuts_btn)
+        layout.addWidget(vtu_acc)
 
-        layout.addWidget(vtu_group)
+        # 2. 3D Clipping Box (Collapsed by default)
+        clip_acc = _CollapsibleSection("三维盒体剖切", panel, expanded=False)
+        clip_layout = clip_acc.body_layout
+
+        top_row = QHBoxLayout()
+        self.clip_enable_check = QCheckBox("启用剖切", clip_acc)
+        self.reset_clip_btn = QPushButton("重置剖切", clip_acc)
+        top_row.addWidget(self.clip_enable_check)
+        top_row.addStretch(1)
+        top_row.addWidget(self.reset_clip_btn)
+        clip_layout.addLayout(top_row)
+
+        self.clip_spins: dict[str, QSpinBox] = {}
+        clip_form = QFormLayout()
+        clip_form.setContentsMargins(0, 0, 0, 0)
+        clip_form.setSpacing(4)
+        for axis_key, label, default_val in (
+            ("x_min", "X 下限 (%)", 0),
+            ("x_max", "X 上限 (%)", 100),
+            ("y_min", "Y 下限 (%)", 0),
+            ("y_max", "Y 上限 (%)", 100),
+            ("z_min", "Z 下限 (%)", 0),
+            ("z_max", "Z 上限 (%)", 100),
+        ):
+            sp = QSpinBox(clip_acc)
+            sp.setRange(0, 100)
+            sp.setValue(default_val)
+            sp.setSingleStep(5)
+            self.clip_spins[axis_key] = sp
+            clip_form.addRow(label, sp)
+        clip_layout.addLayout(clip_form)
+        layout.addWidget(clip_acc)
+
+        # 3. Fine render style (Collapsed by default)
+        style_acc = _CollapsibleSection("显示精细调节", panel, expanded=False)
+        style_form = QFormLayout()
+        style_form.setContentsMargins(0, 0, 0, 0)
+        style_form.setSpacing(6)
+        self.line_width_spin = QDoubleSpinBox(style_acc)
+        self.line_width_spin.setRange(1.0, 12.0)
+        self.line_width_spin.setDecimals(1)
+        self.line_width_spin.setSingleStep(0.5)
+        self.line_width_spin.setValue(4.5)
+
+        self.area_opacity_slider = QSlider(Qt.Orientation.Horizontal, style_acc)
+        self.area_opacity_slider.setRange(0, 100)
+        self.area_opacity_slider.setValue(55)
+
+        self.show_all_labels_check = QCheckBox("显示全部构件数值", style_acc)
+        self.show_all_labels_check.setChecked(True)
+
+        self.label_font_size_spin = QSpinBox(style_acc)
+        self.label_font_size_spin.setRange(6, 32)
+        self.label_font_size_spin.setValue(10)
+        self.label_font_size_spin.setSuffix(" pt")
+
+        self.label_font_family_combo = QComboBox(style_acc)
+        for fam_key, fam_label in (
+            ("arial", "Arial (无衬线)"),
+            ("courier", "Courier (等宽)"),
+            ("times", "Times (衬线)"),
+        ):
+            self.label_font_family_combo.addItem(fam_label, fam_key)
+
+        self.export_scale_combo = QComboBox(style_acc)
+        for sc_val, sc_label in (
+            (1, "1x (视口原始分辨率)"),
+            (2, "2x (高清 · 推荐)"),
+            (3, "3x (超清 4K)"),
+        ):
+            self.export_scale_combo.addItem(sc_label, sc_val)
+        self.export_scale_combo.setCurrentIndex(1)
+
+        style_form.addRow("线宽:", self.line_width_spin)
+        style_form.addRow("板透明度:", self.area_opacity_slider)
+        style_form.addRow("标注:", self.show_all_labels_check)
+        style_form.addRow("字号:", self.label_font_size_spin)
+        style_form.addRow("字体:", self.label_font_family_combo)
+        style_form.addRow("导出:", self.export_scale_combo)
+        style_acc.body_layout.addLayout(style_form)
+        layout.addWidget(style_acc)
 
         layout.addStretch(1)
         scroll.setWidget(panel)
@@ -447,40 +581,35 @@ class ManualOpsPanel(QWidget):
     def _build_solve_tab(self) -> QWidget:
         panel = QWidget(self)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(8)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setSpacing(6)
 
-        wf_group = QGroupBox("工程分析与报告联动 / Workflows", panel)
-        wf_layout = QVBoxLayout(wf_group)
+        wf_sec = _CollapsibleSection("工程分析与报告联动", panel, expanded=True)
+        wf_grid = QGridLayout()
+        wf_grid.setSpacing(4)
+        self.etabs_solve_btn = QPushButton("ETABS 求解", wf_sec)
+        self.handoff_btn = QPushButton("节点下传", wf_sec)
+        self.abaqus_run_btn = QPushButton("Abaqus 求解", wf_sec)
+        self.code_check_btn = QPushButton("GB 规范校核", wf_sec)
+        self.report_btn = QPushButton("生成计算书", wf_sec)
+        wf_grid.addWidget(self.etabs_solve_btn, 0, 0)
+        wf_grid.addWidget(self.handoff_btn, 0, 1)
+        wf_grid.addWidget(self.abaqus_run_btn, 1, 0)
+        wf_grid.addWidget(self.code_check_btn, 1, 1)
+        wf_grid.addWidget(self.report_btn, 2, 0, 1, 2)
+        wf_sec.body_layout.addLayout(wf_grid)
+        layout.addWidget(wf_sec)
 
-        row1 = QHBoxLayout()
-        self.etabs_solve_btn = QPushButton("ETABS 分析求解", wf_group)
-        self.handoff_btn = QPushButton("最不利节点下传", wf_group)
-        row1.addWidget(self.etabs_solve_btn)
-        row1.addWidget(self.handoff_btn)
-        wf_layout.addLayout(row1)
-
-        row2 = QHBoxLayout()
-        self.abaqus_run_btn = QPushButton("运行 Abaqus 2025", wf_group)
-        self.code_check_btn = QPushButton("GB 规范校核", wf_group)
-        self.report_btn = QPushButton("生成计算书", wf_group)
-        row2.addWidget(self.abaqus_run_btn)
-        row2.addWidget(self.code_check_btn)
-        row2.addWidget(self.report_btn)
-        wf_layout.addLayout(row2)
-        layout.addWidget(wf_group)
-
-        tbl_group = QGroupBox("规范校核明细 (点击行定位构件)", panel)
-        tbl_layout = QVBoxLayout(tbl_group)
-        self.code_table = QTableWidget(0, 4, tbl_group)
-        self.code_table.setHorizontalHeaderLabels(["构件 ID", "截面/类型", "控制比", "状态"])
+        tbl_sec = _CollapsibleSection("规范校核明细 (点击定位)", panel, expanded=True)
+        self.code_table = QTableWidget(0, 4, tbl_sec)
+        self.code_table.setHorizontalHeaderLabels(["构件", "截面", "比值", "状态"])
         self.code_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.code_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.code_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.code_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.code_table.cellClicked.connect(self._on_code_table_clicked)
-        tbl_layout.addWidget(self.code_table)
-        layout.addWidget(tbl_group, stretch=1)
+        tbl_sec.body_layout.addWidget(self.code_table)
+        layout.addWidget(tbl_sec, stretch=1)
 
         return panel
 

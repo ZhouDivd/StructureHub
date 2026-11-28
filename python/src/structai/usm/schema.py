@@ -82,6 +82,8 @@ class Member(_StrictModel):
         False,
         False,
     )
+    cardinal_point: int = Field(default=10, ge=1, le=11)
+    offset_local: tuple[float, float, float] = (0.0, 0.0, 0.0)
     group: str | None = None
 
 

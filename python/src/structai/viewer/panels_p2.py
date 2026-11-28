@@ -10,7 +10,6 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
-    QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -523,69 +522,89 @@ class PlanElevationPanel(QGroupBox):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("平面 / 立面视图 (Plan & Elev)", parent)
-        form = QFormLayout(self)
-        form.setSpacing(6)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(8, 12, 8, 8)
+        root.setSpacing(6)
 
-        plan_row = QWidget(self)
-        pl = QHBoxLayout(plan_row)
-        pl.setContentsMargins(0, 0, 0, 0)
-        pl.setSpacing(4)
-        self.plan_combo = QComboBox(plan_row)
-        self.plan_btn = QPushButton("切平面", plan_row)
-        self.plan_btn.clicked.connect(self._on_plan_clicked)
-        pl.addWidget(self.plan_combo, stretch=1)
-        pl.addWidget(self.plan_btn)
-        form.addRow("楼层:", plan_row)
+        self.story_combo = QComboBox(self)
+        self.story_combo.setMinimumWidth(0)
+        self.story_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.story_combo.setMinimumContentsLength(6)
+        self.plan_combo = self.story_combo
 
-        elev_row = QWidget(self)
-        el = QHBoxLayout(elev_row)
-        el.setContentsMargins(0, 0, 0, 0)
-        el.setSpacing(4)
-        self.elev_combo = QComboBox(elev_row)
-        self.elev_btn = QPushButton("切立面", elev_row)
-        self.elev_btn.clicked.connect(self._on_elev_clicked)
-        el.addWidget(self.elev_combo, stretch=1)
-        el.addWidget(self.elev_btn)
-        form.addRow("轴线:", elev_row)
+        self.axis_combo = QComboBox(self)
+        self.axis_combo.setMinimumWidth(0)
+        self.axis_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.axis_combo.setMinimumContentsLength(6)
+        self.elev_combo = self.axis_combo
 
-        tol_row = QWidget(self)
-        tl = QHBoxLayout(tol_row)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.setSpacing(4)
-        self.tol_spin = QDoubleSpinBox(tol_row)
+        self.tol_spin = QDoubleSpinBox(self)
+        self.tol_spin.setMinimumWidth(0)
         self.tol_spin.setRange(0.05, 50.0)
         self.tol_spin.setDecimals(2)
         self.tol_spin.setSingleStep(0.25)
         self.tol_spin.setValue(0.50)
         self.tol_spin.setSuffix(" m")
-        self.reset_3d_btn = QPushButton("恢复3D", tol_row)
-        self.reset_3d_btn.clicked.connect(self.reset3dRequested.emit)
-        tl.addWidget(self.tol_spin, stretch=1)
-        tl.addWidget(self.reset_3d_btn)
-        form.addRow("容差:", tol_row)
+
+        for label_text, field_widget in (
+            ("楼层", self.story_combo),
+            ("轴线", self.axis_combo),
+            ("容差", self.tol_spin),
+        ):
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
+            lbl = QLabel(label_text, self)
+            lbl.setMinimumWidth(34)
+            row.addWidget(lbl)
+            row.addWidget(field_widget, stretch=1)
+            root.addLayout(row)
+
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 2, 0, 0)
+        btn_row.setSpacing(4)
+
+        self.plan_btn = QPushButton("切平面", self)
+        self.elev_btn = QPushButton("切立面", self)
+        self.reset_btn = QPushButton("恢复3D", self)
+        self.reset_3d_btn = self.reset_btn
+
+        for btn in (self.plan_btn, self.elev_btn, self.reset_btn):
+            btn.setMinimumWidth(0)
+            btn.setStyleSheet("QPushButton { padding: 4px 6px; }")
+            btn_row.addWidget(btn, stretch=1)
+
+        self.plan_btn.clicked.connect(self._on_plan_clicked)
+        self.elev_btn.clicked.connect(self._on_elev_clicked)
+        self.reset_btn.clicked.connect(self.reset3dRequested.emit)
+        root.addLayout(btn_row)
 
     def sync_from_model(self, model: UsmModel | None) -> None:
-        self.plan_combo.clear()
-        self.elev_combo.clear()
+        self.story_combo.clear()
+        self.axis_combo.clear()
         if model is None:
             return
 
         for name, elev in extract_story_elevations(model):
-            self.plan_combo.addItem(f"{name} (Z={elev:.2f}m)", (name, float(elev)))
+            self.story_combo.addItem(f"{name} (Z={elev:.2f}m)", (name, float(elev)))
 
         xs, ys = extract_grid_axes(model)
         for idx, x in enumerate(xs, start=1):
-            self.elev_combo.addItem(f"X{idx}: X={x:.2f}m", ("X", float(x)))
+            self.axis_combo.addItem(f"X{idx}: X={x:.2f}m", ("X", float(x)))
         for idx, y in enumerate(ys, start=1):
-            self.elev_combo.addItem(f"Y{idx}: Y={y:.2f}m", ("Y", float(y)))
+            self.axis_combo.addItem(f"Y{idx}: Y={y:.2f}m", ("Y", float(y)))
 
     def _on_plan_clicked(self) -> None:
-        data = self.plan_combo.currentData()
+        data = self.story_combo.currentData()
         if isinstance(data, tuple) and len(data) == 2:
             self.planRequested.emit(str(data[0]), float(data[1]), float(self.tol_spin.value()))
 
     def _on_elev_clicked(self) -> None:
-        data = self.elev_combo.currentData()
+        data = self.axis_combo.currentData()
         if isinstance(data, tuple) and len(data) == 2:
             self.elevationRequested.emit(str(data[0]), float(data[1]), float(self.tol_spin.value()))
 

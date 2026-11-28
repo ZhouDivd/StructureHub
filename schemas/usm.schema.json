@@ -122,6 +122,19 @@
             "maxItems": 6,
             "default": [false, false, false, false, false, false]
           },
+          "cardinal_point": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 11,
+            "default": 10
+          },
+          "offset_local": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 3,
+            "maxItems": 3,
+            "default": [0.0, 0.0, 0.0]
+          },
           "group": { "type": ["string", "null"], "default": null }
         }
       }

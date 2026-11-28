@@ -71,6 +71,8 @@ class ViewportInteractionMixin:
         """One-click story Plan (XY) view with Z-slab clip and parallel projection."""
         if self._model is None:
             return
+        if hasattr(self, "doc_tabs"):
+            self.doc_tabs.show_global_tab()
         if hasattr(self, "viewport_stack") and self.viewport_stack.currentIndex() != 0:
             self.set_viewport_layout("1x1")
         xmin, xmax, ymin, ymax, _zmin, _zmax = compute_model_bounds(self._model)
@@ -90,12 +92,16 @@ class ViewportInteractionMixin:
             self.plotter.render()
         except Exception:
             pass
+        if hasattr(self, "pipeline_panel"):
+            self.pipeline_panel.set_slice_status(f"{story_name} 平面")
         self.log_message(f"Plan view: {story_name} (Z={z_elev:.2f} ± {tol:.2f} m).")
 
     def set_elevation_view(self, axis_dir: str, coord: float, tol: float = 0.5) -> None:
         """One-click grid-axis Elevation (XZ or YZ) view with parallel projection."""
         if self._model is None:
             return
+        if hasattr(self, "doc_tabs"):
+            self.doc_tabs.show_global_tab()
         if hasattr(self, "viewport_stack") and self.viewport_stack.currentIndex() != 0:
             self.set_viewport_layout("1x1")
         xmin, xmax, ymin, ymax, zmin, zmax = compute_model_bounds(self._model)
@@ -127,10 +133,14 @@ class ViewportInteractionMixin:
             self.plotter.render()
         except Exception:
             pass
+        if hasattr(self, "pipeline_panel"):
+            self.pipeline_panel.set_slice_status(f"{axis}={coord:.1f}m 立面")
         self.log_message(f"Elevation view: {axis}={coord:.2f} ± {tol:.2f} m.")
 
     def reset_3d_view(self) -> None:
         """Exit plan/elevation clip view back to full 3D perspective ISO view."""
+        if hasattr(self, "doc_tabs"):
+            self.doc_tabs.show_global_tab()
         self._filter.clip_box = None
         self._options.camera_preset = CameraPreset.ISO
         try:
@@ -138,6 +148,8 @@ class ViewportInteractionMixin:
         except Exception:
             pass
         self.refresh_scene(reset_camera=True)
+        if hasattr(self, "pipeline_panel"):
+            self.pipeline_panel.set_slice_status("全模型 3D")
         self.log_message("Restored full 3D ISO view.")
 
     def set_clip_box(
@@ -409,28 +421,27 @@ class ViewportInteractionMixin:
         return []
 
     def _pick_at_display_pos(self, x: float, y: float, *, multi: bool = False) -> PickEvent | None:
-        """Priority-pick node -> member -> area at VTK display coordinates ``(x, y)``."""
+        """Priority-pick node (screen-accurate) -> member -> area at VTK display coords ``(x, y)``."""
         if self._model is None or self._scene is None:
             return None
         picking_mod = _import_optional("structai.viewer.picking")
         if picking_mod is None or not hasattr(picking_mod, "resolve_pick_from_cell"):
             return None
 
-        from vtkmodules.vtkRenderingCore import vtkCellPicker, vtkPointPicker
+        from vtkmodules.vtkRenderingCore import vtkCellPicker
 
         renderer = self.plotter.renderer
         actors = getattr(renderer, "actors", {}) or {}
 
-        def _try_pick(
+        def _try_pick_cell(
             actor_names: tuple[str, ...],
             *,
-            use_point_picker: bool = False,
-            tolerance: float = 0.015,
-        ) -> tuple[str, int, tuple[float, float, float]] | None:
+            tolerance: float = 0.012,
+        ) -> tuple[str, int, tuple[float, float, float], float] | None:
             candidates = [(name, actors[name]) for name in actor_names if name in actors]
             if not candidates:
                 return None
-            picker = vtkPointPicker() if use_point_picker else vtkCellPicker()
+            picker = vtkCellPicker()
             picker.SetTolerance(tolerance)
             picker.PickFromListOn()
             for _name, act in candidates:
@@ -448,17 +459,85 @@ class ViewportInteractionMixin:
             if not matched_name:
                 matched_name = candidates[0][0]
             kind = _infer_actor_kind(matched_name)
-            idx = picker.GetPointId() if (use_point_picker or kind == "node") else picker.GetCellId()
+            idx = picker.GetCellId()
             if idx is None or int(idx) < 0:
                 return None
             world_pt = tuple(float(v) for v in picker.GetPickPosition())
-            return kind, int(idx), world_pt
+            renderer.SetWorldPoint(world_pt[0], world_pt[1], world_pt[2], 1.0)
+            renderer.WorldToDisplay()
+            hit_z = float(renderer.GetDisplayPoint()[2])
+            return kind, int(idx), world_pt, hit_z
 
-        hit = _try_pick(("nodes_cloud",), use_point_picker=True, tolerance=0.025)
-        if hit is None:
-            hit = _try_pick(("member_primary", "diagram_mesh"), use_point_picker=False, tolerance=0.015)
-        if hit is None:
-            hit = _try_pick(("area_surface",), use_point_picker=False, tolerance=0.01)
+        cell_hit = _try_pick_cell(("member_primary", "diagram_mesh"), tolerance=0.012)
+        if cell_hit is None:
+            cell_hit = _try_pick_cell(("area_surface",), tolerance=0.008)
+
+        # Screen-pixel node pick: works both when show_nodes=True (11px) and default show_nodes=False (8.5px near joints/supports)
+        show_nodes = bool(getattr(self._options, "show_nodes", False))
+        interactor_w = getattr(self.plotter, "interactor", None)
+        dpr = float(interactor_w.devicePixelRatioF()) if interactor_w is not None and hasattr(interactor_w, "devicePixelRatioF") else 1.0
+        node_px_tol = (11.5 if show_nodes else 8.5) * max(1.0, dpr)
+
+        best_node_idx: int | None = None
+        best_node_dist = node_px_tol
+        best_node_xyz: tuple[float, float, float] | None = None
+        best_node_z = 1.0
+
+        node_ids_rendered = self._scene.node_ids_rendered
+        node_map = {n.id: n for n in self._model.nodes}
+        for idx, nid in enumerate(node_ids_rendered):
+            node = node_map.get(nid)
+            if node is None:
+                continue
+            nx, ny, nz = float(node.xyz[0]), float(node.xyz[1]), float(node.xyz[2])
+            renderer.SetWorldPoint(nx, ny, nz, 1.0)
+            renderer.WorldToDisplay()
+            dp = renderer.GetDisplayPoint()
+            sx, sy, sz = float(dp[0]), float(dp[1]), float(dp[2])
+            if not (0.0 <= sz <= 1.0):
+                continue
+            dist = float(np.hypot(sx - float(x), sy - float(y)))
+            if dist <= best_node_dist:
+                if (
+                    best_node_idx is None
+                    or dist < best_node_dist - 1.5
+                    or sz < best_node_z
+                ):
+                    best_node_idx = idx
+                    best_node_dist = dist
+                    best_node_xyz = (nx, ny, nz)
+                    best_node_z = sz
+
+        use_node = False
+        if best_node_idx is not None and best_node_xyz is not None:
+            if cell_hit is None:
+                use_node = True
+            else:
+                cell_kind, _cell_idx, cell_world, cell_z = cell_hit
+                not_occluded = best_node_z <= (cell_z + 0.02)
+                if show_nodes:
+                    use_node = not_occluded
+                elif cell_kind == "member":
+                    d3 = float(
+                        np.linalg.norm(
+                            np.asarray(cell_world, dtype=float)
+                            - np.asarray(best_node_xyz, dtype=float)
+                        )
+                    )
+                    use_node = not_occluded and d3 <= 0.40
+                else:
+                    use_node = not_occluded and best_node_dist <= 6.5 * max(1.0, dpr)
+
+        if use_node and best_node_idx is not None and best_node_xyz is not None:
+            hit: tuple[str, int, tuple[float, float, float]] | None = (
+                "node",
+                best_node_idx,
+                best_node_xyz,
+            )
+        elif cell_hit is not None:
+            hit = (cell_hit[0], cell_hit[1], cell_hit[2])
+        else:
+            hit = None
 
         if hit is None:
             if not multi:
@@ -504,6 +583,11 @@ class ViewportInteractionMixin:
         for lbl in self.pick_labels.values():
             lbl.setText("-")
         self._update_selection_badge()
+        if hasattr(self, "floating_inspector"):
+            self.floating_inspector.set_context_kind("none")
+            self.floating_inspector.hide_card()
+        if hasattr(self, "_reposition_overlays"):
+            self._reposition_overlays()
         if hasattr(self, "results_table_panel"):
             self.results_table_panel.select_members([])
         try:

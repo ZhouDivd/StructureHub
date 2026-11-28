@@ -53,6 +53,10 @@ public static class SectionCatalog
         }
 
         string trimmed = sectionId.Trim();
+        if (trimmed.Length > 1 && (trimmed[0] == '\u25A1' || trimmed[0] == '\u53E3' || trimmed[0] == '\u25A0'))
+        {
+            trimmed = "BOX" + trimmed[1..].TrimStart();
+        }
 
         var taperedHMatch = TaperedHRegex.Match(trimmed);
         if (taperedHMatch.Success)
@@ -358,6 +362,20 @@ public static class SectionCatalog
             if (key.StartsWith("Q", StringComparison.Ordinal))
             {
                 return GbLibrary.Steel(key);
+            }
+            if (key.Length >= 4 && key[0] == 'S' && int.TryParse(key.AsSpan(1, 3), out int fyMpa))
+            {
+                string eqGb = fyMpa switch
+                {
+                    <= 250 => "Q235",
+                    <= 370 => "Q355",
+                    <= 405 => "Q390",
+                    <= 440 => "Q420",
+                    _ => "Q460",
+                };
+                var mat = GbLibrary.Steel(eqGb, materialId: key);
+                mat.Fy = fyMpa * 1000.0;
+                return mat;
             }
             throw new ArgumentException($"Unsupported GB material grade '{materialHint}'.");
         }

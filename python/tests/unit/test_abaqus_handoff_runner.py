@@ -705,3 +705,58 @@ def test_generated_odb_export_script_executes_with_mock_odb_access(
     assert "Mises_MPa" in grid.point_data
     assert "U_mag_mm" in grid.point_data
 
+
+def test_odb_export_takes_envelope_across_shell_section_points(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    odb_path = tmp_path / "ShellBend.odb"
+    vtu_path = tmp_path / "ShellBend.vtu"
+    sum_path = tmp_path / "ShellBend_summary.json"
+    script = generate_odb_export_script(str(odb_path), str(vtu_path), str(sum_path), fy_mpa=355.0)
+
+    inst = SimpleNamespace(
+        name="SPHERE",
+        nodes=[
+            SimpleNamespace(label=1, coordinates=(0.0, 0.0, 0.0)),
+            SimpleNamespace(label=2, coordinates=(10.0, 0.0, 0.0)),
+            SimpleNamespace(label=3, coordinates=(10.0, 10.0, 0.0)),
+            SimpleNamespace(label=4, coordinates=(0.0, 10.0, 0.0)),
+        ],
+        elements=[SimpleNamespace(label=10, type="S4R", connectivity=(1, 2, 3, 4))],
+    )
+    sp_neg = SimpleNamespace(number=1, description="SNEG, (fraction = -1.0)")
+    sp_pos = SimpleNamespace(number=5, description="SPOS, (fraction = 1.0)")
+    s_vals = [
+        SimpleNamespace(instance=inst, elementLabel=10, integrationPoint=1, sectionPoint=sp_neg, mises=28.0, data=()),
+        SimpleNamespace(instance=inst, elementLabel=10, integrationPoint=1, sectionPoint=sp_pos, mises=6.0, data=()),
+    ]
+    frame = SimpleNamespace(
+        fieldOutputs={
+            "U": SimpleNamespace(values=[SimpleNamespace(instance=inst, nodeLabel=1, data=(0.0, 0.0, 0.0))]),
+            "S": SimpleNamespace(values=s_vals),
+            "PEEQ": SimpleNamespace(values=[]),
+        }
+    )
+    fake_odb = SimpleNamespace(
+        jobData=SimpleNamespace(name="ShellBend"),
+        rootAssembly=SimpleNamespace(instances={"SPHERE": inst}),
+        steps={"LoadStep": SimpleNamespace(name="LoadStep", frames=[frame])},
+        close=lambda: None,
+    )
+    monkeypatch.setitem(sys.modules, "odbAccess", SimpleNamespace(openOdb=lambda path, readOnly=True: fake_odb))
+
+    ns: dict[str, object] = {}
+    exec(compile(script, str(tmp_path / "export_odb.py"), "exec"), ns, ns)
+    ns["main"]()  # type: ignore[operator]
+
+    summary = load_abaqus_result_summary(sum_path)
+    assert summary.max_mises_mpa == pytest.approx(28.0)
+
+    grid = pv.read(str(vtu_path))
+    np.testing.assert_allclose(grid.cell_data["Mises_MPa"], np.array([28.0]))
+    np.testing.assert_allclose(grid.cell_data["Mises_SNEG_MPa"], np.array([28.0]))
+    np.testing.assert_allclose(grid.cell_data["Mises_SPOS_MPa"], np.array([6.0]))
+
+

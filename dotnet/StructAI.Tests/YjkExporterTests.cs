@@ -1,0 +1,242 @@
+using Microsoft.Data.Sqlite;
+using StructAI.Core;
+using StructAI.Yjk;
+using Xunit;
+
+namespace StructAI.Tests;
+
+public sealed class YjkExporterTests
+{
+    private static string TempYdbPath(string name)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "structai_yjk_tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        return Path.Combine(dir, name);
+    }
+
+    private static int CountRows(SqliteConnection conn, string table)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"SELECT COUNT(*) FROM {table}";
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
+    [Fact]
+    public void Export_SixStoryWallFrame_ProducesStoriesWallsSlabsAndConcreteGrade()
+    {
+        UsmModel model = SampleBuilder.CreateSixStoryWallFrame();
+        string ydbPath = TempYdbPath("wall_frame.ydb");
+        try
+        {
+            YdbExportReport report = YjkExporter.Export(model, ydbPath);
+
+            Assert.True(report.Ok);
+            Assert.Equal(6, report.StoryCount);
+            Assert.True(report.ColumnCount > 0);
+            Assert.True(report.BeamCount > 0);
+            Assert.True(report.WallCount > 0);
+            Assert.True(report.SlabCount > 0);
+
+            using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = ydbPath, Pooling = false }.ToString());
+            conn.Open();
+
+            Assert.Equal(6, CountRows(conn, "tblStdFlr"));
+            Assert.Equal(6, CountRows(conn, "tblFloor"));
+            Assert.Equal(report.ColumnCount, CountRows(conn, "tblColSeg"));
+            Assert.Equal(report.BeamCount, CountRows(conn, "tblBeamSeg"));
+            Assert.Equal(report.WallCount, CountRows(conn, "tblWallSeg"));
+            Assert.Equal(report.SlabCount, CountRows(conn, "tblSlab"));
+            Assert.Equal(0, CountRows(conn, "tblStairDef"));
+            Assert.Equal(0, CountRows(conn, "tblStairSeg"));
+
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM tblProperty WHERE Name='hntdj' AND ShapeVal='#C35'";
+            Assert.True(Convert.ToInt32(cmd.ExecuteScalar()) > 0);
+        }
+        finally
+        {
+            string? dir = Path.GetDirectoryName(ydbPath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Export_SpaceGrid_WritesBracesAndQ355Properties()
+    {
+        UsmModel model = SampleBuilder.CreateTenByTenSpaceGrid();
+        string ydbPath = TempYdbPath("space_grid.ydb");
+        try
+        {
+            YdbExportReport report = YjkExporter.Export(model, ydbPath);
+
+            Assert.True(report.Ok);
+            Assert.Equal(model.Members.Count, report.BraceCount);
+            Assert.Equal(0, report.ColumnCount);
+
+            using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = ydbPath, Pooling = false }.ToString());
+            conn.Open();
+
+            Assert.Equal(report.BraceCount, CountRows(conn, "tblBraceSeg"));
+            Assert.True(CountRows(conn, "tblBraceSect") >= 1);
+
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM tblProperty WHERE Name='gangh' AND ShapeVal='#Q355'";
+            Assert.True(Convert.ToInt32(cmd.ExecuteScalar()) > 0);
+        }
+        finally
+        {
+            string? dir = Path.GetDirectoryName(ydbPath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Export_SteelSectionsReleasesAndEccentricity_MapsExactShapeVals()
+    {
+        var model = new UsmModel();
+        model.Materials.Add(new UsmMaterial
+        {
+            Id = "S355",
+            Type = "steel",
+            Grade = "S355",
+            E = 2.06e8,
+            Nu = 0.3,
+            Density = 78.5,
+            Fy = 355000,
+            Fc = 0,
+        });
+        model.Sections.Add(new UsmSection
+        {
+            Id = "BOX600",
+            Shape = "box",
+            MaterialId = "S355",
+            Dims = new Dictionary<string, double> { ["b"] = 0.6, ["h"] = 0.6, ["tw"] = 0.02, ["tf"] = 0.02 },
+        });
+        model.Sections.Add(new UsmSection
+        {
+            Id = "H500",
+            Shape = "i_section",
+            MaterialId = "S355",
+            Dims = new Dictionary<string, double> { ["h"] = 0.5, ["bf"] = 0.25, ["tw"] = 0.01, ["tf"] = 0.016 },
+        });
+        model.Sections.Add(new UsmSection
+        {
+            Id = "PIPE200",
+            Shape = "pipe",
+            MaterialId = "S355",
+            Dims = new Dictionary<string, double> { ["od"] = 0.2, ["tw"] = 0.01 },
+        });
+
+        model.Nodes.Add(new UsmNode { Id = "N1B", Xyz = new[] { 0.0, 0.0, 0.0 } });
+        model.Nodes.Add(new UsmNode { Id = "N1T", Xyz = new[] { 0.0, 0.0, 4.0 } });
+        model.Nodes.Add(new UsmNode { Id = "N2B", Xyz = new[] { 6.0, 0.0, 0.0 } });
+        model.Nodes.Add(new UsmNode { Id = "N2T", Xyz = new[] { 6.0, 0.0, 4.0 } });
+
+        model.Members.Add(new UsmMember
+        {
+            Id = "C1",
+            INode = "N1B",
+            JNode = "N1T",
+            SectionId = "BOX600",
+            Role = "column",
+        });
+        model.Members.Add(new UsmMember
+        {
+            Id = "C2",
+            INode = "N2B",
+            JNode = "N2T",
+            SectionId = "BOX600",
+            Role = "column",
+        });
+        model.Members.Add(new UsmMember
+        {
+            Id = "B1",
+            INode = "N1T",
+            JNode = "N2T",
+            SectionId = "H500",
+            Role = "beam",
+            OffsetLocal = new[] { 0.0, 0.0, 0.15 },
+            ReleasesI = new[] { false, false, false, false, true, true },
+            ReleasesJ = new[] { false, false, false, false, false, false },
+        });
+        model.Members.Add(new UsmMember
+        {
+            Id = "BR1",
+            INode = "N1B",
+            JNode = "N2T",
+            SectionId = "PIPE200",
+            Role = "brace",
+        });
+
+        string ydbPath = TempYdbPath("steel_props.ydb");
+        try
+        {
+            YdbExportReport report = YjkExporter.Export(model, ydbPath);
+
+            Assert.True(report.Ok);
+            Assert.Equal(2, report.ColumnCount);
+            Assert.Equal(1, report.BeamCount);
+            Assert.Equal(1, report.BraceCount);
+            Assert.Equal(1, report.ReleaseCount);
+
+            using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = ydbPath, Pooling = false }.ToString());
+            conn.Open();
+
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT Kind, Mat, ShapeVal FROM tblColSect LIMIT 1";
+                using var r = cmd.ExecuteReader();
+                Assert.True(r.Read());
+                Assert.Equal(7, r.GetInt32(0));
+                Assert.Equal(5, r.GetInt32(1));
+                Assert.StartsWith("7,600,600,20,20,20,20,5,", r.GetString(2));
+            }
+
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT Kind, Mat, ShapeVal FROM tblBeamSect LIMIT 1";
+                using var r = cmd.ExecuteReader();
+                Assert.True(r.Read());
+                Assert.Equal(2, r.GetInt32(0));
+                Assert.Equal(5, r.GetInt32(1));
+                Assert.StartsWith("2,10,500,250,16,250,16,5,", r.GetString(2));
+            }
+
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT Kind, Mat, b, h, ShapeVal FROM tblBraceSect LIMIT 1";
+                using var r = cmd.ExecuteReader();
+                Assert.True(r.Read());
+                Assert.Equal(8, r.GetInt32(0));
+                Assert.Equal(5, r.GetInt32(1));
+                Assert.Equal(200, r.GetInt32(2));
+                Assert.Equal(180, r.GetInt32(3));
+                Assert.StartsWith("8,200,180,5,", r.GetString(4));
+            }
+
+            Assert.Equal(24, CountRows(conn, "tblStdFlrPara"));
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT ParaVal FROM tblProjectPara WHERE ID=4";
+                Assert.True(Convert.ToInt32(cmd.ExecuteScalar()) >= 10);
+            }
+
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT Ecc FROM tblBeamSeg LIMIT 1";
+                Assert.Equal(150, Convert.ToInt32(cmd.ExecuteScalar()));
+            }
+
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT ShapeVal FROM tblProperty WHERE Name='SpBeam' LIMIT 1";
+                Assert.Equal("0,1,0,-1,0,0,-1,1.000,-1,-1,-1,-1,0", Convert.ToString(cmd.ExecuteScalar()));
+            }
+        }
+        finally
+        {
+            string? dir = Path.GetDirectoryName(ydbPath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+}

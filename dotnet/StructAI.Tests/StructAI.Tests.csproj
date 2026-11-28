@@ -22,6 +22,8 @@
   <ItemGroup>
     <ProjectReference Include="..\StructAI.Core\StructAI.Core.csproj" />
     <ProjectReference Include="..\StructAI.Etabs\StructAI.Etabs.csproj" />
+    <ProjectReference Include="..\StructAI.Cad\StructAI.Cad.csproj" />
+    <ProjectReference Include="..\StructAI.Yjk\StructAI.Yjk.csproj" />
   </ItemGroup>
 
 </Project>
