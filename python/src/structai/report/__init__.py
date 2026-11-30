@@ -13,6 +13,7 @@ from structai.report.docx_report import build_docx_report
 from structai.report.markdown_report import build_markdown_report, resolve_report_title
 from structai.run_manifest import RunManifest, load_manifest
 from structai.usm import UsmModel
+from structai.yjk.out_parser import YjkParsedResults, parse_yjk_output_dir
 
 _UNSAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\s]+')
 
@@ -126,6 +127,8 @@ def generate_calculation_book(
     background_color: str = "white",
     title: str = "",
     run_manifest: RunManifest | str | Path | None = None,
+    yjk_results: YjkParsedResults | None = None,
+    yjk_design_dir: str | Path | None = None,
 ) -> ReportBundle:
     """Run code checks (if omitted), render figures, and export both .md and .docx books.
 
@@ -136,6 +139,12 @@ def generate_calculation_book(
         from structai.codes import run_code_checks
 
         code_report = run_code_checks(model)
+
+    resolved_yjk = yjk_results
+    if resolved_yjk is None and yjk_design_dir is not None:
+        d_path = Path(yjk_design_dir)
+        if d_path.is_dir():
+            resolved_yjk = parse_yjk_output_dir(d_path)
 
     resolved_manifest: RunManifest | None
     if run_manifest is None or isinstance(run_manifest, RunManifest):
@@ -173,6 +182,7 @@ def generate_calculation_book(
         jgj7_report=jgj7_report,
         title=resolved_title,
         run_manifest=resolved_manifest,
+        yjk_results=resolved_yjk,
     )
     docx_path = build_docx_report(
         model,
@@ -182,6 +192,7 @@ def generate_calculation_book(
         jgj7_report=jgj7_report,
         title=resolved_title,
         run_manifest=resolved_manifest,
+        yjk_results=resolved_yjk,
     )
 
     return ReportBundle(

@@ -74,6 +74,7 @@ def register_report_tools(
         auto_render: bool = True,
         background_color: str = "white",
         run_manifest_path: str = "",
+        yjk_design_dir: str = "",
     ) -> dict[str, Any]:
         """Generate Chinese Markdown (.md) and Word (.docx) structural calculation books."""
         from structai.mcp_server import server as server_mod
@@ -114,6 +115,13 @@ def register_report_tools(
                 )
             else:
                 manifest = server_mod.find_manifest_for_usm(resolved_usm)
+
+            resolved_yjk_dir: Path | None = None
+            if yjk_design_dir and yjk_design_dir.strip():
+                resolved_yjk_dir = Path(yjk_design_dir).resolve()
+            elif (resolved_usm.parent / "design_results").is_dir():
+                resolved_yjk_dir = (resolved_usm.parent / "design_results").resolve()
+
             bundle = server_mod.generate_calculation_book(
                 model,
                 out_dir,
@@ -124,6 +132,7 @@ def register_report_tools(
                 background_color=background_color,
                 title=title,
                 run_manifest=manifest,
+                yjk_design_dir=resolved_yjk_dir,
             )
 
             session.active_usm_path = str(resolved_usm)

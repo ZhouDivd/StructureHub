@@ -140,6 +140,7 @@ class StructAIViewerWindow(
         self._scene: SceneBuildResult | None = None
         self._last_pick: PickEvent | None = None
         self._story_elevations: list[tuple[str, float]] = []
+        self._story_list_mode: str = "story"
         self._updating_controls = False
         self._press_pos: tuple[int, int] | None = None
         self._box_start_qt: tuple[float, float] | None = None
@@ -169,6 +170,8 @@ class StructAIViewerWindow(
         self._last_code_report: Any | None = None
         self._last_handoff_path: Path | None = None
         self._last_abaqus_result: Any | None = None
+        self._copilot_host: Any | None = None
+        self._copilot_controller: Any | None = None
         self._active_workers: list[Any] = []  # legacy alias for tests / plugins
         self._tasks = TaskController(self)
 
@@ -181,11 +184,8 @@ class StructAIViewerWindow(
         self.pick_labels: dict[str, QLabel] = {}
 
         self.setWindowTitle("StructAI 3D Workbench")
-        icon_path = Path(__file__).resolve().parent / "assets" / "structai_icon.png"
-        if icon_path.is_file():
-            from PySide6.QtGui import QIcon
-
-            app_icon = QIcon(str(icon_path))
+        app_icon = _load_app_icon()
+        if app_icon is not None:
             self.setWindowIcon(app_icon)
             qapp = QApplication.instance()
             if qapp is not None:
@@ -198,6 +198,7 @@ class StructAIViewerWindow(
         self._build_inspector_dock()
         self._build_log_dock()
         self._wire_workbench_signals()
+        self._init_copilot()
         self.setStatusBar(QStatusBar(self))
         self._disable_wheel_on_inputs()
         if not self.restore_layout_state():
@@ -599,6 +600,8 @@ class StructAIViewerWindow(
                 self._model, self._options, self._filter, reset_camera=should_reset
             )
         self._emit_ipc_state()
+        if getattr(self, "_copilot_controller", None) is not None:
+            self._copilot_controller.get_context_snapshot()
         return scene
 
     def keyPressEvent(self, event: Any) -> None:  # noqa: N802 - Qt naming
@@ -621,6 +624,8 @@ class StructAIViewerWindow(
                 if hasattr(self, "floating_inspector"):
                     self.floating_inspector.set_context_kind("none")
                     self.floating_inspector.hide_card()
+                if getattr(self, "_copilot_controller", None) is not None:
+                    self._copilot_controller.get_context_snapshot()
             return
         key = (event.object_type, event.object_id)
         if multi:
@@ -668,7 +673,7 @@ class StructAIViewerWindow(
             id_text = f"{id_text} ({event.label})"
         self.pick_labels["id"].setText(id_text)
         self.pick_labels["role"].setText(event.role or event.object_type)
-        self.pick_labels["story"].setText(event.story or "-")
+        self.pick_labels["story"].setText(event.story or event.group or "-")
         self.pick_labels["section"].setText(event.section_id or "-")
         self.pick_labels["material"].setText(event.material_id or "-")
         if event.world_point is not None:
@@ -704,6 +709,8 @@ class StructAIViewerWindow(
                 self._publish_ipc_event(
                     ipc_mod.ViewerEvent(event_type="pick", payload=event.model_dump())
                 )
+        if getattr(self, "_copilot_controller", None) is not None:
+            self._copilot_controller.get_context_snapshot()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Cancel background tasks, shut down timers/IPC/VTK, and never kill a live solver silently."""
@@ -743,6 +750,12 @@ class StructAIViewerWindow(
         if hasattr(self, "doc_tabs"):
             self.doc_tabs.shutdown()
         try:
+            from structai.viewer.copilot.rhino_bridge import close_rhino_bridge
+
+            close_rhino_bridge()
+        except Exception:
+            pass
+        try:
             self.plotter.close()
         except Exception:
             pass
@@ -774,6 +787,196 @@ class StructAIViewerWindow(
         )
         return report
 
+    def _init_copilot(self) -> None:
+        """Bind the AI Copilot host adapter and controller to the right-hand drawer panel."""
+        if not hasattr(self, "copilot_panel"):
+            return
+        from structai.viewer.copilot.controller import CopilotController
+        from structai.viewer.copilot.providers import CopilotConfig
+
+        self._copilot_host = _ViewerCopilotHost(self)
+        self._copilot_controller = CopilotController(
+            self._copilot_host,
+            config=CopilotConfig() if self._headless else None,
+            persist_config=not self._headless,
+            parent=self,
+        )
+        self.copilot_panel.bind_controller(self._copilot_controller)
+        self.copilot_panel.actionTriggered.connect(self._on_copilot_action_triggered)
+        bg_hex = resolve_background_color(self._options.background_color)
+        self.copilot_panel.apply_theme(is_light_background(bg_hex))
+
+    def _on_copilot_action_triggered(self, chip: dict[str, Any]) -> None:
+        """Execute clickable Copilot action chips (focus members, undo, switch mode)."""
+        ctype = str(chip.get("type") or "")
+        if ctype == "focus_members":
+            mids = [str(x) for x in (chip.get("member_ids") or []) if x]
+            if self._copilot_host is not None and mids:
+                self._copilot_host.apply_viewport_focus(
+                    member_ids=mids,
+                    isolate=bool(chip.get("isolate", False)),
+                )
+        elif ctype == "undo":
+            self.undo_edit()
+        elif ctype == "set_mode" and chip.get("mode"):
+            self.set_mode(str(chip["mode"]))
+
+
+class _ViewerCopilotHost:
+    """Narrow ``CopilotHost`` adapter delegating strictly to public ``StructAIViewerWindow`` APIs."""
+
+    def __init__(self, window: StructAIViewerWindow) -> None:
+        self._win = window
+
+    def get_model(self) -> UsmModel | None:
+        return self._win._model
+
+    def get_model_path(self) -> Path | None:
+        return self._win._model_path
+
+    def get_edit_session(self) -> ModelEditSession | None:
+        return self._win.edit_session
+
+    def get_selection(self) -> list[tuple[str, str]]:
+        return list(getattr(self._win, "_selected_objects", []))
+
+    def get_display_state(self) -> dict[str, Any]:
+        opts = self._win._options
+        return {
+            "mode": opts.mode.value,
+            "case_name": opts.case_name,
+            "component": opts.component.value if hasattr(opts.component, "value") else str(opts.component),
+            "show_nodes": bool(opts.show_nodes),
+        }
+
+    def get_last_code_report(self) -> Any | None:
+        return getattr(self._win, "_last_code_report", None)
+
+    def set_last_code_report(self, report: Any) -> None:
+        self._win._last_code_report = report
+        if hasattr(self._win, "workbench_panel"):
+            self._win.workbench_panel.populate_code_table(report)
+        if hasattr(self._win, "pipeline_panel"):
+            self._win.pipeline_panel.set_code_status(
+                f"{report.overall_status.value} (超限 {len(report.exceedances)})"
+            )
+
+    def apply_viewport_focus(
+        self,
+        *,
+        mode: str | None = None,
+        case_name: str | None = None,
+        component: str | None = None,
+        member_ids: list[str] | None = None,
+        node_ids: list[str] | None = None,
+        isolate: bool = False,
+    ) -> None:
+        if mode:
+            self._win.set_mode(mode)
+        if case_name:
+            self._win.set_case(case_name)
+        if component:
+            self._win.set_force_component(component)
+        if member_ids is not None or node_ids is not None:
+            mids = [str(m) for m in (member_ids or []) if m]
+            nids = [str(n) for n in (node_ids or []) if n]
+            self._win.set_selection(member_ids=mids, node_ids=nids)
+            if isolate:
+                if mids:
+                    self._win._filter.member_ids = list(mids)
+                self._win.refresh_scene(reset_camera=True)
+            elif len(mids) == 1:
+                self._win.focus_object("member", mids[0])
+            elif len(nids) == 1:
+                self._win.focus_object("node", nids[0])
+            else:
+                self._win.refresh_scene(reset_camera=False)
+
+    def notify_model_edited(self, label: str, *, full_rebuild: bool = False) -> None:
+        if full_rebuild:
+            self._win.clear_selection()
+        self._win._sync_after_model_edit(label)
+        if full_rebuild:
+            self._win.refresh_scene(reset_camera=True)
+
+    def trigger_etabs_solve(self) -> str:
+        if self._win._model is None:
+            raise RuntimeError("No USM model loaded.")
+        if self._win._tasks.is_busy:
+            return f"已有后台任务在运行 ({self._win._tasks.current_label})，请稍后重试。"
+        self._win._on_run_etabs_clicked()
+        return "已提交 ETABS 22 后台分析任务，求解完成后将自动加载结果并刷新视口。"
+
+    def trigger_report_build(self, output_dir: str | None = None) -> str:
+        if self._win._model is None:
+            raise RuntimeError("No USM model loaded.")
+        if self._win._tasks.is_busy:
+            return f"已有后台任务在运行 ({self._win._tasks.current_label})，请稍后重试。"
+        if output_dir:
+            from structai.report import generate_calculation_book
+            from structai.run_manifest import find_manifest_for_usm
+
+            model_snap = self._win._model.model_copy(deep=True)
+            code_rep = self._win._last_code_report
+            abq_res = self._win._last_abaqus_result
+            jgj7 = getattr(abq_res, "jgj7_report", None) if abq_res is not None else None
+            model_path = self._win._model_path
+            target_dir = Path(output_dir)
+
+            def _task(token: Any) -> Any:
+                token.raise_if_cancelled()
+                manifest = find_manifest_for_usm(model_path) if model_path else None
+                return generate_calculation_book(
+                    model_snap,
+                    target_dir,
+                    code_report=code_rep,
+                    jgj7_report=jgj7,
+                    auto_render=True,
+                    background_color="white",
+                    run_manifest=manifest,
+                )
+
+            def _done(bundle: Any) -> None:
+                self._win.log_message(f"Calculation book saved: {bundle.docx_path}")
+
+            def _failed(error: str) -> None:
+                self._win.log_message(f"Calculation book export failed: {error}")
+
+            self._win._launch_background_task("Calculation book export", _task, _done, _failed)
+            return f"已启动计算书生成任务，将输出至 {target_dir}。"
+
+        self._win._on_build_report_clicked()
+        return "已启动 Word/Markdown 计算书后台生成任务。"
+
+    def load_usm_file(self, path: str | Path) -> None:
+        resolved = Path(path)
+        loaded = load_usm(resolved)
+        self._win.load_model(loaded, path=resolved, reset_filter=True)
+
+
+def _apply_windows_app_user_model_id() -> None:
+    """Set a distinct Windows AppUserModelID so the taskbar shows StructAI's icon instead of Python's."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("StructAI.Hub.Workbench")
+    except Exception:
+        pass
+
+
+def _load_app_icon() -> "QIcon | None":
+    """Load the multi-resolution ``.ico`` (or fallback ``.png``) application icon."""
+    assets_dir = Path(__file__).resolve().parent / "assets"
+    for name in ("structai_icon.ico", "structai_icon.png"):
+        icon_path = assets_dir / name
+        if icon_path.is_file():
+            from PySide6.QtGui import QIcon
+
+            return QIcon(str(icon_path))
+    return None
+
 
 def launch_viewer(
     model: UsmModel | None = None,
@@ -787,7 +990,11 @@ def launch_viewer(
     argv: list[str] | None = None,
 ) -> int:
     """Create/reuse ``QApplication``, open ``StructAIViewerWindow``, and run event loop."""
+    _apply_windows_app_user_model_id()
     app = QApplication.instance() or QApplication(argv if argv is not None else sys.argv)
+    app_icon = _load_app_icon()
+    if app_icon is not None:
+        app.setWindowIcon(app_icon)
     window = StructAIViewerWindow(
         model=model,
         model_path=model_path,

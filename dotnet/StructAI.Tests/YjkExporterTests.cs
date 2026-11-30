@@ -239,4 +239,143 @@ public sealed class YjkExporterTests
             if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, true);
         }
     }
+
+    [Fact]
+    public void UsmStructureClassifier_DistinguishesSpaceStructuresFromBuildings()
+    {
+        UsmModel grid = SampleBuilder.CreateTenByTenSpaceGrid();
+        UsmModel wallFrame = SampleBuilder.CreateSixStoryWallFrame();
+
+        Assert.False(UsmStructureClassifier.HasStoryConcept(grid));
+        Assert.True(UsmStructureClassifier.HasStoryConcept(wallFrame));
+    }
+
+    [Fact]
+    public void Export_CurvedMultiElevationSpaceGrid_CollapsesToSingleYjkStory()
+    {
+        var model = new UsmModel();
+        model.Materials.Add(new UsmMaterial
+        {
+            Id = "Q355",
+            Type = "steel",
+            Grade = "Q355",
+            E = 2.06e8,
+            Nu = 0.3,
+            Density = 78.5,
+            Fy = 355000,
+        });
+        model.Sections.Add(new UsmSection
+        {
+            Id = "P114x5",
+            Shape = "pipe",
+            MaterialId = "Q355",
+            Dims = new Dictionary<string, double> { ["od"] = 0.114, ["tw"] = 0.005 },
+        });
+
+        model.Nodes.Add(new UsmNode { Id = "N1", Xyz = new[] { 0.0, 0.0, 0.0 } });
+        model.Nodes.Add(new UsmNode { Id = "N2", Xyz = new[] { 6.0, 0.0, 0.6 } });
+        model.Nodes.Add(new UsmNode { Id = "N3", Xyz = new[] { 12.0, 0.0, 1.3 } });
+        model.Nodes.Add(new UsmNode { Id = "N4", Xyz = new[] { 3.0, 0.0, 2.4 } });
+        model.Nodes.Add(new UsmNode { Id = "N5", Xyz = new[] { 9.0, 0.0, 3.1 } });
+
+        model.Members.Add(new UsmMember { Id = "BC_1", INode = "N1", JNode = "N2", SectionId = "P114x5", Role = "beam" });
+        model.Members.Add(new UsmMember { Id = "BC_2", INode = "N2", JNode = "N3", SectionId = "P114x5", Role = "beam" });
+        model.Members.Add(new UsmMember { Id = "TC_1", INode = "N4", JNode = "N5", SectionId = "P114x5", Role = "beam" });
+        model.Members.Add(new UsmMember { Id = "WD_1", INode = "N1", JNode = "N4", SectionId = "P114x5", Role = "brace" });
+        model.Members.Add(new UsmMember { Id = "WD_2", INode = "N2", JNode = "N5", SectionId = "P114x5", Role = "brace" });
+
+            Assert.False(UsmStructureClassifier.HasStoryConcept(model));
+
+        string ydbPath = TempYdbPath("curved_space_grid.ydb");
+        try
+        {
+            YdbExportReport report = YjkExporter.Export(model, ydbPath);
+            Assert.True(report.Ok);
+            Assert.Equal(1, report.StoryCount);
+        }
+        finally
+        {
+            string? dir = Path.GetDirectoryName(ydbPath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Export_Frame3Story_FixesUnitWeightExportsLoadsAndMapping()
+    {
+        UsmModel model = SampleBuilder.CreateThreeStoryRcFrame();
+        string ydbPath = TempYdbPath("frame_3story_loads.ydb");
+        try
+        {
+            YdbExportReport report = YjkExporter.Export(model, ydbPath);
+            Assert.True(report.Ok);
+            Assert.True(report.LoadCount > 0);
+            Assert.Equal(25.0, report.ConcreteUnitWeightKnM3);
+            Assert.False(string.IsNullOrWhiteSpace(report.MappingPath));
+            Assert.True(File.Exists(report.MappingPath!));
+
+            using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = ydbPath, Pooling = false }.ToString());
+            conn.Open();
+
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT ParaVal FROM tblProjectPara WHERE ID=801";
+                Assert.Equal("25", Convert.ToString(cmd.ExecuteScalar()));
+            }
+
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT COUNT(*) FROM tblSlab WHERE dead > 0 AND live > 0";
+                Assert.Equal(model.Areas.Count, Convert.ToInt32(cmd.ExecuteScalar()));
+            }
+        }
+        finally
+        {
+            string? dir = Path.GetDirectoryName(ydbPath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Export_LineAndPointLoadsAnd3dSpaceJoints_EmitsDistinctJointsAndLoadTables()
+    {
+        var model = new UsmModel();
+        model.Materials.Add(new UsmMaterial { Id = "S355", Type = "steel", Grade = "Q355", E = 2.06e8, Nu = 0.3, Density = 78.5 });
+        model.Sections.Add(new UsmSection
+        {
+            Id = "PIPE140",
+            Shape = "pipe",
+            MaterialId = "S355",
+            Dims = new Dictionary<string, double> { ["od"] = 0.14, ["tw"] = 0.006 },
+        });
+        model.Nodes.Add(new UsmNode { Id = "N_BOT", Xyz = new[] { 0.0, 0.0, 0.0 }, Restraint = new[] { true, true, true, false, false, false } });
+        model.Nodes.Add(new UsmNode { Id = "N_TOP", Xyz = new[] { 0.0, 0.0, 2.0 } });
+        model.Nodes.Add(new UsmNode { Id = "N_R", Xyz = new[] { 6.0, 0.0, 2.0 }, Restraint = new[] { true, true, true, false, false, false } });
+
+        model.Members.Add(new UsmMember { Id = "VERT", INode = "N_BOT", JNode = "N_TOP", SectionId = "PIPE140", Role = "brace" });
+        model.Members.Add(new UsmMember { Id = "CHORD", INode = "N_TOP", JNode = "N_R", SectionId = "PIPE140", Role = "beam" });
+        model.LoadPatterns.Add(new UsmLoadPattern { Id = "DEAD", Type = "dead", SelfWeightFactor = 1.0 });
+        model.LoadPatterns.Add(new UsmLoadPattern { Id = "LIVE", Type = "live", SelfWeightFactor = 0.0 });
+        model.Loads.Line.Add(new LineLoad { MemberId = "CHORD", Pattern = "DEAD", Direction = "gravity", ValI = 12.5, ValJ = 12.5 });
+        model.Loads.Point.Add(new PointLoad { NodeId = "N_TOP", Pattern = "LIVE", Forces = new[] { 0.0, 0.0, -30.0, 0.0, 0.0, 0.0 } });
+
+        string ydbPath = TempYdbPath("space_loads.ydb");
+        try
+        {
+            YdbExportReport report = YjkExporter.Export(model, ydbPath);
+            Assert.True(report.Ok);
+            Assert.Equal(3, report.JointCount);
+            Assert.Equal(2, report.LoadCount);
+
+            using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = ydbPath, Pooling = false }.ToString());
+            conn.Open();
+            Assert.Equal(2, CountRows(conn, "tblLoadSect"));
+            Assert.Equal(2, CountRows(conn, "tblLoadSeg"));
+        }
+        finally
+        {
+            string? dir = Path.GetDirectoryName(ydbPath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
 }

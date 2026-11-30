@@ -31,6 +31,7 @@ from structai.viewer.state import (
     GOVERNING_CASE_KEY,
     extract_grid_axes,
     extract_story_elevations,
+    infer_member_group,
     infer_member_story,
 )
 
@@ -117,35 +118,55 @@ class ModelTreePanel(QWidget):
                 return
 
             elevations = extract_story_elevations(model)
+            has_stories = bool(elevations)
             self._story_elevations = {name: elev for name, elev in elevations}
             node_map = {n.id: n for n in model.nodes}
 
-            # story -> role -> section -> list[member_id]
+            if has_stories:
+                self.tree.setHeaderLabels(["结构分组 (楼层 → 类型 → 截面)", "数量"])
+                self.search_edit.setPlaceholderText("筛选楼层 / 构件类型 / 截面...")
+            else:
+                self.tree.setHeaderLabels(["空间分组 (分组 → 类型 → 截面)", "数量"])
+                self.search_edit.setPlaceholderText("筛选空间分组 / 构件类型 / 截面...")
+
+            # top_key (story or spatial group) -> role -> section -> list[member_id]
             grouped: dict[str, dict[str, dict[str, list[str]]]] = {}
             for m in model.members:
                 self._all_member_ids.append(m.id)
-                story = infer_member_story(m, node_map, elevations) or "Base/Other"
+                top_key = (
+                    (infer_member_story(m, node_map, elevations) or "Base/Other")
+                    if has_stories
+                    else infer_member_group(m)
+                )
                 role = (m.role or "other").lower()
                 sec = m.section_id or "Unassigned"
-                grouped.setdefault(story, {}).setdefault(role, {}).setdefault(sec, []).append(m.id)
+                grouped.setdefault(top_key, {}).setdefault(role, {}).setdefault(sec, []).append(m.id)
 
-            story_order = [name for name, _ in elevations if name in grouped]
-            for extra in grouped:
-                if extra not in story_order:
-                    story_order.append(extra)
+            if has_stories:
+                top_order = [name for name, _ in elevations if name in grouped]
+                for extra in grouped:
+                    if extra not in top_order:
+                        top_order.append(extra)
+            else:
+                top_order = list(grouped.keys())
 
-            for story in story_order:
-                role_map = grouped[story]
+            for top_key in top_order:
+                role_map = grouped[top_key]
                 story_mids: list[str] = []
-                elev = self._story_elevations.get(story)
-                story_label = f"{story} (Z={elev:.2f}m)" if elev is not None else story
-                story_item = QTreeWidgetItem(self.tree, [story_label, ""])
+                if has_stories:
+                    elev = self._story_elevations.get(top_key)
+                    top_label = f"{top_key} (Z={elev:.2f}m)" if elev is not None else top_key
+                    top_meta = ("story", top_key)
+                else:
+                    top_label = top_key
+                    top_meta = ("group", top_key)
+                story_item = QTreeWidgetItem(self.tree, [top_label, ""])
                 story_item.setFlags(
                     story_item.flags()
                     | Qt.ItemFlag.ItemIsUserCheckable
                     | Qt.ItemFlag.ItemIsAutoTristate
                 )
-                story_item.setData(0, Qt.ItemDataRole.UserRole + 1, ("story", story))
+                story_item.setData(0, Qt.ItemDataRole.UserRole + 1, top_meta)
 
                 for role in sorted(role_map.keys()):
                     sec_map = role_map[role]
@@ -341,6 +362,11 @@ class ResultsTablePanel(QWidget):
                 return
 
             elevations = extract_story_elevations(model)
+            has_stories = bool(elevations)
+            self.table.setHorizontalHeaderItem(2, QTableWidgetItem("楼层" if has_stories else "分组"))
+            self.search_edit.setPlaceholderText(
+                "搜索构件 ID / 截面 / 楼层..." if has_stories else "搜索构件 ID / 截面 / 分组..."
+            )
             node_map = {n.id: n for n in model.nodes}
             section_map = {s.id: s for s in model.sections}
             material_map = {m.id: m for m in model.materials}
@@ -389,7 +415,11 @@ class ResultsTablePanel(QWidget):
 
             self.table.setRowCount(len(model.members))
             for row_idx, mem in enumerate(model.members):
-                story = infer_member_story(mem, node_map, elevations) or "-"
+                story_or_group = (
+                    (infer_member_story(mem, node_map, elevations) or "-")
+                    if has_stories
+                    else infer_member_group(mem)
+                )
                 f = forces_map.get(mem.id)
                 p_max = max((abs(v) for v in f.p), default=0.0) if f is not None else 0.0
                 v2_max = max((abs(v) for v in f.v2), default=0.0) if f is not None else 0.0
@@ -414,7 +444,7 @@ class ResultsTablePanel(QWidget):
                 id_item.setData(Qt.ItemDataRole.UserRole, mem.id)
                 self.table.setItem(row_idx, 0, id_item)
                 self.table.setItem(row_idx, 1, QTableWidgetItem(mem.role))
-                self.table.setItem(row_idx, 2, QTableWidgetItem(story))
+                self.table.setItem(row_idx, 2, QTableWidgetItem(story_or_group))
                 self.table.setItem(row_idx, 3, QTableWidgetItem(mem.section_id))
 
                 for col, val, fmt in (
@@ -550,16 +580,19 @@ class PlanElevationPanel(QGroupBox):
         self.tol_spin.setValue(0.50)
         self.tol_spin.setSuffix(" m")
 
-        for label_text, field_widget in (
-            ("楼层", self.story_combo),
-            ("轴线", self.axis_combo),
-            ("容差", self.tol_spin),
+        self.story_label: QLabel | None = None
+        for key, label_text, field_widget in (
+            ("story", "楼层", self.story_combo),
+            ("axis", "轴线", self.axis_combo),
+            ("tol", "容差", self.tol_spin),
         ):
             row = QHBoxLayout()
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(6)
             lbl = QLabel(label_text, self)
             lbl.setMinimumWidth(34)
+            if key == "story":
+                self.story_label = lbl
             row.addWidget(lbl)
             row.addWidget(field_widget, stretch=1)
             root.addLayout(row)
@@ -587,10 +620,33 @@ class PlanElevationPanel(QGroupBox):
         self.story_combo.clear()
         self.axis_combo.clear()
         if model is None:
+            if self.story_label is not None:
+                self.story_label.setText("楼层")
+            self.plan_btn.setText("切平面")
             return
 
-        for name, elev in extract_story_elevations(model):
-            self.story_combo.addItem(f"{name} (Z={elev:.2f}m)", (name, float(elev)))
+        elevations = extract_story_elevations(model)
+        if elevations:
+            if self.story_label is not None:
+                self.story_label.setText("楼层")
+            self.plan_btn.setText("切平面")
+            for name, elev in elevations:
+                self.story_combo.addItem(f"{name} (Z={elev:.2f}m)", (name, float(elev)))
+        else:
+            if self.story_label is not None:
+                self.story_label.setText("标高")
+            self.plan_btn.setText("切标高")
+            zs = [float(n.xyz[2]) for n in model.nodes]
+            if zs:
+                z_min = min(zs)
+                z_max = max(zs)
+                if z_max - z_min <= 0.05:
+                    self.story_combo.addItem(f"Z={z_min:.2f}m (全高)", ("Z_cut", z_min))
+                else:
+                    z_mid = 0.5 * (z_min + z_max)
+                    self.story_combo.addItem(f"底面 (Z={z_min:.2f}m)", ("Z_min", z_min))
+                    self.story_combo.addItem(f"中面 (Z={z_mid:.2f}m)", ("Z_mid", z_mid))
+                    self.story_combo.addItem(f"顶面 (Z={z_max:.2f}m)", ("Z_max", z_max))
 
         xs, ys = extract_grid_axes(model)
         for idx, x in enumerate(xs, start=1):

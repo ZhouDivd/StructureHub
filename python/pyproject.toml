@@ -44,6 +44,7 @@ Issues = "https://github.com/ZhouDivd/StructureHub/issues"
 
 [project.scripts]
 structai-mcp = "structai.mcp_server.__main__:main"
+yjk-mcp = "structai.yjk_mcp.__main__:main"
 
 [project.gui-scripts]
 structai-gui = "structai.viewer.__main__:main"

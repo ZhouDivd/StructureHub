@@ -54,7 +54,10 @@ public static class Program
     {
         string? inputUsm = null;
         string? outYdb = null;
+        string? mappingPath = null;
+        string? paramsPath = null;
         double storyHeight = 3.6;
+        bool writeLoads = true;
         bool jsonOutput = false;
 
         for (int i = 0; i < args.Length; i++)
@@ -64,9 +67,21 @@ public static class Program
             {
                 outYdb = args[++i];
             }
+            else if (a == "--mapping" && i + 1 < args.Length)
+            {
+                mappingPath = args[++i];
+            }
+            else if (a == "--params" && i + 1 < args.Length)
+            {
+                paramsPath = args[++i];
+            }
             else if (a == "--story-height" && i + 1 < args.Length)
             {
                 storyHeight = double.Parse(args[++i], CultureInfo.InvariantCulture);
+            }
+            else if (a == "--no-loads")
+            {
+                writeLoads = false;
             }
             else if (a == "--json")
             {
@@ -86,7 +101,7 @@ public static class Program
 
         if (string.IsNullOrWhiteSpace(inputUsm) || string.IsNullOrWhiteSpace(outYdb))
         {
-            Console.Error.WriteLine("Usage: structai-yjk export <input-usm.json> --ydb <output.ydb> [--story-height 3.6] [--json]");
+            Console.Error.WriteLine("Usage: structai-yjk export <input-usm.json> --ydb <output.ydb> [--mapping <map.json>] [--params <params.json>] [--story-height 3.6] [--no-loads] [--json]");
             return 2;
         }
 
@@ -95,8 +110,20 @@ public static class Program
         var report = YjkExporter.Export(
             model,
             outYdb,
-            new YdbExportOptions { DefaultStoryHeightM = storyHeight },
+            new YdbExportOptions
+            {
+                DefaultStoryHeightM = storyHeight,
+                WriteLoads = writeLoads,
+                MappingOutputPath = mappingPath,
+            },
             inputUsmPath: fullIn);
+
+        if (!string.IsNullOrWhiteSpace(paramsPath))
+        {
+            var pre = YjkPreprocessParams.LoadFromFile(Path.GetFullPath(paramsPath));
+            YjkPreprocessParams.ApplyToYdb(report.OutputYdb, pre);
+            report.ConcreteUnitWeightKnM3 = pre.ConcreteUnitWeightKnM3;
+        }
 
         if (jsonOutput)
         {
@@ -105,7 +132,7 @@ public static class Program
         else
         {
             Console.WriteLine(
-                $"Exported YDB -> {report.OutputYdb} (stories={report.StoryCount}, joints={report.JointCount}, cols={report.ColumnCount}, beams={report.BeamCount}, braces={report.BraceCount}, walls={report.WallCount}, slabs={report.SlabCount}, releases={report.ReleaseCount})");
+                $"Exported YDB -> {report.OutputYdb} (stories={report.StoryCount}, joints={report.JointCount}, cols={report.ColumnCount}, beams={report.BeamCount}, braces={report.BraceCount}, walls={report.WallCount}, slabs={report.SlabCount}, loads={report.LoadCount}, releases={report.ReleaseCount})");
         }
         return 0;
     }
@@ -115,6 +142,6 @@ public static class Program
         TextWriter target = writer ?? Console.Out;
         target.WriteLine("StructAI.Yjk CLI - USM to YJK (.ydb) exporter");
         target.WriteLine("Usage:");
-        target.WriteLine("  structai-yjk export <input-usm.json> --ydb <output.ydb> [--story-height 3.6] [--json]");
+        target.WriteLine("  structai-yjk export <input-usm.json> --ydb <output.ydb> [--mapping <map.json>] [--story-height 3.6] [--no-loads] [--json]");
     }
 }

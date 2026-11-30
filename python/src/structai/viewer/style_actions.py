@@ -217,6 +217,8 @@ class StyleActionsMixin:
             self.header_bar.apply_icon_theme(light)
         if hasattr(self, "activity_rail"):
             self.activity_rail.apply_icon_theme(light)
+        if hasattr(self, "copilot_panel"):
+            self.copilot_panel.apply_theme(light)
         if self._headless and hasattr(self, "viewport_placeholder"):
             vp_text = "#475569" if light else "#64748b"
             self.viewport_placeholder.setStyleSheet(

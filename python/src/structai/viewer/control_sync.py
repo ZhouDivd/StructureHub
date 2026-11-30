@@ -19,6 +19,7 @@ from structai.viewer.state import (
     ViewerFilter,
     ViewerMode,
     available_cases,
+    extract_member_groups,
     extract_story_elevations,
     resolve_default_case,
 )
@@ -57,7 +58,7 @@ def _model_with_results(model: UsmModel) -> UsmModel:
 
 
 def _safe_story_elevations(model: UsmModel) -> list[tuple[str, float]]:
-    return extract_story_elevations(_model_with_results(model))
+    return extract_story_elevations(model)
 
 
 def _safe_available_cases(model: UsmModel) -> list[str]:
@@ -113,13 +114,32 @@ class ControlSyncMixin:
             for case in cases:
                 self.case_combo.addItem(case, case)
 
+            has_stories = bool(self._story_elevations)
+            self._story_list_mode = "story" if has_stories else "group"
+            if hasattr(self, "story_group"):
+                self.story_group.setTitle("楼层过滤" if has_stories else "空间分组过滤")
+            if hasattr(self, "color_by_combo"):
+                story_cb_idx = self.color_by_combo.findData(ColorBy.STORY.value)
+                if story_cb_idx >= 0:
+                    self.color_by_combo.setItemText(story_cb_idx, "楼层" if has_stories else "分组")
+            if hasattr(self, "floating_inspector") and hasattr(self.floating_inspector, "set_story_mode"):
+                self.floating_inspector.set_story_mode(has_stories)
+
             self.story_list.clear()
-            for story_name, elev in self._story_elevations:
-                item = QListWidgetItem(f"{story_name} ({elev:.2f} m)")
-                item.setData(Qt.ItemDataRole.UserRole, story_name)
-                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                item.setCheckState(Qt.CheckState.Checked)
-                self.story_list.addItem(item)
+            if has_stories:
+                for story_name, elev in self._story_elevations:
+                    item = QListWidgetItem(f"{story_name} ({elev:.2f} m)")
+                    item.setData(Qt.ItemDataRole.UserRole, story_name)
+                    item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    item.setCheckState(Qt.CheckState.Checked)
+                    self.story_list.addItem(item)
+            elif self._model is not None:
+                for grp_name in extract_member_groups(self._model):
+                    item = QListWidgetItem(grp_name)
+                    item.setData(Qt.ItemDataRole.UserRole, grp_name)
+                    item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    item.setCheckState(Qt.CheckState.Checked)
+                    self.story_list.addItem(item)
 
             self.section_combo.clear()
             self.section_combo.addItem("全部截面 / All", "")
@@ -177,11 +197,13 @@ class ControlSyncMixin:
     def _sync_filter_widgets(self) -> None:
         self._updating_controls = True
         try:
-            story_set = {s.lower() for s in self._filter.stories}
+            is_group_mode = getattr(self, "_story_list_mode", "story") == "group"
+            active_values = self._filter.groups if is_group_mode else self._filter.stories
+            active_set = {s.lower() for s in active_values}
             for i in range(self.story_list.count()):
                 item = self.story_list.item(i)
                 name = str(item.data(Qt.ItemDataRole.UserRole) or "")
-                checked = not story_set or name.lower() in story_set
+                checked = not active_set or name.lower() in active_set
                 item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
 
             role_set = {r.lower() for r in self._filter.roles}
@@ -435,19 +457,26 @@ class ControlSyncMixin:
     def _on_filter_widget_changed(self) -> None:
         if self._updating_controls:
             return
-        checked_stories: list[str] = []
-        total_stories = self.story_list.count()
-        for i in range(total_stories):
+        checked_items: list[str] = []
+        total_items = self.story_list.count()
+        for i in range(total_items):
             item = self.story_list.item(i)
             if item.checkState() == Qt.CheckState.Checked:
-                checked_stories.append(str(item.data(Qt.ItemDataRole.UserRole) or ""))
+                checked_items.append(str(item.data(Qt.ItemDataRole.UserRole) or ""))
 
-        if total_stories == 0 or len(checked_stories) == total_stories:
-            stories: list[str] = []
-        elif checked_stories:
-            stories = checked_stories
+        if total_items == 0 or len(checked_items) == total_items:
+            selected_values: list[str] = []
+        elif checked_items:
+            selected_values = checked_items
         else:
-            stories = ["__NONE__"]
+            selected_values = ["__NONE__"]
+
+        if getattr(self, "_story_list_mode", "story") == "group":
+            stories = []
+            groups = selected_values
+        else:
+            stories = selected_values
+            groups = []
 
         checked_roles = [k for k, cb in self.role_checks.items() if cb.isChecked()]
         if len(checked_roles) == len(self.role_checks):
@@ -463,6 +492,7 @@ class ControlSyncMixin:
         self._filter = self._filter.model_copy(
             update={
                 "stories": stories,
+                "groups": groups,
                 "roles": roles,
                 "section_ids": section_ids,
             }
@@ -494,6 +524,7 @@ class ControlSyncMixin:
         if self.edit_session is None:
             return
         self._model = self.edit_session.model
+        self._story_elevations = _safe_story_elevations(self._model)
         cases = _safe_available_cases(self._model)
         self._populate_model_controls(cases)
         self.workbench_panel.sync_from_model(self._model)
@@ -507,6 +538,8 @@ class ControlSyncMixin:
         self._sync_controls_from_options()
         self._update_window_title()
         self.refresh_scene(reset_camera=False)
+        if getattr(self, "_copilot_controller", None) is not None:
+            self._copilot_controller.get_context_snapshot()
         self.log_message(note)
 
 

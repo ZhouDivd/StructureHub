@@ -306,12 +306,15 @@ class FloatingInspectorCard(QFrame):
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
 
         self.pick_labels: dict[str, QLabel] = {}
+        self.pick_field_labels: dict[str, QLabel] = {}
         for key, title in self._PICK_FIELDS:
+            title_lbl = QLabel(title, self)
             lbl = QLabel("-", self)
             lbl.setWordWrap(True)
             lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            self.pick_field_labels[key] = title_lbl
             self.pick_labels[key] = lbl
-            form.addRow(title, lbl)
+            form.addRow(title_lbl, lbl)
         root_layout.addLayout(form)
 
         self.member_actions_widget = QWidget(self)
@@ -336,6 +339,12 @@ class FloatingInspectorCard(QFrame):
 
         self.set_context_kind("none")
         self.hide()
+
+    def set_story_mode(self, has_stories: bool) -> None:
+        """Update the story/group field label to match structural system semantics."""
+        lbl = self.pick_field_labels.get("story")
+        if lbl is not None:
+            lbl.setText("楼层:" if has_stories else "分组:")
 
     def _on_close_clicked(self) -> None:
         self.hide()

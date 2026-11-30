@@ -32,6 +32,7 @@ ICON_PATHS: dict[str, str] = {
     "play": "M5 3l14 9-14 9V3z",
     "pause": "M6 4h4v16H6zM14 4h4v16h-4z",
     "eye": "M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+    "copilot": "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM12 7v4M10 9h4",
 }
 
 _ICON_CACHE: dict[tuple[str, str, int], QIcon] = {}

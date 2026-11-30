@@ -13,7 +13,7 @@ from structai.codes.models import (
     StructureSystem,
 )
 from structai.usm import UsmModel
-from structai.viewer.state import extract_story_elevations
+from structai.viewer.state import extract_story_elevations, has_story_concept
 
 # GB 50011-2010 Table 5.5.1 elastic inter-story drift angle limit denominators [theta_e] = 1 / denom
 DRIFT_LIMIT_DENOMINATORS: dict[StructureSystem, float] = {
@@ -97,7 +97,7 @@ def infer_structure_system(model: UsmModel) -> StructureSystem:
             (sec := sec_map.get(m.section_id)) is not None and sec.shape == "pipe"
             for m in model.members
         )
-        if all_truss or (all_pipes and not has_walls and not has_columns):
+        if all_truss or (all_pipes and not has_walls and not has_columns) or not has_story_concept(model):
             return StructureSystem.SPACE_GRID
 
     if has_walls:
@@ -157,6 +157,8 @@ def check_story_drifts(
     cases: list[str] | None = None,
 ) -> list[StoryDriftCheck]:
     """Check elastic inter-story drift angles against GB 50011 Table 5.5.1 limits."""
+    if not has_story_concept(model):
+        return []
     if model.results is None or not model.results.story_drifts:
         return []
 
@@ -275,6 +277,8 @@ def check_displacement_ratios(
     limit_ratio: float = 1.5,
 ) -> list[DisplacementRatioCheck]:
     """Check GB 50011 Section 3.4.3 torsional displacement irregularity ratios across stories."""
+    if not has_story_concept(model):
+        return []
     if model.results is None or not model.results.node_displacements or not model.nodes:
         return []
 

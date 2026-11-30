@@ -164,9 +164,12 @@ class LayoutActionsMixin:
         if hasattr(self, "_open_rail_page"):
             self._open_rail_page(rail_page, drawer_open=drawer_open)
         sizes = settings.value("layout_v2/splitter_sizes")
-        if hasattr(self, "main_splitter") and isinstance(sizes, (list, tuple)) and len(sizes) == 2:
+        if hasattr(self, "main_splitter") and isinstance(sizes, (list, tuple)) and len(sizes) in (2, 3):
             try:
-                self.main_splitter.setSizes([int(sizes[0]), int(sizes[1])])
+                parsed = [int(s) for s in sizes]
+                if len(parsed) == 2 and self.main_splitter.count() == 3:
+                    parsed.append(0)
+                self.main_splitter.setSizes(parsed)
             except (TypeError, ValueError):
                 pass
         self._sync_workspace_controls()

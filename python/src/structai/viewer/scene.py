@@ -40,6 +40,7 @@ from structai.viewer.state import (
     compute_model_bounds,
     filter_areas,
     filter_members,
+    infer_member_group,
     infer_member_story,
     model_characteristic_span,
 )
@@ -153,14 +154,17 @@ def build_scene(
                 "#64748b",
             )
             labels: list[str] = []
+            has_stories = bool(elevations)
             for m in members:
                 if color_by_val == "section":
                     lbl = m.section_id or "Unknown"
                 elif color_by_val == "material":
                     sec = section_map.get(m.section_id)
                     lbl = (sec.material_id if sec is not None else "") or "Unknown"
-                else:
+                elif has_stories:
                     lbl = infer_member_story(m, node_map, elevations) or "Base/Other"
+                else:
+                    lbl = infer_member_group(m)
                 labels.append(lbl)
             unique_labels = list(dict.fromkeys(labels)) or ["Default"]
             label_to_idx = {lbl: i for i, lbl in enumerate(unique_labels)}
@@ -172,7 +176,7 @@ def build_scene(
             title_map = {
                 "section": "Section",
                 "material": "Material",
-                "story": "Story",
+                "story": "Story" if has_stories else "Group",
             }
             result.scalar_name = scalar_key
             result.scalar_title = title_map.get(color_by_val, "Attribute")

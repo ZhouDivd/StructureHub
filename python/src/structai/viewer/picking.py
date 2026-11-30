@@ -11,29 +11,15 @@ from structai.viewer.state import (
     SceneBuildResult,
     extract_story_elevations,
     infer_area_story,
+    infer_member_group,
     infer_member_story,
     resolve_default_case,
 )
 
 
 def _safe_story_elevations(model: UsmModel) -> list[tuple[str, float]]:
-    """Return story elevations safely even when ``model.results`` is ``None``."""
-    if model.results is not None:
-        return extract_story_elevations(model)
-    if not model.nodes:
-        return []
-    zs = sorted(float(n.xyz[2]) for n in model.nodes)
-    clusters: list[float] = []
-    tol = 0.05
-    for z in zs:
-        if not clusters or abs(z - clusters[-1]) > tol:
-            clusters.append(z)
-        else:
-            clusters[-1] = 0.5 * (clusters[-1] + z)
-    if len(clusters) > 1:
-        positive = [z for z in clusters if z > clusters[0] + tol]
-        return [(f"Story{i}", z) for i, z in enumerate(positive, start=1)]
-    return [("Level1", clusters[0])]
+    """Return story elevations safely via unified ``extract_story_elevations``."""
+    return extract_story_elevations(model)
 
 
 def _safe_active_case(model: UsmModel, scene: SceneBuildResult, case_name: str) -> str:
@@ -148,7 +134,8 @@ def _resolve_member_pick(
 
     section = section_map.get(member.section_id)
     material_id = section.material_id if section is not None else ""
-    story = infer_member_story(member, node_map, elevations)
+    story = infer_member_story(member, node_map, elevations) if elevations else ""
+    group = "" if elevations else infer_member_group(member)
 
     metrics: dict[str, float | str] = {}
     length_m = _member_length_m(member, node_map)
@@ -172,6 +159,7 @@ def _resolve_member_pick(
         section_id=member.section_id,
         material_id=material_id,
         story=story,
+        group=group,
         world_point=world_point,
         metrics=metrics,
     )
@@ -322,6 +310,8 @@ def format_pick_summary(event: PickEvent) -> str:
     header_parts = [event.label or f"{event.object_type.capitalize()} {event.object_id}"]
     if event.story:
         header_parts.append(f"@{event.story}")
+    elif event.group:
+        header_parts.append(f"@{event.group}")
     if event.section_id:
         header_parts.append(f"[{event.section_id}]")
 

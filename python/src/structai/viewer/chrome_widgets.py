@@ -229,11 +229,12 @@ class ActivityRail(QFrame):
     """48px vertical activity rail that controls the left drawer page and collapse state."""
 
     pageToggled = Signal(str, bool)
+    copilotToggled = Signal(bool)
     preferencesRequested = Signal()
 
     RAIL_ITEMS: tuple[tuple[str, str, str], ...] = (
         ("pipeline", "流程", "流程树 / 模型树 (Pipeline & Model Tree)"),
-        ("filter", "过滤", "楼层切面与过滤 (Story Filter & Slice)"),
+        ("filter", "过滤", "切面与过滤 (Slice & Filter)"),
         ("edit", "建模", "手工建模与编辑 (Manual Modeling & Edit)"),
         ("vtu", "节点", "Abaqus 节点与剖切 (Node FEA & View Cut)"),
         ("solve", "求解", "分析求解与规范校核 (Analysis & Code Check)"),
@@ -266,6 +267,16 @@ class ActivityRail(QFrame):
             self.buttons[key] = btn
 
         layout.addStretch(1)
+
+        self.copilot_btn = QToolButton(self)
+        self.copilot_btn.setObjectName("railBtn")
+        self.copilot_btn.setFixedSize(40, 40)
+        self.copilot_btn.setCheckable(True)
+        self.copilot_btn.setText("AI")
+        self.copilot_btn.setToolTip("AI Copilot (Ctrl+L)")
+        self.copilot_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.copilot_btn.toggled.connect(self.copilotToggled.emit)
+        layout.addWidget(self.copilot_btn, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self.prefs_btn = QToolButton(self)
         self.prefs_btn.setObjectName("railBtn")
@@ -320,6 +331,16 @@ class ActivityRail(QFrame):
                 btn.setIcon(QIcon())
                 btn.setText(fallback_text)
                 btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+
+        copilot_icon = _try_load_svg_icon("copilot", light=light)
+        if not copilot_icon.isNull():
+            self.copilot_btn.setIcon(copilot_icon)
+            self.copilot_btn.setIconSize(QSize(20, 20))
+            self.copilot_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        else:
+            self.copilot_btn.setIcon(QIcon())
+            self.copilot_btn.setText("AI")
+            self.copilot_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
 
         prefs_icon = _try_load_svg_icon("preferences", light=light)
         if prefs_icon.isNull():

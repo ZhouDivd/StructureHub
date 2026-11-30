@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pyvista as pv
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -33,6 +33,7 @@ from structai.viewer.chrome_widgets import (
     CollapsibleBottomDrawer,
     WorkflowHeaderBar,
 )
+from structai.viewer.copilot.panel import CopilotPanel
 from structai.viewer.document_tabs import DocumentViewportTabs
 from structai.viewer.layout_manager import WORKSPACE_LABELS, WorkspacePreset
 from structai.viewer.multi_viewport import MultiViewportGrid
@@ -133,6 +134,10 @@ class MenusDocksMixin:
 
         export_menu.addSeparator()
 
+        self.action_yjk_params = QAction("YJK 前处理参数...", self)
+        self.action_yjk_params.triggered.connect(self._on_yjk_params_dialog)
+        export_menu.addAction(self.action_yjk_params)
+
         self.action_export_yjk = QAction("导出 YJK 模型 (.ydb)...", self)
         self.action_export_yjk.triggered.connect(self._on_export_yjk_dialog)
         export_menu.addAction(self.action_export_yjk)
@@ -212,6 +217,7 @@ class MenusDocksMixin:
         ):
             export_popup.addAction(act)
         export_popup.addSeparator()
+        export_popup.addAction(self.action_yjk_params)
         export_popup.addAction(self.action_export_yjk)
         export_popup.addAction(self.action_export_etabs)
         self.header_bar.export_menu_btn.setMenu(export_popup)
@@ -222,6 +228,13 @@ class MenusDocksMixin:
         self.header_bar.redo_btn.clicked.connect(self.action_redo.trigger)
         self.header_bar.workflowSelected.connect(self._on_header_workflow_selected)
         self.header_bar.theme_toggle_btn.clicked.connect(self._on_quick_theme_toggle)
+
+        self.action_toggle_copilot = QAction("AI Copilot", self)
+        self.action_toggle_copilot.setCheckable(True)
+        self.action_toggle_copilot.setShortcut("Ctrl+L")
+        self.action_toggle_copilot.toggled.connect(self.toggle_copilot_panel)
+        self.addAction(self.action_toggle_copilot)
+        self.panels_menu.addAction(self.action_toggle_copilot)
 
         self.split_combo = self.header_bar.split_combo
         self.split_combo.currentIndexChanged.connect(self._on_split_combo_changed)
@@ -247,6 +260,7 @@ class MenusDocksMixin:
 
         self.activity_rail = ActivityRail(central)
         self.activity_rail.pageToggled.connect(self._on_rail_page_toggled)
+        self.activity_rail.copilotToggled.connect(self.toggle_copilot_panel)
         self.activity_rail.preferencesRequested.connect(self.show_graphics_preferences_dialog)
         body_row.addWidget(self.activity_rail)
 
@@ -345,9 +359,15 @@ class MenusDocksMixin:
             self.panels_menu.addAction(self.bottom_drawer.toggleViewAction())
 
         self.main_splitter.addWidget(center_col)
+        self.copilot_panel = CopilotPanel(parent=self.main_splitter)
+        self.copilot_panel.closeRequested.connect(lambda: self.toggle_copilot_panel(False))
+        self.copilot_panel.hide()
+        self.main_splitter.addWidget(self.copilot_panel)
+
         self.main_splitter.setStretchFactor(0, 0)
         self.main_splitter.setStretchFactor(1, 1)
-        self.main_splitter.setSizes([296, 1096])
+        self.main_splitter.setStretchFactor(2, 0)
+        self.main_splitter.setSizes([296, 1096, 0])
 
         body_row.addWidget(self.main_splitter, stretch=1)
         outer_layout.addLayout(body_row, stretch=1)
@@ -456,13 +476,13 @@ class MenusDocksMixin:
         self.plan_elev_panel.reset3dRequested.connect(self.reset_3d_view)
         layout.addWidget(self.plan_elev_panel)
 
-        story_group = QGroupBox("楼层过滤", filter_panel)
-        story_layout = QVBoxLayout(story_group)
-        self.story_list = QListWidget(story_group)
+        self.story_group = QGroupBox("楼层过滤", filter_panel)
+        story_layout = QVBoxLayout(self.story_group)
+        self.story_list = QListWidget(self.story_group)
         self.story_list.setMinimumHeight(110)
         self.story_list.itemChanged.connect(self._on_filter_widget_changed)
         story_layout.addWidget(self.story_list)
-        layout.addWidget(story_group)
+        layout.addWidget(self.story_group)
 
         role_group = QGroupBox("构件类型", filter_panel)
         role_layout = QHBoxLayout(role_group)
@@ -650,6 +670,37 @@ class MenusDocksMixin:
         is_light = is_light_background(self._options.background_color)
         self.set_background_color("#11161f" if is_light else "#ffffff")
 
+    def toggle_copilot_panel(self, visible: bool | None = None) -> bool:
+        """Show, hide, or toggle the right-hand AI Copilot panel cleanly."""
+        panel = getattr(self, "copilot_panel", None)
+        if panel is None:
+            return False
+        target = (not panel.isVisible()) if visible is None else bool(visible)
+        panel.setVisible(target)
+
+        if hasattr(self, "activity_rail") and hasattr(self.activity_rail, "copilot_btn"):
+            with QSignalBlocker(self.activity_rail.copilot_btn):
+                self.activity_rail.copilot_btn.setChecked(target)
+        if hasattr(self, "action_toggle_copilot"):
+            with QSignalBlocker(self.action_toggle_copilot):
+                self.action_toggle_copilot.setChecked(target)
+
+        if hasattr(self, "main_splitter") and self.main_splitter.count() == 3:
+            sizes = list(self.main_splitter.sizes())
+            left_w = max(0, int(sizes[0]))
+            total_w = max(sum(sizes), self.width() - 48, 860)
+            if target:
+                panel_w = max(320, min(420, int(sizes[2]) if sizes[2] >= 260 else 360))
+                center_w = max(380, total_w - left_w - panel_w)
+                self.main_splitter.setSizes([left_w, center_w, panel_w])
+            else:
+                center_w = max(480, total_w - left_w)
+                self.main_splitter.setSizes([left_w, center_w, 0])
+
+        if target and getattr(self, "_copilot_controller", None) is not None:
+            self._copilot_controller.get_context_snapshot()
+        return target
+
     def _on_pipeline_activated(self, node_key: str) -> None:
         if node_key == "global_model":
             self.doc_tabs.show_global_tab()
@@ -746,6 +797,9 @@ class MenusDocksMixin:
         wp.vtu_export_cuts_btn.clicked.connect(self._on_export_vtu_cuts_clicked)
 
         wp.etabs_solve_btn.clicked.connect(self._on_run_etabs_clicked)
+        wp.yjk_solve_btn.clicked.connect(self._on_run_yjk_clicked)
+        wp.yjk_params_btn.clicked.connect(self._on_yjk_params_dialog)
+        wp.yjk_export_btn.clicked.connect(self._on_export_yjk_dialog)
         wp.handoff_btn.clicked.connect(self._on_handoff_clicked)
         wp.abaqus_run_btn.clicked.connect(self._on_run_abaqus_clicked)
         wp.code_check_btn.clicked.connect(self.run_code_check_interactive)

@@ -6,6 +6,7 @@ from typing import Any
 
 from PySide6.QtCore import QTimer
 
+from structai.usm import load_usm
 from structai.viewer.state import ViewerFilter
 
 
@@ -68,6 +69,25 @@ class IpcActionsMixin:
             self.set_filter(ViewerFilter.model_validate(payload))
         elif action == "screenshot" and "output_path" in payload:
             self.export_screenshot(payload["output_path"])
+        elif action == "reload_model" and "usm_path" in payload:
+            preserve_camera = bool(payload.get("preserve_camera", True))
+            plotter = getattr(self, "plotter", None)
+            cam_pos = (
+                getattr(plotter, "camera_position", None)
+                if preserve_camera and plotter is not None
+                else None
+            )
+            loaded = load_usm(payload["usm_path"])
+            self.load_model(
+                loaded,
+                path=payload["usm_path"],
+                reset_filter=bool(payload.get("reset_filter", False)),
+            )
+            if preserve_camera and cam_pos is not None and plotter is not None:
+                try:
+                    plotter.camera_position = cam_pos
+                except Exception:
+                    pass
 
     def _publish_ipc_event(self, evt: Any) -> None:
         if self._ipc_bridge is None:

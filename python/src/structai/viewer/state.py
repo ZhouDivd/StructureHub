@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal
@@ -55,6 +56,7 @@ class ViewerFilter(BaseModel):
     """Declarative visibility filter applied before building scene meshes."""
 
     stories: list[str] = Field(default_factory=list)
+    groups: list[str] = Field(default_factory=list)
     roles: list[str] = Field(default_factory=list)
     section_ids: list[str] = Field(default_factory=list)
     member_ids: list[str] = Field(default_factory=list)
@@ -114,6 +116,7 @@ class PickEvent(BaseModel):
     section_id: str = ""
     material_id: str = ""
     story: str = ""
+    group: str = ""
     world_point: tuple[float, float, float] | None = None
     metrics: dict[str, float | str] = Field(default_factory=dict)
 
@@ -145,34 +148,123 @@ class SceneBuildResult:
     stats: dict[str, Any] = field(default_factory=dict)
 
 
+_EXPLICIT_STORY_GROUP_RE = re.compile(
+    r"^(?:story\s*\d+|\d+\s*f|level\s*\d+)$",
+    re.IGNORECASE,
+)
+
+_GROUP_PREFIX_LABELS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("TC_", "TOP_", "UC_"), "上弦 (Top Chord)"),
+    (("BC_", "BOT_", "LC_"), "下弦 (Bottom Chord)"),
+    (("WD_", "WEB_", "DIAG_"), "腹杆 (Web / Diagonal)"),
+    (("RING_",), "环杆 (Ring)"),
+    (("RIB_", "RAD_"), "肋杆 (Rib / Radial)"),
+    (("COL_",), "柱 (Column)"),
+    (("BM_",), "梁 (Beam)"),
+    (("BR_",), "支撑 (Brace)"),
+)
+
+_ROLE_GROUP_LABELS: dict[str, str] = {
+    "column": "柱 (Column)",
+    "beam": "梁 (Beam)",
+    "brace": "斜撑 (Brace)",
+    "truss": "桁架 (Truss)",
+}
+
+
+def has_story_concept(model: UsmModel) -> bool:
+    """Return True when ``model`` represents a building with discrete floors/stories.
+
+    Space grids, domes, trusses, arches, and pure cable/shell networks have no story
+    concept and return False.
+    """
+    if not model.members and not model.areas:
+        return False
+    if any((m.role or "").strip().lower() == "column" for m in model.members):
+        return True
+    if any((a.type or "").strip().lower() in ("wall", "slab") for a in model.areas):
+        return True
+    if any(_EXPLICIT_STORY_GROUP_RE.match((m.group or "").strip()) for m in model.members):
+        return True
+    return False
+
+
+def infer_member_group(member: Member) -> str:
+    """Return a clean structural group label for space structures and frames."""
+    grp = (member.group or "").strip()
+    if grp:
+        return grp
+    upper_id = (member.id or "").strip().upper()
+    for prefixes, label in _GROUP_PREFIX_LABELS:
+        if upper_id.startswith(prefixes):
+            return label
+    return _ROLE_GROUP_LABELS.get((member.role or "").strip().lower(), "其他 (Other)")
+
+
+def extract_member_groups(model: UsmModel) -> list[str]:
+    """Return deduplicated member group labels in deterministic order."""
+    seen: dict[str, None] = {}
+    for m in model.members:
+        seen.setdefault(infer_member_group(m), None)
+    return list(seen.keys())
+
+
+def _cluster_story_zs(zs: list[float], tol: float) -> list[float]:
+    clusters: list[float] = []
+    for z in sorted(zs):
+        if not clusters or abs(z - clusters[-1]) > tol:
+            clusters.append(z)
+        else:
+            clusters[-1] = 0.5 * (clusters[-1] + z)
+    return clusters
+
+
 def extract_story_elevations(
     model: UsmModel,
     tol: float = 0.05,
 ) -> list[tuple[str, float]]:
-    """Return sorted ``(story_name, elevation_m)`` pairs for the model.
+    """Return sorted ``(story_name, elevation_m)`` pairs for story-based models.
 
-    Prefers ``results.story_drifts`` when available because it preserves ETABS story
-    names cleanly; falls back to clustering distinct node Z elevations.
+    Returns ``[]`` for space structures without a floor/story concept. For building
+    models, prefers ``results.story_drifts`` when available and falls back to clustering
+    column / wall / slab elevations before general node elevations.
     """
+    if not has_story_concept(model):
+        return []
+
     story_z: dict[str, float] = {}
     if model.results is not None:
         for drift_rows in model.results.story_drifts.values():
             for row in drift_rows:
                 if row.story and row.story not in story_z:
                     story_z[row.story] = float(row.z)
-    if story_z:
+    if story_z and (
+        len(story_z) == 1
+        or any(abs(z) > tol for z in story_z.values())
+    ):
         return sorted(story_z.items(), key=lambda item: item[1])
 
     if not model.nodes:
         return []
 
-    zs = sorted(float(n.xyz[2]) for n in model.nodes)
-    clusters: list[float] = []
-    for z in zs:
-        if not clusters or abs(z - clusters[-1]) > tol:
-            clusters.append(z)
-        else:
-            clusters[-1] = 0.5 * (clusters[-1] + z)
+    node_map = {n.id: n for n in model.nodes}
+    anchor_ids: set[str] = set()
+    for m in model.members:
+        if (m.role or "").strip().lower() == "column":
+            anchor_ids.add(m.i_node)
+            anchor_ids.add(m.j_node)
+    for a in model.areas:
+        if (a.type or "").strip().lower() in ("wall", "slab"):
+            anchor_ids.update(a.node_ids)
+
+    all_clusters = _cluster_story_zs([float(n.xyz[2]) for n in model.nodes], tol)
+    anchor_zs = [float(node_map[nid].xyz[2]) for nid in anchor_ids if nid in node_map]
+    anchor_clusters = _cluster_story_zs(anchor_zs, tol) if anchor_zs else []
+
+    if anchor_clusters and (len(anchor_clusters) >= 2 or len(all_clusters) < 2):
+        clusters = anchor_clusters
+    else:
+        clusters = all_clusters
 
     if len(clusters) > 1:
         positive = [z for z in clusters if z > clusters[0] + tol]
@@ -299,13 +391,14 @@ def filter_members(
         return list(model.members)
 
     story_set = {s.lower() for s in flt.stories}
+    group_set = {g.lower() for g in flt.groups}
     role_set = {r.lower() for r in flt.roles}
     sec_set = set(flt.section_ids)
     id_set = set(flt.member_ids)
     hidden_set = set(flt.hidden_member_ids)
     clip_box = flt.clip_box
 
-    if not (story_set or role_set or sec_set or id_set or hidden_set or clip_box is not None):
+    if not (story_set or group_set or role_set or sec_set or id_set or hidden_set or clip_box is not None):
         return list(model.members)
 
     elevations = story_elevations if story_elevations is not None else extract_story_elevations(model)
@@ -324,6 +417,9 @@ def filter_members(
         if story_set:
             st = infer_member_story(m, node_map, elevations).lower()
             if st not in story_set:
+                continue
+        if group_set:
+            if infer_member_group(m).lower() not in group_set:
                 continue
         if clip_box is not None:
             ni = node_map.get(m.i_node)
@@ -581,10 +677,13 @@ __all__ = [
     "ViewerMode",
     "available_cases",
     "compute_model_bounds",
+    "extract_member_groups",
     "extract_story_elevations",
     "filter_areas",
     "filter_members",
+    "has_story_concept",
     "infer_area_story",
+    "infer_member_group",
     "infer_member_story",
     "is_light_background",
     "model_characteristic_span",

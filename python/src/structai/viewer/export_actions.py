@@ -169,6 +169,29 @@ class ExportActionsMixin:
                 flt=self._filter,
             )
 
+    def open_yjk_params_dialog(self, *, headless_test: bool = False) -> Any:
+        """Open the YJK pre-processing parameter dialog and store confirmed values."""
+        from structai.viewer.yjk_params_dialog import YjkPreprocessDialog
+
+        current = getattr(self, "_yjk_preprocess_params", None)
+        default_dir = self._model_path.parent if self._model_path is not None else None
+
+        def _apply(params: Any) -> None:
+            self._yjk_preprocess_params = params
+            self.log_message(
+                f"已更新 YJK 前处理参数（柱={params.col_concrete_grade}, "
+                f"梁={params.beam_concrete_grade}, 主筋={params.main_rebar_grade}, "
+                f"振型={params.modal_count}, Tg={params.tg_s:.2f}s）"
+            )
+
+        dlg = YjkPreprocessDialog(current, on_apply=_apply, default_json_dir=default_dir, parent=self)
+        if not headless_test and not getattr(self, "_headless", False):
+            dlg.exec()
+        return dlg
+
+    def _on_yjk_params_dialog(self) -> None:
+        self.open_yjk_params_dialog()
+
     def _on_export_yjk_dialog(self) -> None:
         if self._model is None:
             return
@@ -189,11 +212,13 @@ class ExportActionsMixin:
             QMessageBox.critical(self, "导出 YJK 失败", str(exc))
             return
 
+        pre_params = getattr(self, "_yjk_preprocess_params", None)
+
         def _task(token: Any) -> Any:
             from structai.runners.yjk_bridge import export_ydb
 
             token.raise_if_cancelled()
-            report = export_ydb(usm_in, target_ydb)
+            report = export_ydb(usm_in, target_ydb, preprocess_params=pre_params)
             token.raise_if_cancelled()
             return report
 

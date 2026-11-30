@@ -15,6 +15,14 @@ internal static class YjkStoryBuilder
         Dictionary<string, UsmNode> nodeMap,
         YdbExportOptions options)
     {
+        if (!UsmStructureClassifier.HasStoryConcept(model))
+        {
+            double zMin = model.Nodes.Count > 0 ? model.Nodes.Min(n => n.Xyz[2]) : 0.0;
+            double zMax = model.Nodes.Count > 0 ? model.Nodes.Max(n => n.Xyz[2]) : zMin + options.DefaultStoryHeightM;
+            double top = Math.Max(zMax, zMin + options.DefaultStoryHeightM);
+            return new List<YjkStory> { new(1, 1, "1F", zMin, top) };
+        }
+
         double tol = Math.Max(0.01, options.ElevationToleranceM);
         var topCandidates = new List<double>();
         var botCandidates = new List<double>();

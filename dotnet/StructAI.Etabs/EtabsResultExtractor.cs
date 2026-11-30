@@ -141,8 +141,8 @@ internal static class EtabsResultExtractor
             NormalizeExtractedMemberForces(sap, model, mapping, results);
         }
 
-        // 5. Story drifts (guard against empty/unsupported structures such as 2-level space grids)
-        if (hasStaticOutputs)
+        // 5. Story drifts (skip non-story space structures)
+        if (hasStaticOutputs && UsmStructureClassifier.HasStoryConcept(model))
         {
             int nRes = 0;
             string[] story = Array.Empty<string>();

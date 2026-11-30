@@ -23,7 +23,7 @@ from structai.usm import UsmModel
 _PIPELINE_STAGES: tuple[tuple[str, str, str], ...] = (
     ("global_model", "整体结构模型", "未加载"),
     ("etabs_results", "ETABS 分析结果", "未求解"),
-    ("plan_cut", "楼层切面视图", "全模型 3D"),
+    ("plan_cut", "剖切视图", "全模型 3D"),
     ("abaqus_vtu", "Abaqus 节点 VTU", "未加载"),
     ("code_check", "GB 规范校核", "未运行"),
 )

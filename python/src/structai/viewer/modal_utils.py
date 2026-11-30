@@ -15,21 +15,7 @@ from structai.viewer.state import (
 
 
 def _safe_story_elevations(model: UsmModel) -> list[tuple[str, float]]:
-    if model.results is not None:
-        return extract_story_elevations(model)
-    if not model.nodes:
-        return []
-    zs = sorted(float(n.xyz[2]) for n in model.nodes)
-    clusters: list[float] = []
-    for z in zs:
-        if not clusters or abs(z - clusters[-1]) > 0.05:
-            clusters.append(z)
-        else:
-            clusters[-1] = 0.5 * (clusters[-1] + z)
-    if len(clusters) > 1:
-        positive = [z for z in clusters if z > clusters[0] + 0.05]
-        return [(f"Story{i}", z) for i, z in enumerate(positive, start=1)]
-    return [("Level1", clusters[0])]
+    return extract_story_elevations(model)
 
 
 def _safe_resolve_case(model: UsmModel, requested: str) -> str:

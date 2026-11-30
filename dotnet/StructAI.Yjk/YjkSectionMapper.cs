@@ -105,7 +105,7 @@ internal static class YjkSectionMapper
                 "INSERT INTO tblProperty (ID, Name, Type, ShapeVal) VALUES (@id, 'gangh', @tp, @val)",
                 ("@id", segId), ("@tp", gjKind), ("@val", "#" + grade));
         }
-        else if (grade != "C30")
+        else
         {
             YjkExporter.Exec(conn, tx,
                 "INSERT INTO tblProperty (ID, Name, Type, ShapeVal) VALUES (@id, 'hntdj', @tp, @val)",

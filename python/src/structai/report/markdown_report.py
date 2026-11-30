@@ -17,6 +17,7 @@ from structai.codes.models import (
 )
 from structai.run_manifest import RunManifest, manifest_markdown_lines
 from structai.usm import UsmModel
+from structai.yjk.out_parser import YjkParsedResults
 
 TOP_MEMBER_LIMIT = 30
 
@@ -341,7 +342,11 @@ def _render_global_section(model: UsmModel, code_report: CodeCheckReport) -> lis
                 f"1/{dc.limit_denominator:.0f} | {dc.utilization:.3f} | **{dc.status.value}** |"
             )
     else:
-        lines.append("无层间位移角校核数据。")
+        lines.append(
+            "本模型为空间结构体系，无楼层概念，不适用弹性层间位移角校核（改按 JGJ 7 竖向挠度限值控制）。"
+            if gs.structure_system == StructureSystem.SPACE_GRID
+            else "无层间位移角校核数据。"
+        )
 
     lines.extend(["", "### 2.4 扭转位移比校核（GB 50011 第 3.4.3 条）", ""])
     if gs.disp_ratio_checks:
@@ -358,7 +363,11 @@ def _render_global_section(model: UsmModel, code_report: CodeCheckReport) -> lis
                 f"{dr.disp_ratio:.3f} | ≤ {dr.limit_ratio:.2f} | **{dr.status.value}** |"
             )
     else:
-        lines.append("无扭转位移比校核数据。")
+        lines.append(
+            "本模型为空间结构体系，无楼层概念，不适用楼层扭转位移比校核。"
+            if gs.structure_system == StructureSystem.SPACE_GRID
+            else "无扭转位移比校核数据。"
+        )
 
     lines.extend(["", "### 2.5 网架/空间结构竖向挠度校核（JGJ 7）", ""])
     if gs.deflection_check_mm is not None:
@@ -370,6 +379,88 @@ def _render_global_section(model: UsmModel, code_report: CodeCheckReport) -> lis
     else:
         lines.append("当前结构体系无网架竖向挠度专项校核记录。")
 
+    return lines
+
+
+def yjk_summary_rows(yjk_results: YjkParsedResults) -> list[list[str]]:
+    """Build key YJK text calculation-book summary rows for Markdown and Word."""
+    rows = [
+        ["混凝土容重 (kN/m³)", f"{yjk_results.concrete_unit_weight_kn_m3:.2f}"],
+        [
+            "恒载 / 活载 / 总质量 (t)",
+            f"{yjk_results.dead_mass_t:.2f} / {yjk_results.live_mass_t:.2f} / "
+            f"{yjk_results.total_mass_t:.2f}",
+        ],
+        [
+            "振型参与质量系数 X / Y (%)",
+            f"{yjk_results.modal_mass_x_pct:.2f}% / {yjk_results.modal_mass_y_pct:.2f}%",
+        ],
+        ["第一扭转/平动周期比 Tt/T1", f"{yjk_results.torsion_period_ratio:.3f}"],
+    ]
+    if yjk_results.min_shear_weight_x_pct > 0.0 or yjk_results.min_shear_weight_y_pct > 0.0:
+        lim = (
+            f"（规范限值 ≥ {yjk_results.shear_weight_limit_pct:.2f}%）"
+            if yjk_results.shear_weight_limit_pct > 0
+            else ""
+        )
+        rows.append([
+            f"最小楼层剪重比 X / Y{lim}",
+            f"{yjk_results.min_shear_weight_x_pct:.3f}% / {yjk_results.min_shear_weight_y_pct:.3f}%",
+        ])
+    if yjk_results.min_stiffness_ratio_x > 0.0 or yjk_results.min_stiffness_ratio_y > 0.0:
+        rows.append([
+            "最小楼层侧移刚度比 X / Y",
+            f"{yjk_results.min_stiffness_ratio_x:.4f} / {yjk_results.min_stiffness_ratio_y:.4f}",
+        ])
+    if yjk_results.min_stiff_weight_seismic_x > 0.0 or yjk_results.min_stiff_weight_wind_x > 0.0:
+        rows.append([
+            "最小刚重比（地震 X/Y | 风载 X/Y）",
+            f"{yjk_results.min_stiff_weight_seismic_x:.2f} / {yjk_results.min_stiff_weight_seismic_y:.2f} | "
+            f"{yjk_results.min_stiff_weight_wind_x:.2f} / {yjk_results.min_stiff_weight_wind_y:.2f}",
+        ])
+    return rows
+
+
+def _render_yjk_calc_section(yjk_results: YjkParsedResults | None) -> list[str]:
+    if yjk_results is None:
+        return []
+    lines: list[str] = [
+        "",
+        "### 2.6 YJK 文本计算书专项指标汇总（`wmass.out` / `wzq.out`）",
+        "",
+        "| 校核指标 | 计算结果 |",
+        "| :--- | :--- |",
+    ]
+    for k, v in yjk_summary_rows(yjk_results):
+        lines.append(f"| {_md_escape(k)} | {_md_escape(v)} |")
+
+    if yjk_results.floor_calc_rows:
+        lines.extend([
+            "",
+            "| 楼层 | 质量 (t) | 偏心率 Eex/Eey | 刚度比 Ratx/Raty | 地震剪力 Vx/Vy (kN) "
+            "| 剪重比 X/Y (%) | 地震刚重比 X/Y | 抗剪承载力比 X/Y |",
+            "| :---: | ---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        ])
+        for r in yjk_results.floor_calc_rows:
+            lines.append(
+                f"| {r.floor_no}F | {r.mass_t:.2f} | {r.eex:.4f}/{r.eey:.4f} | "
+                f"{r.ratx:.3f}/{r.raty:.3f} | {r.seismic_vx_kn:.2f}/{r.seismic_vy_kn:.2f} | "
+                f"{r.shear_weight_x_pct:.3f}/{r.shear_weight_y_pct:.3f} | "
+                f"{r.stiff_weight_seismic_x:.1f}/{r.stiff_weight_seismic_y:.1f} | "
+                f"{r.shear_cap_ratio_x:.2f}/{r.shear_cap_ratio_y:.2f} |"
+            )
+
+    if yjk_results.overturning_checks:
+        lines.extend([
+            "",
+            "| 整体抗倾覆工况 | 抗倾覆力矩 Mr (kN·m) | 倾覆力矩 Mov (kN·m) | 比值 Mr/Mov | 零应力区 (%) |",
+            "| :--- | ---: | ---: | ---: | ---: |",
+        ])
+        for o in yjk_results.overturning_checks:
+            lines.append(
+                f"| {_md_escape(o.case_label)} | {o.mr_knm:.1f} | {o.mov_knm:.1f} "
+                f"| {o.ratio:.2f} | {o.zero_stress_pct:.2f} |"
+            )
     return lines
 
 
@@ -542,6 +633,7 @@ def build_markdown_report(
     jgj7_report: Jgj7ComparisonReport | None = None,
     title: str = "",
     run_manifest: RunManifest | None = None,
+    yjk_results: YjkParsedResults | None = None,
 ) -> Path:
     """Generate a Chinese Markdown (.md) structural engineering calculation book."""
     out = Path(output_path)
@@ -566,6 +658,7 @@ def build_markdown_report(
     lines.extend(_render_overview_section(model, code_report))
     lines.append("")
     lines.extend(_render_global_section(model, code_report))
+    lines.extend(_render_yjk_calc_section(yjk_results))
     lines.append("")
     lines.extend(_render_member_checks_section(code_report))
     lines.append("")

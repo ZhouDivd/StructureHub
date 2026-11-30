@@ -32,6 +32,8 @@ class SolveActionsMixin:
             return []
         names = (
             "etabs_solve_btn",
+            "yjk_solve_btn",
+            "yjk_export_btn",
             "handoff_btn",
             "abaqus_run_btn",
             "report_btn",
@@ -118,6 +120,42 @@ class SolveActionsMixin:
             self.log_message(f"ETABS analysis failed: {error}")
 
         self._launch_background_task("ETABS analysis", _task, _done, _failed)
+
+    def _on_run_yjk_clicked(self) -> None:
+        try:
+            usm_in = self._ensure_saved_usm_path()
+        except Exception as exc:
+            self.log_message(f"YJK solve aborted: {exc}")
+            return
+        usm_out = usm_in.with_name(f"{usm_in.stem}_yjk_results.usm")
+        pre_params = getattr(self, "_yjk_preprocess_params", None)
+
+        def _task(token: Any) -> tuple[Path, Any]:
+            from structai.yjk import YjkRunner
+
+            token.raise_if_cancelled()
+            _, summary = YjkRunner().run(
+                usm_in,
+                usm_out,
+                preprocess_params=pre_params,
+            )
+            token.raise_if_cancelled()
+            return usm_out, summary
+
+        def _done(payload: tuple[Path, Any]) -> None:
+            out_path, summary = payload
+            self.load_model(load_usm(out_path), path=out_path)
+            self.log_message(
+                f"YJK 8.1 solve completed -> {out_path} "
+                f"(mass={summary.total_mass_t:.1f}t, "
+                f"ratio={summary.torsion_period_ratio:.3f}, "
+                f"design={summary.concrete_design_count})"
+            )
+
+        def _failed(error: str) -> None:
+            self.log_message(f"YJK 8.1 analysis failed: {error}")
+
+        self._launch_background_task("YJK 8.1 analysis", _task, _done, _failed)
 
     def _on_handoff_clicked(self) -> None:
         if self._model is None:

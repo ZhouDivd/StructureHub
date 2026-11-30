@@ -13,7 +13,7 @@ from docx.oxml.ns import nsdecls, qn
 from docx.shared import Inches, Pt, RGBColor
 
 from structai.abaqus.jgj7 import Jgj7ComparisonReport
-from structai.codes.models import CheckStatus, CodeCheckReport
+from structai.codes.models import CheckStatus, CodeCheckReport, StructureSystem
 from structai.report.markdown_report import (
     DEFLECTION_KEY_LABELS_ZH,
     LOAD_TYPE_LABELS_ZH,
@@ -30,9 +30,11 @@ from structai.report.markdown_report import (
     status_counts,
     top_rc_checks,
     top_steel_checks,
+    yjk_summary_rows,
 )
 from structai.run_manifest import RunManifest, manifest_table_rows
 from structai.usm import UsmModel
+from structai.yjk.out_parser import YjkParsedResults
 
 _FONT_NAME = "微软雅黑"
 _NAVY_HEX = "1e3a5f"
@@ -539,7 +541,12 @@ def _add_global_section(doc: Document, model: UsmModel, code_report: CodeCheckRe
             status_cols={6},
         )
     else:
-        _add_styled_paragraph(doc, "无层间位移角校核数据。", color=_TEXT_MUTED)
+        msg = (
+            "本模型为空间结构体系，无楼层概念，不适用弹性层间位移角校核（改按 JGJ 7 竖向挠度限值控制）。"
+            if gs.structure_system == StructureSystem.SPACE_GRID
+            else "无层间位移角校核数据。"
+        )
+        _add_styled_paragraph(doc, msg, color=_TEXT_MUTED)
 
     doc.add_heading("2.4 扭转位移比校核（GB 50011 第 3.4.3 条）", level=2)
     if gs.disp_ratio_checks:
@@ -566,7 +573,12 @@ def _add_global_section(doc: Document, model: UsmModel, code_report: CodeCheckRe
             status_cols={7},
         )
     else:
-        _add_styled_paragraph(doc, "无扭转位移比校核数据。", color=_TEXT_MUTED)
+        msg = (
+            "本模型为空间结构体系，无楼层概念，不适用楼层扭转位移比校核。"
+            if gs.structure_system == StructureSystem.SPACE_GRID
+            else "无扭转位移比校核数据。"
+        )
+        _add_styled_paragraph(doc, msg, color=_TEXT_MUTED)
 
     doc.add_heading("2.5 网架/空间结构竖向挠度校核（JGJ 7）", level=2)
     if gs.deflection_check_mm is not None:
@@ -580,6 +592,67 @@ def _add_global_section(doc: Document, model: UsmModel, code_report: CodeCheckRe
         _add_styled_table(doc, ["校核指标", "结果数值"], defl_rows, font_size_pt=9.0, status_cols={1})
     else:
         _add_styled_paragraph(doc, "当前结构体系无网架竖向挠度专项校核记录。", color=_TEXT_MUTED)
+
+
+def _add_yjk_calc_section(doc: Document, yjk_results: YjkParsedResults | None) -> None:
+    if yjk_results is None:
+        return
+    doc.add_heading("2.6 YJK 文本计算书专项指标汇总（wmass.out / wzq.out）", level=2)
+    _add_styled_table(
+        doc,
+        ["校核指标", "计算结果"],
+        yjk_summary_rows(yjk_results),
+        font_size_pt=8.5,
+    )
+    if yjk_results.floor_calc_rows:
+        floor_rows = [
+            [
+                f"{r.floor_no}F",
+                f"{r.mass_t:.2f}",
+                f"{r.eex:.4f}/{r.eey:.4f}",
+                f"{r.ratx:.3f}/{r.raty:.3f}",
+                f"{r.seismic_vx_kn:.2f}/{r.seismic_vy_kn:.2f}",
+                f"{r.shear_weight_x_pct:.3f}/{r.shear_weight_y_pct:.3f}",
+                f"{r.stiff_weight_seismic_x:.1f}/{r.stiff_weight_seismic_y:.1f}",
+                f"{r.shear_cap_ratio_x:.2f}/{r.shear_cap_ratio_y:.2f}",
+            ]
+            for r in yjk_results.floor_calc_rows
+        ]
+        _add_styled_table(
+            doc,
+            [
+                "楼层",
+                "质量 (t)",
+                "偏心率 Eex/Eey",
+                "刚度比 Ratx/Raty",
+                "地震剪力 Vx/Vy (kN)",
+                "剪重比 X/Y (%)",
+                "地震刚重比 X/Y",
+                "抗剪承载力比 X/Y",
+            ],
+            floor_rows,
+            font_size_pt=8.0,
+            center_align_cols={0, 2, 3, 4, 5, 6, 7},
+            right_align_cols={1},
+        )
+    if yjk_results.overturning_checks:
+        ot_rows = [
+            [
+                o.case_label,
+                f"{o.mr_knm:.1f}",
+                f"{o.mov_knm:.1f}",
+                f"{o.ratio:.2f}",
+                f"{o.zero_stress_pct:.2f}",
+            ]
+            for o in yjk_results.overturning_checks
+        ]
+        _add_styled_table(
+            doc,
+            ["整体抗倾覆工况", "抗倾覆力矩 Mr (kN·m)", "倾覆力矩 Mov (kN·m)", "比值 Mr/Mov", "零应力区 (%)"],
+            ot_rows,
+            font_size_pt=8.5,
+            right_align_cols={1, 2, 3, 4},
+        )
 
 
 def _add_member_checks_section(doc: Document, code_report: CodeCheckReport) -> None:
@@ -834,6 +907,7 @@ def build_docx_report(
     jgj7_report: Jgj7ComparisonReport | None = None,
     title: str = "",
     run_manifest: RunManifest | None = None,
+    yjk_results: YjkParsedResults | None = None,
 ) -> Path:
     """Generate a Chinese Word (.docx) structural engineering calculation book."""
     out = Path(output_path)
@@ -845,6 +919,7 @@ def build_docx_report(
     _add_title_banner(doc, model, code_report, resolved_title)
     _add_overview_section(doc, model)
     _add_global_section(doc, model, code_report)
+    _add_yjk_calc_section(doc, yjk_results)
     _add_member_checks_section(doc, code_report)
     _add_exceedances_section(doc, code_report)
     _add_jgj7_section(doc, jgj7_report)

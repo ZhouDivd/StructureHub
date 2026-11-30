@@ -49,11 +49,74 @@ internal static class EtabsModelBuilder
 
     private static void ConfigureStories(cSapModel sap, UsmModel model)
     {
-        var zLevels = model.Nodes
+        if (model.Nodes.Count == 0)
+        {
+            return;
+        }
+
+        if (!UsmStructureClassifier.HasStoryConcept(model))
+        {
+            double zMin = model.Nodes.Min(n => n.Xyz[2]);
+            double zMax = model.Nodes.Max(n => n.Xyz[2]);
+            var envNames = new[] { "SpaceStructure" };
+            var envHeights = new[] { Math.Max(zMax - zMin, 3.0) };
+            var envMaster = new[] { true };
+            var envSimilar = new[] { "None" };
+            var envSpliceAbove = new[] { false };
+            var envSpliceHeight = new[] { 0.0 };
+            var envColors = new[] { 0 };
+
+            EtabsProcessHelpers.CheckRet(
+                sap.Story.SetStories_2(
+                    zMin,
+                    1,
+                    ref envNames,
+                    ref envHeights,
+                    ref envMaster,
+                    ref envSimilar,
+                    ref envSpliceAbove,
+                    ref envSpliceHeight,
+                    ref envColors),
+                "Story.SetStories_2");
+            return;
+        }
+
+        var nodeMap = model.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        var anchorIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (UsmMember m in model.Members)
+        {
+            if (string.Equals(m.Role?.Trim(), "column", StringComparison.OrdinalIgnoreCase))
+            {
+                anchorIds.Add(m.INode);
+                anchorIds.Add(m.JNode);
+            }
+        }
+        foreach (UsmArea a in model.Areas)
+        {
+            if (string.Equals(a.Type?.Trim(), "wall", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(a.Type?.Trim(), "slab", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (string nid in a.NodeIds)
+                {
+                    anchorIds.Add(nid);
+                }
+            }
+        }
+
+        var anchorLevels = anchorIds
+            .Where(nodeMap.ContainsKey)
+            .Select(id => Math.Round(nodeMap[id].Xyz[2], 4))
+            .Distinct()
+            .OrderBy(z => z)
+            .ToList();
+
+        var allLevels = model.Nodes
             .Select(n => Math.Round(n.Xyz[2], 4))
             .Distinct()
             .OrderBy(z => z)
             .ToList();
+
+        var zLevels = (anchorLevels.Count >= 2 || allLevels.Count < 2) ? anchorLevels : allLevels;
 
         if (zLevels.Count < 2)
         {

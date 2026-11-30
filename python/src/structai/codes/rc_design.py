@@ -414,6 +414,55 @@ def check_rc_members_from_usm(
                 pure_tension=False,
             )
 
+        native_rc = (
+            model.results.concrete_design.get(member.id)
+            if model.results is not None
+            else None
+        )
+        if native_rc is not None and (
+            native_rc.as_col_cm2 > 0.0
+            or native_rc.as_top_cm2 > 0.0
+            or native_rc.as_bot_cm2 > 0.0
+        ):
+            a_s_mm = min(_COVER_CENTROID_MM, 0.15 * h_mm)
+            h0_mm = max(h_mm - a_s_mm, 0.5 * h_mm)
+            if member.role == "beam":
+                as_solver_mm2 = max(native_rc.as_top_cm2, native_rc.as_bot_cm2) * 100.0
+                denom_mm2 = max(b_mm * h0_mm, 1e-6)
+                max_pct = _MAX_BEAM_REBAR_PCT
+                solver_note = f"Solver As=T:{native_rc.as_top_cm2:.1f}/B:{native_rc.as_bot_cm2:.1f}cm2"
+            else:
+                as_solver_mm2 = native_rc.as_col_cm2 * 100.0
+                denom_mm2 = max(area_mm2, 1e-6)
+                max_pct = _MAX_COL_REBAR_PCT
+                solver_note = f"Solver As={native_rc.as_col_cm2:.2f}cm2"
+
+            as_ratio_pct = 100.0 * as_solver_mm2 / denom_mm2
+            gov = max(
+                best_check.governing_ratio,
+                float(native_rc.pmm_ratio),
+                as_ratio_pct / max_pct,
+            )
+            status = _status_from_ratio(gov)
+            if native_rc.warning_summary and any(
+                tok in native_rc.warning_summary for tok in ("超限", "FAIL", "ERROR")
+            ):
+                status = CheckStatus.FAIL
+            note_parts = [best_check.notes, solver_note]
+            if native_rc.warning_summary:
+                note_parts.append(native_rc.warning_summary)
+            best_check = best_check.model_copy(
+                update={
+                    "source": "solver_concrete_design",
+                    "governing_case": native_rc.governing_combo or best_check.governing_case,
+                    "as_req_mm2": as_solver_mm2 if as_solver_mm2 > 0.0 else best_check.as_req_mm2,
+                    "as_ratio_pct": as_ratio_pct if as_solver_mm2 > 0.0 else best_check.as_ratio_pct,
+                    "governing_ratio": gov,
+                    "status": status,
+                    "notes": "; ".join(p for p in note_parts if p),
+                }
+            )
+
         checks.append(best_check)
 
     return checks
