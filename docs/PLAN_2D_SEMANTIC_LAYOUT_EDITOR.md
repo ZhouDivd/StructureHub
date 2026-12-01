@@ -179,7 +179,8 @@ python/src/structai/viewer/layout2d/
 ├── tools_draw.py        # 柱/梁/墙/板/洞口/斜撑/轴网交互绘制状态机与快捷命令
 ├── canvas_widget.py     # GPU 加速 2D 正交画布、框选、捕捉光标、动态输入 HUD
 ├── panel.py             # 2D 布置容器（工具栏 + 底图图层面板 + 工作面切换器）
-└── dxf_export.py        # USM -> 提资用结构布置图 DXF 导出器
+├── underlay_detect.py   # 底图轴网/柱/墙启发式识别与跨内短跨次梁填充 (M4)
+└── dxf_export.py        # USM -> 提资用结构布置图 DXF 导出器 (M5)
 ```
 
 核心数据契约草案（与 `UsmModel` 解耦）：
@@ -215,7 +216,12 @@ class WorkingPlane:
 
 ---
 
-## 7. 当前执行顺序提醒
+## 7. 当前执行顺序与交付状态
 
-1. **当前最高优先级（进行中）**：打通 **YJK 全链路**（USM → `.ydb` 完整映射 → YJK 自动化前处理与计算调度 → 计算结果回传至 `UsmResults` → Viewer 3D 后处理云图 + GB 规范校核闭环）。
-2. **后续启动本计划**：YJK 全链路验收通过后，按 **M1 → M2 → M3 → M5 → M4**（可先做 M5 提资导出再做 M4 AI 识别，最快闭环实用价值）分迭代推进。
+1. **YJK 全链路**（USM → `.ydb` → 无头计算 → `.out` 解析 → Viewer 云图 + GB 规范校核）：**已完成**。
+2. **2D 语义结构布置工作台（按 M1 → M2 → M3 → M5 → M4 交付）**：
+   - **M1**：`underlay.py` + `spatial_index.py`（DXF / 矢量 PDF 底图解析、图层管理、两点校准、NumPy + 空间网格捕捉，`.dwg` 直读暂缓）— **已完成**
+   - **M2**：`working_plane.py` + `canvas_widget.py` + `panel.py` + 2D-3D 分屏联动（楼层/立面/Z 切片工作面、正交画布、框选、下层虚线叠加）— **已完成**
+   - **M3**：`topology_ops.py` + `tools_draw.py` + `editor.py`（轴网/梁/柱/撑/板/开洞/剪力墙绘制、`Auto-Split` 自动打断、垂直柱同步、CAD 修改命令与全栈撤销重做）— **已完成**
+   - **M5**：`dxf_export.py`（`AXIS / COL / WALL / BEAM / SLAB / DIM / TEXT` 标准分层提资 DXF 导出）— **已完成**
+   - **M4**：`underlay_detect.py` + `copilot/tools.py`（底图轴网/柱/墙识别预览、跨内次梁填充及 5 个 Copilot 工具集）— **已完成**

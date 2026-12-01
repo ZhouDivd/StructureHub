@@ -29,10 +29,11 @@ _VTU_SCALAR_ITEMS: tuple[tuple[str, str], ...] = (
 
 
 class DocumentViewportTabs(QWidget):
-    """Tabbed central viewport supporting Global 3D, Abaqus VTU, Results Table, and split compare."""
+    """Tabbed central viewport with Global 3D, Abaqus VTU, Results Table, 2D Layout, and split views."""
 
     activeTabChanged = Signal(int)
     splitCompareToggled = Signal(bool)
+    layout2dSplitToggled = Signal(bool)
     backToGlobalRequested = Signal()
 
     def __init__(
@@ -40,6 +41,7 @@ class DocumentViewportTabs(QWidget):
         *,
         global_widget: QWidget,
         results_table_widget: QWidget,
+        layout2d_widget: QWidget | None = None,
         headless: bool = False,
         parent: QWidget | None = None,
     ) -> None:
@@ -47,6 +49,8 @@ class DocumentViewportTabs(QWidget):
         self.setObjectName("DocumentViewportTabs")
         self._headless = headless
         self._split_active = False
+        self._layout2d_split_active = False
+        self._global_widget = global_widget
 
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
@@ -135,6 +139,16 @@ class DocumentViewportTabs(QWidget):
         self.results_page = results_table_widget
         self.tab_widget.addTab(results_table_widget, "结果数据表")
 
+        # Tab 3: 2D Semantic Structural Layout Editor
+        self._layout2d_host = QWidget(self.tab_widget)
+        self._layout2d_host_layout = QVBoxLayout(self._layout2d_host)
+        self._layout2d_host_layout.setContentsMargins(0, 0, 0, 0)
+        self._layout2d_host_layout.setSpacing(0)
+        self.layout2d_widget = layout2d_widget
+        if layout2d_widget is not None:
+            self._layout2d_host_layout.addWidget(layout2d_widget)
+        self.tab_widget.addTab(self._layout2d_host, "2D 布置")
+
     def _on_split_btn_toggled(self, checked: bool) -> None:
         self.set_global_vtu_split(checked)
         self.splitCompareToggled.emit(checked)
@@ -159,13 +173,26 @@ class DocumentViewportTabs(QWidget):
         """Switch to the Results Data Table tab."""
         self.set_current_index(2)
 
+    def show_layout2d_tab(self) -> None:
+        """Switch to the 2D Semantic Layout tab (or Global split view if active)."""
+        if self._layout2d_split_active:
+            self.set_current_index(0)
+        else:
+            self.set_current_index(3)
+
     def is_split_active(self) -> bool:
         """Return whether Global 3D + Abaqus VTU side-by-side split is active."""
         return self._split_active
 
+    def is_layout2d_split_active(self) -> bool:
+        """Return whether 2D Layout (left) + Global 3D (right) side-by-side split is active."""
+        return self._layout2d_split_active
+
     def set_global_vtu_split(self, enabled: bool) -> None:
         """Toggle side-by-side Global 3D (left) and Abaqus VTU (right) comparison."""
         enabled = bool(enabled)
+        if enabled and self._layout2d_split_active:
+            self.set_layout2d_split(False)
         self._split_active = enabled
         with QSignalBlocker(self.vtu_split_btn):
             self.vtu_split_btn.setChecked(enabled)
@@ -183,6 +210,31 @@ class DocumentViewportTabs(QWidget):
             if self._vtu_host_layout.indexOf(self.vtu_canvas_frame) == -1:
                 self._vtu_host_layout.addWidget(self.vtu_canvas_frame)
             self.vtu_canvas_frame.show()
+
+    def set_layout2d_split(self, enabled: bool) -> None:
+        """Toggle side-by-side 2D Layout (left) and Global 3D (right) linked view."""
+        if self.layout2d_widget is None:
+            return
+        enabled = bool(enabled)
+        if enabled and self._split_active:
+            self.set_global_vtu_split(False)
+        self._layout2d_split_active = enabled
+
+        if enabled:
+            self._layout2d_host_layout.removeWidget(self.layout2d_widget)
+            if self.global_splitter.indexOf(self.layout2d_widget) == -1:
+                self.global_splitter.insertWidget(0, self.layout2d_widget)
+            self.layout2d_widget.show()
+            self.global_splitter.setSizes([580, 520])
+            self.set_current_index(0)
+        else:
+            if self.global_splitter.indexOf(self.layout2d_widget) != -1:
+                self.layout2d_widget.setParent(self._layout2d_host)
+            if self._layout2d_host_layout.indexOf(self.layout2d_widget) == -1:
+                self._layout2d_host_layout.addWidget(self.layout2d_widget)
+            self.layout2d_widget.show()
+            self.set_current_index(3)
+        self.layout2dSplitToggled.emit(enabled)
 
     def set_vtu_loaded(self, vtu_name: str | None) -> None:
         """Update the VTU sub-bar label with the loaded file name or default text."""

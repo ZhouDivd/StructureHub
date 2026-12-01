@@ -81,9 +81,7 @@ def _make_frame_model(*, with_results: bool = True) -> UsmModel:
         results = UsmResults(
             modal=[ModalResult(mode=1, period_s=0.45, frequency_hz=2.22)],
             base_reactions={"DEAD": ReactionResult(fx=0.0, fy=0.0, fz=120.0, mx=0.0, my=0.0, mz=0.0)},
-            story_drifts={
-                "WIND_X": [StoryDriftResult(story="Story1", direction="X", drift=0.001, z=3.6)]
-            },
+            story_drifts={"WIND_X": [StoryDriftResult(story="Story1", direction="X", drift=0.001, z=3.6)]},
             node_displacements={
                 "WIND_X": {
                     "N3": DisplacementResult(u1=0.012, u2=0.0, u3=-0.001, r1=0.0, r2=0.0, r3=0.0),
@@ -129,7 +127,9 @@ def _make_frame_model(*, with_results: bool = True) -> UsmModel:
         nodes=nodes,
         members=members,
         load_patterns=[LoadPattern(id="DEAD", type="dead", self_weight_factor=1.0)],
-        loads=Loads(line=[LineLoad(member_id="B1", pattern="DEAD", direction="global_z", val_i=-10.0, val_j=-10.0)]),
+        loads=Loads(
+            line=[LineLoad(member_id="B1", pattern="DEAD", direction="global_z", val_i=-10.0, val_j=-10.0)]
+        ),
         results=results,
     )
 
@@ -312,7 +312,9 @@ def test_ipc_actions_reload_model_preserves_camera(tmp_path: Path) -> None:
             self.plotter = _DummyPlotter(cam=("pos0", "foc0", "up0"))
             self.calls: list[tuple[UsmModel, str, bool]] = []
 
-        def load_model(self, model: UsmModel, path: str | Path | None = None, *, reset_filter: bool = True) -> None:
+        def load_model(
+            self, model: UsmModel, path: str | Path | None = None, *, reset_filter: bool = True
+        ) -> None:
             self.calls.append((model, str(path), reset_filter))
             self.plotter.camera_position = ("reset_pos", "reset_foc", "reset_up")
 
@@ -447,7 +449,7 @@ def test_tools_module_has_zero_pyside6_imports() -> None:
 def test_registry_contains_16_tools_and_openai_schemas() -> None:
     reg: ToolRegistry = build_default_registry()
     specs = reg.list_specs()
-    assert len(specs) == 19
+    assert len(specs) == 24
     names = {s.name for s in specs}
     assert names == {
         "get_model_summary",
@@ -469,9 +471,14 @@ def test_registry_contains_16_tools_and_openai_schemas() -> None:
         "rhino_get_context",
         "rhino_run_python",
         "rhino_export_usm",
+        "underlay_list_layers",
+        "underlay_detect_grids",
+        "underlay_detect_columns_walls",
+        "layout2d_apply_detected_candidates",
+        "layout2d_infill_secondary_beams",
     }
     openai_tools = reg.to_openai_tools()
-    assert len(openai_tools) == 19
+    assert len(openai_tools) == 24
     assert all(t["type"] == "function" and "name" in t["function"] for t in openai_tools)
 
 
@@ -506,7 +513,9 @@ def test_copilot_read_tools() -> None:
     assert res_code.data["counts"]["steel_total"] == 3
     assert any(chip["label"] == "高亮超限/最不利构件" for chip in res_code.action_chips)
 
-    res_focus = reg.execute("focus_viewport", host, {"mode": "deformed", "member_ids": ["B1"], "isolate": True})
+    res_focus = reg.execute(
+        "focus_viewport", host, {"mode": "deformed", "member_ids": ["B1"], "isolate": True}
+    )
     assert res_focus.ok is True
     assert host.focus_calls[-1]["member_ids"] == ["B1"]
 

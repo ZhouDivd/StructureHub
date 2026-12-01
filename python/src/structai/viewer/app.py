@@ -122,21 +122,13 @@ class StructAIViewerWindow(
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self._headless = (
-            headless_test or os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen"
-        )
+        self._headless = headless_test or os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen"
         self._model: UsmModel | None = None
         self._model_path: Path | None = Path(model_path) if model_path is not None else None
         self._options = (
-            initial_options.model_copy(deep=True)
-            if initial_options is not None
-            else DisplayOptions()
+            initial_options.model_copy(deep=True) if initial_options is not None else DisplayOptions()
         )
-        self._filter = (
-            initial_filter.model_copy(deep=True)
-            if initial_filter is not None
-            else ViewerFilter()
-        )
+        self._filter = initial_filter.model_copy(deep=True) if initial_filter is not None else ViewerFilter()
         self._scene: SceneBuildResult | None = None
         self._last_pick: PickEvent | None = None
         self._story_elevations: list[tuple[str, float]] = []
@@ -204,9 +196,7 @@ class StructAIViewerWindow(
         if not self.restore_layout_state():
             self._fit_window_to_screen()
         self._tasks.busyChanged.connect(self._on_task_busy_changed)
-        self._tasks.taskFailed.connect(
-            lambda label, err: self.log_message(f"{label} failed: {err}")
-        )
+        self._tasks.taskFailed.connect(lambda label, err: self.log_message(f"{label} failed: {err}"))
         self._tasks.taskCancelled.connect(lambda label: self.log_message(f"{label} cancelled"))
         self._tasks.taskRejected.connect(
             lambda label: self.log_message(f"{label} 未启动：已有后台任务在运行")
@@ -230,7 +220,6 @@ class StructAIViewerWindow(
     # ------------------------------------------------------------------
     # UI Construction
     # ------------------------------------------------------------------
-
 
     def log_message(self, message: str) -> None:
         """Append a status message to the bottom console drawer and status bar."""
@@ -281,6 +270,8 @@ class StructAIViewerWindow(
             self.plan_elev_panel.sync_from_model(model)
         if hasattr(self, "results_table_panel"):
             self.results_table_panel.populate(model, self._options.case_name)
+        if hasattr(self, "layout2d_panel"):
+            self.layout2d_panel.sync_from_model(model, self.edit_session, fit_view=True)
         if hasattr(self, "multi_viewport") and self.multi_viewport.layout_kind != "1x1":
             self.multi_viewport.set_layout_kind(
                 self.multi_viewport.layout_kind, model, self._options, self._filter
@@ -394,9 +385,17 @@ class StructAIViewerWindow(
         target_mode = ViewerMode(mode)
         if target_mode != ViewerMode.MODEL:
             self._try_autoload_sibling_results()
-        if target_mode == ViewerMode.UTILIZATION and self._model is not None and self._model.results is not None:
+        if (
+            target_mode == ViewerMode.UTILIZATION
+            and self._model is not None
+            and self._model.results is not None
+        ):
             self._options.case_name = GOVERNING_CASE_KEY
-        elif target_mode != ViewerMode.UTILIZATION and self._options.case_name == GOVERNING_CASE_KEY and self._model is not None:
+        elif (
+            target_mode != ViewerMode.UTILIZATION
+            and self._options.case_name == GOVERNING_CASE_KEY
+            and self._model is not None
+        ):
             self._options.case_name = _safe_resolve_default_case(self._model, "")
         self._options.mode = target_mode
         self._sync_controls_from_options()
@@ -422,7 +421,11 @@ class StructAIViewerWindow(
             self._try_autoload_sibling_results()
             if self._model is not None and self._model.results is not None:
                 self._options.case_name = GOVERNING_CASE_KEY
-        elif self._options.mode != ViewerMode.UTILIZATION and self._options.case_name == GOVERNING_CASE_KEY and self._model is not None:
+        elif (
+            self._options.mode != ViewerMode.UTILIZATION
+            and self._options.case_name == GOVERNING_CASE_KEY
+            and self._model is not None
+        ):
             self._options.case_name = _safe_resolve_default_case(self._model, "")
         self._options.color_by = resolved
         if self._options.mode != ViewerMode.MODEL:
@@ -431,7 +434,6 @@ class StructAIViewerWindow(
         self._sync_controls_from_options()
         self._update_anim_bar_state()
         return self.refresh_scene()
-
 
     def set_force_component(self, comp: ForceComponent | str) -> SceneBuildResult | None:
         """Switch the active internal force component and refresh the scene."""
@@ -486,6 +488,10 @@ class StructAIViewerWindow(
         bg_hex = resolve_background_color(color)
         self._options.background_color = bg_hex
         self._apply_bg_theme(bg_hex)
+        if hasattr(self, "layout2d_panel"):
+            from structai.viewer.state import is_light_background
+
+            self.layout2d_panel.canvas.set_theme_dark(not is_light_background(bg_hex))
         self._sync_bg_controls()
         try:
             self._apply_plotter_background(bg_hex)
@@ -556,11 +562,7 @@ class StructAIViewerWindow(
             )
 
         self._scene = scene
-        if (
-            scene is not None
-            and render_mod is not None
-            and hasattr(render_mod, "populate_plotter")
-        ):
+        if scene is not None and render_mod is not None and hasattr(render_mod, "populate_plotter"):
             _call_with_supported_kwargs(
                 render_mod.populate_plotter,
                 self.plotter,
@@ -575,7 +577,11 @@ class StructAIViewerWindow(
                 self._render_selection_highlights()
             elif self._selected_object is not None:
                 self._render_focus_highlight(*self._selected_object, move_camera=False)
-            if not self._headless and getattr(self._options, "show_orientation_widget", True) and self._orient_widget is None:
+            if (
+                not self._headless
+                and getattr(self._options, "show_orientation_widget", True)
+                and self._orient_widget is None
+            ):
                 try:
                     self._orient_widget = self.plotter.add_camera_orientation_widget()
                     rep = self._orient_widget.GetRepresentation()
@@ -610,7 +616,6 @@ class StructAIViewerWindow(
             return
         super().keyPressEvent(event)
 
-
     def handle_pick_event(self, event: PickEvent, *, multi: bool = False) -> None:
         """Update the Inspector dock, selection set, and status bar from a ``PickEvent``."""
         self._last_pick = event
@@ -641,6 +646,8 @@ class StructAIViewerWindow(
         if hasattr(self, "results_table_panel"):
             mids = [oid for otype, oid in self._selected_objects if otype == "member"]
             self.results_table_panel.select_members(mids)
+        if hasattr(self, "layout2d_panel"):
+            self.layout2d_panel.set_selected_items(self._selected_objects)
         if event.object_type == "node" and event.object_id and hasattr(self, "workbench_panel"):
             wp = self.workbench_panel
             node = (
@@ -706,9 +713,7 @@ class StructAIViewerWindow(
         if self._ipc_bridge is not None:
             ipc_mod = _import_optional("structai.viewer.ipc")
             if ipc_mod is not None and hasattr(ipc_mod, "ViewerEvent"):
-                self._publish_ipc_event(
-                    ipc_mod.ViewerEvent(event_type="pick", payload=event.model_dump())
-                )
+                self._publish_ipc_event(ipc_mod.ViewerEvent(event_type="pick", payload=event.model_dump()))
         if getattr(self, "_copilot_controller", None) is not None:
             self._copilot_controller.get_context_snapshot()
 
@@ -952,6 +957,32 @@ class _ViewerCopilotHost:
         resolved = Path(path)
         loaded = load_usm(resolved)
         self._win.load_model(loaded, path=resolved, reset_filter=True)
+
+    def get_underlay(self) -> Any | None:
+        panel = getattr(self._win, "layout2d_panel", None)
+        return getattr(panel, "_underlay", None) if panel is not None else None
+
+    def get_layout2d_plane(self) -> Any | None:
+        panel = getattr(self._win, "layout2d_panel", None)
+        return getattr(panel, "_active_plane", None) if panel is not None else None
+
+    def get_layout2d_candidates(self) -> Any | None:
+        panel = getattr(self._win, "layout2d_panel", None)
+        return getattr(panel, "_candidate_proposal", None) if panel is not None else None
+
+    def set_layout2d_candidates(self, proposal: Any | None) -> None:
+        panel = getattr(self._win, "layout2d_panel", None)
+        if panel is None:
+            return
+        panel._candidate_proposal = proposal
+        if hasattr(panel, "canvas"):
+            panel.canvas.set_candidate_proposal(proposal)
+        if proposal is None:
+            panel.prompt_label.setText("已清除候选构件预览")
+        else:
+            panel.prompt_label.setText(
+                f"AI 已识别候选构件：{len(proposal.columns)} 根柱, {len(proposal.walls)} 段墙（青色虚线预览）"
+            )
 
 
 def _apply_windows_app_user_model_id() -> None:

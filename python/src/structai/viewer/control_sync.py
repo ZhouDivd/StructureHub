@@ -534,6 +534,8 @@ class ControlSyncMixin:
             self.plan_elev_panel.sync_from_model(self._model)
         if hasattr(self, "results_table_panel"):
             self.results_table_panel.populate(self._model, self._options.case_name)
+        if hasattr(self, "layout2d_panel"):
+            self.layout2d_panel.sync_from_model(self._model, self.edit_session, fit_view=False)
         self._sync_filter_widgets()
         self._sync_controls_from_options()
         self._update_window_title()

@@ -17,6 +17,7 @@ from structai.usm import (
     LineLoad,
     LoadPattern,
     LocalAxes,
+    Material,
     Member,
     Node,
     PointLoad,
@@ -279,26 +280,34 @@ class _DeleteMembersEdit(_Edit):
 
 @dataclass
 class _GeometryPatchEdit(_Edit):
-    """Incremental patch for node/member geometry edits (move, add, split, delete)."""
+    """Incremental patch for node/member/area geometry edits (move, add, split, delete)."""
 
     node_swaps: list[tuple[int, Node, Node]] = field(default_factory=list)
     member_swaps: list[tuple[int, Member, Member]] = field(default_factory=list)
+    area_swaps: list[tuple[int, Area, Area]] = field(default_factory=list)
     added_nodes: list[Node] = field(default_factory=list)
     removed_nodes: list[tuple[int, Node]] = field(default_factory=list)
     added_members: list[Member] = field(default_factory=list)
     removed_members: list[tuple[int, Member]] = field(default_factory=list)
+    added_areas: list[Area] = field(default_factory=list)
     removed_areas: list[tuple[int, Area]] = field(default_factory=list)
     removed_point_loads: list[tuple[int, PointLoad]] = field(default_factory=list)
     removed_line_loads: list[tuple[int, Any]] = field(default_factory=list)
     added_section: Section | None = None
+    added_sections: list[Section] = field(default_factory=list)
+    added_materials: list[Material] = field(default_factory=list)
 
     def apply(self, model: UsmModel) -> None:
+        model.materials.extend(self.added_materials)
         if self.added_section is not None:
             model.sections.append(self.added_section)
+        model.sections.extend(self.added_sections)
         for index, _old, new in self.node_swaps:
             model.nodes[index] = new
         for index, _old, new in self.member_swaps:
             model.members[index] = new
+        for index, _old, new in self.area_swaps:
+            model.areas[index] = new
         if self.removed_nodes:
             drop_n = {n.id for _i, n in self.removed_nodes}
             model.nodes = [n for n in model.nodes if n.id not in drop_n]
@@ -316,8 +325,12 @@ class _GeometryPatchEdit(_Edit):
             model.loads.line = [ll for ll in model.loads.line if id(ll) not in drop_ll]
         model.nodes.extend(self.added_nodes)
         model.members.extend(self.added_members)
+        model.areas.extend(self.added_areas)
 
     def revert(self, model: UsmModel) -> None:
+        if self.added_areas:
+            drop_a = {a.id for a in self.added_areas}
+            model.areas = [a for a in model.areas if a.id not in drop_a]
         if self.added_members:
             drop_m = {m.id for m in self.added_members}
             model.members = [m for m in model.members if m.id not in drop_m]
@@ -334,25 +347,37 @@ class _GeometryPatchEdit(_Edit):
             model.members.insert(min(index, len(model.members)), member)
         for index, node in sorted(self.removed_nodes, key=lambda item: item[0]):
             model.nodes.insert(min(index, len(model.nodes)), node)
+        for index, old, _new in self.area_swaps:
+            model.areas[index] = old
         for index, old, _new in self.member_swaps:
             model.members[index] = old
         for index, old, _new in self.node_swaps:
             model.nodes[index] = old
+        if self.added_sections:
+            drop_s = {s.id for s in self.added_sections}
+            model.sections = [s for s in model.sections if s.id not in drop_s]
         if self.added_section is not None:
             model.sections = [s for s in model.sections if s.id != self.added_section.id]
+        if self.added_materials:
+            drop_mat = {mt.id for mt in self.added_materials}
+            model.materials = [mt for mt in model.materials if mt.id not in drop_mat]
 
     @property
     def weight(self) -> int:
         return (
             len(self.node_swaps)
             + len(self.member_swaps)
+            + len(self.area_swaps)
             + len(self.added_nodes)
             + len(self.removed_nodes)
             + len(self.added_members)
             + len(self.removed_members)
+            + len(self.added_areas)
             + len(self.removed_areas)
             + len(self.removed_point_loads)
             + len(self.removed_line_loads)
+            + len(self.added_sections)
+            + len(self.added_materials)
             + (1 if self.added_section is not None else 0)
         )
 
@@ -982,6 +1007,44 @@ class ModelEditSession:
     # ------------------------------------------------------------------
     # Validation / persistence
     # ------------------------------------------------------------------
+    def commit_geometry_patch(
+        self,
+        *,
+        label: str,
+        node_swaps: list[tuple[int, Node, Node]] | None = None,
+        member_swaps: list[tuple[int, Member, Member]] | None = None,
+        area_swaps: list[tuple[int, Area, Area]] | None = None,
+        added_nodes: list[Node] | None = None,
+        removed_nodes: list[tuple[int, Node]] | None = None,
+        added_members: list[Member] | None = None,
+        removed_members: list[tuple[int, Member]] | None = None,
+        added_areas: list[Area] | None = None,
+        removed_areas: list[tuple[int, Area]] | None = None,
+        removed_point_loads: list[tuple[int, PointLoad]] | None = None,
+        removed_line_loads: list[tuple[int, Any]] | None = None,
+        added_sections: list[Section] | None = None,
+        added_materials: list[Material] | None = None,
+    ) -> None:
+        """Record an atomic geometry patch into the Undo/Redo stack."""
+        self._record(
+            _GeometryPatchEdit(
+                label=label,
+                node_swaps=list(node_swaps or []),
+                member_swaps=list(member_swaps or []),
+                area_swaps=list(area_swaps or []),
+                added_nodes=list(added_nodes or []),
+                removed_nodes=list(removed_nodes or []),
+                added_members=list(added_members or []),
+                removed_members=list(removed_members or []),
+                added_areas=list(added_areas or []),
+                removed_areas=list(removed_areas or []),
+                removed_point_loads=list(removed_point_loads or []),
+                removed_line_loads=list(removed_line_loads or []),
+                added_sections=list(added_sections or []),
+                added_materials=list(added_materials or []),
+            )
+        )
+
     def validate(self) -> list[str]:
         """Run full schema and topology consistency checks on the edited model."""
         return validate_usm(self.model)

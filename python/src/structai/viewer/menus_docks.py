@@ -330,9 +330,23 @@ class MenusDocksMixin:
         self.results_table_panel.memberSelected.connect(self._on_results_table_member_selected)
         self.results_table_panel.membersSelected.connect(self._on_results_table_members_selected)
 
+        from structai.viewer.layout2d import Layout2DPanel
+
+        self.layout2d_panel = Layout2DPanel(
+            ensure_session=self._ensure_layout2d_edit_session,
+            parent=center_col,
+        )
+        self.layout2d_panel.split2d3dToggled.connect(self._on_layout2d_split_toggled)
+        self.layout2d_panel.modelMutated.connect(self._on_layout2d_model_mutated)
+        self.layout2d_panel.selectionCommitted.connect(self._on_layout2d_selection_committed)
+        self.layout2d_panel.undoRequested.connect(self.undo_edit)
+        self.layout2d_panel.redoRequested.connect(self.redo_edit)
+        self.layout2d_panel.deleteRequested.connect(self._on_layout2d_delete_requested)
+
         self.doc_tabs = DocumentViewportTabs(
             global_widget=self.viewport_stack,
             results_table_widget=self.results_table_panel,
+            layout2d_widget=self.layout2d_panel,
             headless=self._headless,
             parent=center_col,
         )
@@ -650,6 +664,8 @@ class MenusDocksMixin:
     def _on_header_workflow_selected(self, key: str) -> None:
         if key == "modeling":
             self.set_workspace(WorkspacePreset.MODELING)
+            if hasattr(self, "doc_tabs"):
+                self.doc_tabs.show_layout2d_tab()
         elif key == "analysis":
             self.set_workspace(WorkspacePreset.ANALYSIS)
         elif key == "results":
@@ -716,6 +732,51 @@ class MenusDocksMixin:
                 self.doc_tabs.show_vtu_tab()
         elif node_key == "code_check":
             self._open_rail_page("solve", drawer_open=True)
+
+    def _ensure_layout2d_edit_session(self) -> Any:
+        if self.edit_session is not None:
+            return self.edit_session
+        from structai.viewer.editor import ModelEditSession
+        from structai.viewer.layout2d import make_blank_usm_model
+
+        blank = self._model if self._model is not None else make_blank_usm_model()
+        self.edit_session = ModelEditSession(blank)
+        self._model = self.edit_session.model
+        return self.edit_session
+
+    def _on_layout2d_model_mutated(self, note: str) -> None:
+        self._sync_after_model_edit(note)
+
+    def _on_layout2d_selection_committed(self, items: list[Any]) -> None:
+        cleaned = [(str(t), str(oid)) for t, oid in items if oid]
+        self._selected_objects = list(cleaned)
+        self._selected_object = cleaned[-1] if cleaned else None
+        if hasattr(self, "_update_selection_badge"):
+            self._update_selection_badge()
+        if hasattr(self, "results_table_panel"):
+            mids = [oid for otype, oid in cleaned if otype == "member"]
+            self.results_table_panel.select_members(mids)
+        if cleaned and hasattr(self, "_render_focus_highlight"):
+            last_type, last_id = cleaned[-1]
+            self._render_focus_highlight(last_type, last_id, move_camera=False)
+        elif hasattr(self, "refresh_scene"):
+            self.refresh_scene(reset_camera=False)
+
+    def _on_layout2d_delete_requested(self) -> None:
+        mids = self._selected_member_ids()
+        nids = self._selected_node_ids()
+        if mids:
+            self.delete_selected_members(member_ids=mids)
+        elif nids:
+            self.delete_selected_nodes(node_ids=nids)
+
+    def _on_layout2d_split_toggled(self, enabled: bool) -> None:
+        if hasattr(self, "doc_tabs"):
+            self.doc_tabs.set_layout2d_split(enabled)
+        if hasattr(self, "viewport_hud"):
+            self.viewport_hud.reposition_in_host()
+        if hasattr(self, "_reposition_overlays"):
+            self._reposition_overlays()
 
     def _on_document_tab_changed(self, _index: int) -> None:
         self._reposition_overlays()

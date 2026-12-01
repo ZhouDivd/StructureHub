@@ -250,9 +250,7 @@ def _handle_query_members(host: CopilotHost, args: dict[str, Any]) -> ToolOutcom
         force_case = next(iter(model.results.member_forces.keys()))
 
     case_forces = (
-        model.results.member_forces.get(force_case, {})
-        if (model.results is not None and force_case)
-        else {}
+        model.results.member_forces.get(force_case, {}) if (model.results is not None and force_case) else {}
     )
 
     matched: list[dict[str, Any]] = []
@@ -348,14 +346,18 @@ def _handle_query_results(host: CopilotHost, args: dict[str, Any]) -> ToolOutcom
             ]
 
         if kind in ("all", "reactions") and res.base_reactions:
-            rx_cases = [case_req] if (case_req and case_req in res.base_reactions) else list(res.base_reactions.keys())
-            data["reactions"] = {
-                cname: res.base_reactions[cname].model_dump() for cname in rx_cases[:top_k]
-            }
+            rx_cases = (
+                [case_req]
+                if (case_req and case_req in res.base_reactions)
+                else list(res.base_reactions.keys())
+            )
+            data["reactions"] = {cname: res.base_reactions[cname].model_dump() for cname in rx_cases[:top_k]}
 
         if kind in ("all", "deflection") and res.node_displacements:
             disp_cases = (
-                [case_req] if (case_req and case_req in res.node_displacements) else list(res.node_displacements.keys())
+                [case_req]
+                if (case_req and case_req in res.node_displacements)
+                else list(res.node_displacements.keys())
             )
             disp_rows: list[dict[str, Any]] = []
             for cname in disp_cases:
@@ -375,7 +377,9 @@ def _handle_query_results(host: CopilotHost, args: dict[str, Any]) -> ToolOutcom
             data["deflection"] = disp_rows[:top_k]
 
         if kind in ("all", "forces") and res.member_forces:
-            f_cases = [case_req] if (case_req and case_req in res.member_forces) else list(res.member_forces.keys())
+            f_cases = (
+                [case_req] if (case_req and case_req in res.member_forces) else list(res.member_forces.keys())
+            )
             force_rows: list[dict[str, Any]] = []
             for cname in f_cases:
                 for mid, mf in res.member_forces[cname].items():
@@ -470,9 +474,7 @@ def _handle_validate_usm(host: CopilotHost, _args: dict[str, Any]) -> ToolOutcom
     issues = validate_usm(model)
     valid = len(issues) == 0
     summary = (
-        "USM validation passed (0 issues)."
-        if valid
-        else f"USM validation found {len(issues)} issue(s)."
+        "USM validation passed (0 issues)." if valid else f"USM validation found {len(issues)} issue(s)."
     )
     return ToolOutcome(
         ok=True,
@@ -495,10 +497,7 @@ def _handle_run_gb_code_check(host: CopilotHost, args: dict[str, Any]) -> ToolOu
         if c.status in (CheckStatus.FAIL, CheckStatus.WARN)
     ]
     if not flagged and all_checks:
-        flagged = [
-            c.member_id
-            for c in sorted(all_checks, key=lambda x: x.governing_ratio, reverse=True)[:5]
-        ]
+        flagged = [c.member_id for c in sorted(all_checks, key=lambda x: x.governing_ratio, reverse=True)[:5]]
 
     chips: list[dict[str, Any]] = []
     if flagged:
@@ -552,9 +551,7 @@ def _handle_edit_member_releases(host: CopilotHost, args: dict[str, Any]) -> Too
     preset = str(args["preset"]).strip().upper() if args.get("preset") else None
     if preset is not None:
         if preset not in RELEASE_PRESETS:
-            raise ValueError(
-                f"Unknown release preset '{preset}'. Expected one of {sorted(RELEASE_PRESETS)}."
-            )
+            raise ValueError(f"Unknown release preset '{preset}'. Expected one of {sorted(RELEASE_PRESETS)}.")
         ri, rj = RELEASE_PRESETS[preset]
     else:
         ri = args.get("releases_i")
@@ -749,9 +746,7 @@ def _handle_run_modeling_script(host: CopilotHost, args: dict[str, Any]) -> Tool
     host.notify_model_edited(description, full_rebuild=True)
     return ToolOutcome(
         ok=True,
-        summary=(
-            f"{description}: {res.summary['nodes']} nodes, {res.summary['members']} members."
-        ),
+        summary=(f"{description}: {res.summary['nodes']} nodes, {res.summary['members']} members."),
         data={
             "summary": res.summary,
             "stdout": res.stdout,
@@ -889,7 +884,253 @@ def _handle_rhino_export_usm(host: CopilotHost, args: dict[str, Any]) -> ToolOut
 
 
 # ----------------------------------------------------------------------
-# Registry builder (19 allow-listed tools: 16 USM + 3 Rhino 9 MCP)
+# 2D Underlay & Layout2D Copilot handlers (20-24)
+# ----------------------------------------------------------------------
+def _require_underlay(host: CopilotHost) -> Any:
+    getter = getattr(host, "get_underlay", None)
+    ul = getter() if callable(getter) else None
+    if ul is None:
+        raise ValueError("No DXF/PDF underlay is currently loaded in the 2D Layout view.")
+    return ul
+
+
+def _resolve_working_plane(host: CopilotHost, model: UsmModel, story_z_m: float | None = None) -> Any:
+    from structai.viewer.layout2d.working_plane import WorkingPlane, build_working_planes
+
+    planes = build_working_planes(model)
+    if story_z_m is not None:
+        target_z = float(story_z_m)
+        for p in planes:
+            if p.kind in ("story_plan", "z_cut") and abs(p.z_top_m - target_z) <= 0.1:
+                return p
+        z_bot = round(max(0.0, target_z - 3.6) if target_z > 0.1 else target_z - 3.6, 4)
+        return WorkingPlane(
+            kind="story_plan",
+            name=f"Z={target_z:.2f}m",
+            origin_m=(0.0, 0.0, target_z),
+            z_bot_m=z_bot,
+            z_top_m=target_z,
+        )
+    getter = getattr(host, "get_layout2d_plane", None)
+    active = getter() if callable(getter) else None
+    if active is not None:
+        return active
+    return planes[0]
+
+
+def _handle_underlay_list_layers(host: CopilotHost, _args: dict[str, Any]) -> ToolOutcome:
+    ul = _require_underlay(host)
+    layer_list = [
+        {
+            "name": name,
+            "visible": bool(st.visible),
+            "dimmed": bool(st.dimmed),
+            "color": st.color,
+            "segment_count": int(st.segment_count),
+            "text_count": int(st.text_count),
+        }
+        for name, st in ul.layers.items()
+    ]
+    total_segs = sum(int(st.segment_count) for st in ul.layers.values())
+    total_texts = len(getattr(ul, "texts", []) or [])
+    return ToolOutcome(
+        ok=True,
+        summary=(
+            f"Underlay `{ul.source_path}` ({ul.source_format}): "
+            f"{len(layer_list)} layer(s), {total_segs} segment(s), {total_texts} text label(s)."
+        ),
+        data={
+            "source_path": str(ul.source_path),
+            "source_format": str(ul.source_format),
+            "unit_scale_to_m": float(ul.unit_scale_to_m),
+            "layers": layer_list,
+            "total_segments": total_segs,
+            "total_texts": total_texts,
+        },
+    )
+
+
+def _handle_underlay_detect_grids(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
+    from structai.viewer.layout2d.underlay_detect import detect_grids_from_underlay
+
+    ul = _require_underlay(host)
+    raw_layers = args.get("layers")
+    layers = [str(x) for x in raw_layers] if isinstance(raw_layers, list) and raw_layers else None
+    xs, ys = detect_grids_from_underlay(
+        ul,
+        layers=layers,
+        min_length_m=float(args.get("min_length_m", 2.0)),
+        angle_tol_deg=float(args.get("angle_tol_deg", 1.5)),
+    )
+    return ToolOutcome(
+        ok=True,
+        summary=f"Detected {len(xs)} X-grid(s) and {len(ys)} Y-grid(s) from underlay.",
+        data={"grid_xs_m": xs, "grid_ys_m": ys},
+    )
+
+
+def _handle_underlay_detect_columns_walls(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
+    from structai.viewer.layout2d.underlay_detect import detect_columns_and_walls_from_underlay
+
+    ul = _require_underlay(host)
+    col_layers = args.get("col_layers")
+    wall_layers = args.get("wall_layers")
+    proposal = detect_columns_and_walls_from_underlay(
+        ul,
+        col_layers=[str(x) for x in col_layers] if isinstance(col_layers, list) and col_layers else None,
+        wall_layers=[str(x) for x in wall_layers] if isinstance(wall_layers, list) and wall_layers else None,
+        min_col_size_m=float(args.get("min_col_size_m", args.get("min_col_dim_m", 0.20))),
+        max_col_size_m=float(args.get("max_col_size_m", args.get("max_col_dim_m", 2.20))),
+        min_wall_thick_m=float(args.get("min_wall_thick_m", 0.12)),
+        max_wall_thick_m=float(args.get("max_wall_thick_m", 0.65)),
+        min_wall_len_m=float(args.get("min_wall_len_m", 1.20)),
+    )
+    setter = getattr(host, "set_layout2d_candidates", None)
+    if callable(setter):
+        setter(proposal)
+    return ToolOutcome(
+        ok=True,
+        summary=(
+            f"Detected {len(proposal.columns)} column candidate(s) and {len(proposal.walls)} shear-wall "
+            "candidate(s) (previewed in cyan dashed lines on the 2D canvas; not yet committed)."
+        ),
+        data={
+            "grid_xs_m": proposal.grid_xs,
+            "grid_ys_m": proposal.grid_ys,
+            "columns": [
+                {
+                    "xy": [c.xy[0], c.xy[1]],
+                    "width_m": c.width_m,
+                    "depth_m": c.depth_m,
+                    "section_spec": c.section_spec,
+                    "layer": c.layer,
+                }
+                for c in proposal.columns
+            ],
+            "walls": [
+                {
+                    "p1_xy": [w.p1_xy[0], w.p1_xy[1]],
+                    "p2_xy": [w.p2_xy[0], w.p2_xy[1]],
+                    "thickness_m": w.thickness_m,
+                    "layer": w.layer,
+                }
+                for w in proposal.walls
+            ],
+        },
+    )
+
+
+def _handle_layout2d_apply_detected_candidates(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
+    from structai.viewer.layout2d.underlay_detect import (
+        apply_detected_candidates,
+        detect_columns_and_walls_from_underlay,
+    )
+
+    session = _require_session(host)
+    getter = getattr(host, "get_layout2d_candidates", None)
+    proposal = getter() if callable(getter) else None
+    if proposal is None:
+        ul_getter = getattr(host, "get_underlay", None)
+        ul = ul_getter() if callable(ul_getter) else None
+        if ul is None:
+            raise ValueError(
+                "No pending detected column/wall candidates and no underlay loaded. "
+                "Call underlay_detect_columns_walls first."
+            )
+        proposal = detect_columns_and_walls_from_underlay(ul)
+
+    story_z = args.get("story_z_m")
+    plane = _resolve_working_plane(
+        host,
+        session.model,
+        float(story_z) if story_z is not None else None,
+    )
+    res = apply_detected_candidates(
+        session,
+        plane,
+        proposal,
+        include_columns=bool(args.get("include_columns", True)),
+        include_walls=bool(args.get("include_walls", True)),
+        base_restraint=str(args.get("base_restraint", "FIXED")),
+    )
+    setter = getattr(host, "set_layout2d_candidates", None)
+    if callable(setter):
+        setter(None)
+    note = f"AI 底图识别写入 {len(res['columns'])} 根柱、{len(res['walls'])} 段剪力墙"
+    host.notify_model_edited(note, full_rebuild=False)
+    return ToolOutcome(
+        ok=True,
+        summary=(
+            f"Committed {len(res['columns'])} column(s) and {len(res['walls'])} shear wall(s) "
+            f"onto working plane `{plane.name}`."
+        ),
+        data={
+            "plane": plane.name,
+            "created_columns": res["columns"],
+            "created_walls": res["walls"],
+        },
+        undoable=True,
+    )
+
+
+def _handle_layout2d_infill_secondary_beams(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
+    from structai.viewer.layout2d.underlay_detect import auto_infill_secondary_beams_in_bay
+
+    session = _require_session(host)
+    story_z = args.get("story_z_m")
+    plane = _resolve_working_plane(
+        host,
+        session.model,
+        float(story_z) if story_z is not None else None,
+    )
+
+    poly_uv: list[tuple[float, float]] = []
+    raw_poly = args.get("bay_polygon_uv")
+    if isinstance(raw_poly, list) and len(raw_poly) >= 3:
+        poly_uv = [(float(pt[0]), float(pt[1])) for pt in raw_poly]
+    else:
+        area_id = args.get("area_id")
+        if not area_id:
+            selected_areas = [
+                obj_id for obj_type, obj_id in host.get_selection() if obj_type == "area" and obj_id
+            ]
+            area_id = selected_areas[0] if selected_areas else None
+        if area_id:
+            node_map = {n.id: n for n in session.model.nodes}
+            area = next((a for a in session.model.areas if a.id == str(area_id)), None)
+            if area is None:
+                raise ValueError(f"Area '{area_id}' not found in USM model.")
+            poly_uv = [plane.project_point(node_map[nid].xyz) for nid in area.node_ids if nid in node_map]
+
+    if len(poly_uv) < 3:
+        raise ValueError("Provide bay_polygon_uv (>=3 [u, v] vertices), area_id, or select a slab area.")
+
+    section_spec = str(args.get("section_spec", "H350x175x7x11"))
+    created = auto_infill_secondary_beams_in_bay(
+        session,
+        plane,
+        poly_uv,
+        max_spacing_m=float(args.get("max_spacing_m", 2.8)),
+        section_spec=section_spec,
+        pin_ends=bool(args.get("pin_ends", True)),
+        along_short_span=bool(args.get("along_short_span", True)),
+    )
+    host.notify_model_edited(f"自动布置 {len(created)} 段次梁 ({section_spec})", full_rebuild=False)
+    return ToolOutcome(
+        ok=True,
+        summary=f"Created {len(created)} secondary beam segment(s) ({section_spec}) in bay on `{plane.name}`.",
+        data={
+            "plane": plane.name,
+            "section_spec": section_spec,
+            "created_members": created,
+            "bay_polygon_uv": [[u, v] for u, v in poly_uv],
+        },
+        undoable=True,
+    )
+
+
+# ----------------------------------------------------------------------
+# Registry builder (24 allow-listed tools: 16 USM + 3 Rhino 9 + 5 Layout2D)
 # ----------------------------------------------------------------------
 def build_default_registry() -> ToolRegistry:
     """Build and return the default registry of allow-listed Copilot tools."""
@@ -1014,8 +1255,18 @@ def build_default_registry() -> ToolRegistry:
                 "properties": {
                     "member_ids": {"type": "array", "items": {"type": "string"}},
                     "preset": {"type": "string", "enum": ["FIXED_FIXED", "PIN_PIN", "PIN_I", "PIN_J"]},
-                    "releases_i": {"type": "array", "items": {"type": "boolean"}, "minItems": 6, "maxItems": 6},
-                    "releases_j": {"type": "array", "items": {"type": "boolean"}, "minItems": 6, "maxItems": 6},
+                    "releases_i": {
+                        "type": "array",
+                        "items": {"type": "boolean"},
+                        "minItems": 6,
+                        "maxItems": 6,
+                    },
+                    "releases_j": {
+                        "type": "array",
+                        "items": {"type": "boolean"},
+                        "minItems": 6,
+                        "maxItems": 6,
+                    },
                 },
             },
             risk_level="edit",
@@ -1047,7 +1298,12 @@ def build_default_registry() -> ToolRegistry:
                 "properties": {
                     "node_ids": {"type": "array", "items": {"type": "string"}},
                     "preset": {"type": "string", "enum": ["FIXED", "PINNED", "ROLLER_Z", "FREE"]},
-                    "restraint": {"type": "array", "items": {"type": "boolean"}, "minItems": 6, "maxItems": 6},
+                    "restraint": {
+                        "type": "array",
+                        "items": {"type": "boolean"},
+                        "minItems": 6,
+                        "maxItems": 6,
+                    },
                 },
             },
             risk_level="edit",
@@ -1204,6 +1460,113 @@ def build_default_registry() -> ToolRegistry:
             },
             risk_level="heavy",
             handler=_handle_rhino_export_usm,
+        )
+    )
+
+    # 20-24: 2D Underlay inspection & Copilot layout automation (M4)
+    reg.register(
+        ToolSpec(
+            name="underlay_list_layers",
+            description=(
+                "List CAD/PDF underlay layers, visibility/dimmed flags, colors, segment counts, "
+                "and text counts."
+            ),
+            parameters={"type": "object", "properties": {}, "additionalProperties": False},
+            risk_level="read",
+            handler=_handle_underlay_list_layers,
+        )
+    )
+    reg.register(
+        ToolSpec(
+            name="underlay_detect_grids",
+            description=(
+                "Detect orthogonal X and Y structural axis coordinates (m) from the loaded DXF/PDF underlay."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "layers": {"type": "array", "items": {"type": "string"}},
+                    "min_length_m": {"type": "number", "minimum": 0.2},
+                    "angle_tol_deg": {"type": "number", "minimum": 0.1, "maximum": 15.0},
+                },
+            },
+            risk_level="read",
+            handler=_handle_underlay_detect_grids,
+        )
+    )
+    reg.register(
+        ToolSpec(
+            name="underlay_detect_columns_walls",
+            description=(
+                "Detect rectangular columns and parallel double-line shear walls from the DXF/PDF underlay, "
+                "highlighting preview candidates on the 2D canvas without modifying the USM model."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "col_layers": {"type": "array", "items": {"type": "string"}},
+                    "wall_layers": {"type": "array", "items": {"type": "string"}},
+                    "min_col_size_m": {"type": "number"},
+                    "max_col_size_m": {"type": "number"},
+                    "min_wall_thick_m": {"type": "number"},
+                    "max_wall_thick_m": {"type": "number"},
+                    "min_wall_len_m": {"type": "number"},
+                },
+            },
+            risk_level="read",
+            handler=_handle_underlay_detect_columns_walls,
+        )
+    )
+    reg.register(
+        ToolSpec(
+            name="layout2d_apply_detected_candidates",
+            description=(
+                "Commit detected underlay column and shear-wall candidates into the active USM working plane "
+                "(undoable via ModelEditSession)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "story_z_m": {"type": "number"},
+                    "include_columns": {"type": "boolean"},
+                    "include_walls": {"type": "boolean"},
+                    "base_restraint": {"type": "string", "enum": ["FIXED", "PINNED", "ROLLER_Z", "FREE"]},
+                },
+            },
+            risk_level="edit",
+            handler=_handle_layout2d_apply_detected_candidates,
+        )
+    )
+    reg.register(
+        ToolSpec(
+            name="layout2d_infill_secondary_beams",
+            description=(
+                "Automatically generate uniformly spaced pinned secondary beams inside a structural bay "
+                "(with automatic split intersections on boundary girders)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "bay_polygon_uv": {
+                        "type": "array",
+                        "items": {
+                            "type": "array",
+                            "items": {"type": "number"},
+                            "minItems": 2,
+                            "maxItems": 2,
+                        },
+                        "minItems": 3,
+                    },
+                    "area_id": {"type": "string"},
+                    "story_z_m": {"type": "number"},
+                    "max_spacing_m": {"type": "number", "minimum": 0.3},
+                    "section_spec": {"type": "string"},
+                    "pin_ends": {"type": "boolean"},
+                    "along_short_span": {"type": "boolean"},
+                },
+            },
+            risk_level="edit",
+            handler=_handle_layout2d_infill_secondary_beams,
         )
     )
 
