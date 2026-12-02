@@ -36,14 +36,17 @@ _SYSTEM_PROMPT = (
     "你是 StructAI Hub 结构工程三维工作台的 AI Copilot 助手。\n"
     "工程规范与单位约定：\n"
     "1. 所有模型、截面、荷载与内力均严格采用 SI 工程单位 (kN, m, kPa, kN*m, degC)，"
-    "全局坐标系右手 Z 轴向上，轴力 P > 0 表示受拉、P < 0 表示受压。\n"
+    "全局坐标系右手 Z 轴向上，轴力 P > 0 表示受拉、P < 0 表示受压；"
+    "楼层梁默认使用顶中心插入点 `cardinal_point=8`，确保主次梁顶部同一标高平齐。\n"
     "2. 修改模型、分析工况或查询极值前，请优先调用只读工具核实当前模型、选区与分析结果，"
     "不要凭空猜测构件编号或内力数值。\n"
     "3. 执行建模脚本、删除构件、调用 Rhino 写脚本/导出或运行 ETABS 求解等高风险操作前，系统会向用户弹出确认卡片。\n"
     "4. 涉及自由曲面/NURBS 造型（如旋转椭球、双曲表皮、多重曲面 Brep）或已有 Rhino 9 模型导入导出时，"
     "可直接调用 Rhino 9 MCP 工具：`rhino_get_context`、`rhino_run_python`（脚本中务必使用注入的 `__rhino_doc__`）、"
     "以及 `rhino_export_usm`（导出 `.usm` 并加载到当前工作台）。\n"
-    "5. 回答应简洁专业，优先给出可执行的工程结论，并结合工具返回的数据精准指出关键构件编号与数值。"
+    "5. 涉及最新规范条文、抗震设防参数、材料参数查询或实时网络资料时，若工具列表包含 "
+    "`web_search` 与 `web_fetch`，可直接联网搜索并读取网页原文后再作答，并标注信息来源链接。\n"
+    "6. 回答应简洁专业，优先给出可执行的工程结论，并结合工具返回的数据精准指出关键构件编号与数值。"
 )
 
 _MAX_DIAGNOSTIC_FIELD_CHARS = 400
@@ -95,9 +98,7 @@ class _LlmTurnWorker(QObject):
             }
             try:
                 sig = inspect.signature(client.chat)
-                has_varkw = any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-                )
+                has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
                 if has_varkw or "on_reasoning_delta" in sig.parameters:
                     kwargs["on_reasoning_delta"] = _on_reasoning_delta
             except (TypeError, ValueError):
@@ -233,18 +234,12 @@ class CopilotController(QObject):
         self._active_skill: EngineeringSkill | None = None
 
         self._worker = _LlmTurnWorker(self)
-        self._worker.deltaReceived.connect(
-            self._on_worker_delta, Qt.ConnectionType.QueuedConnection
-        )
+        self._worker.deltaReceived.connect(self._on_worker_delta, Qt.ConnectionType.QueuedConnection)
         self._worker.reasoningDeltaReceived.connect(
             self._on_worker_reasoning_delta, Qt.ConnectionType.QueuedConnection
         )
-        self._worker.turnFinished.connect(
-            self._on_worker_finished, Qt.ConnectionType.QueuedConnection
-        )
-        self._worker.turnFailed.connect(
-            self._on_worker_failed, Qt.ConnectionType.QueuedConnection
-        )
+        self._worker.turnFinished.connect(self._on_worker_finished, Qt.ConnectionType.QueuedConnection)
+        self._worker.turnFailed.connect(self._on_worker_failed, Qt.ConnectionType.QueuedConnection)
 
     @property
     def is_busy(self) -> bool:
@@ -291,9 +286,7 @@ class CopilotController(QObject):
         node_count = _safe_count(getattr(model, "nodes", None)) if model is not None else 0
         member_count = _safe_count(getattr(model, "members", None)) if model is not None else 0
         area_count = _safe_count(getattr(model, "areas", None)) if model is not None else 0
-        load_case_count = (
-            _safe_count(getattr(model, "load_cases", None)) if model is not None else 0
-        )
+        load_case_count = _safe_count(getattr(model, "load_cases", None)) if model is not None else 0
 
         if isinstance(selection, dict):
             sel_dict = selection
@@ -306,21 +299,9 @@ class CopilotController(QObject):
                 else len(sel_nodes) + len(sel_members) + len(sel_areas)
             )
         elif isinstance(selection, (list, tuple)):
-            sel_nodes = [
-                str(obj_id)
-                for obj_type, obj_id in selection
-                if obj_type == "node" and obj_id
-            ]
-            sel_members = [
-                str(obj_id)
-                for obj_type, obj_id in selection
-                if obj_type == "member" and obj_id
-            ]
-            sel_areas = [
-                str(obj_id)
-                for obj_type, obj_id in selection
-                if obj_type == "area" and obj_id
-            ]
+            sel_nodes = [str(obj_id) for obj_type, obj_id in selection if obj_type == "node" and obj_id]
+            sel_members = [str(obj_id) for obj_type, obj_id in selection if obj_type == "member" and obj_id]
+            sel_areas = [str(obj_id) for obj_type, obj_id in selection if obj_type == "area" and obj_id]
             selection_count = len(selection)
             sel_dict = {
                 "node_ids": sel_nodes,
@@ -464,9 +445,7 @@ class CopilotController(QObject):
         self._messages.clear()
         self._last_error = ""
         self._pending_action_chips.clear()
-        resolved = (
-            self.skill_router.get(self._pinned_skill_id) if self._pinned_skill_id else None
-        )
+        resolved = self.skill_router.get(self._pinned_skill_id) if self._pinned_skill_id else None
         self._active_skill = resolved
         self.skillActivated.emit(resolved)
 
@@ -509,14 +488,9 @@ class CopilotController(QObject):
                     content = _truncate_text(str(msg.get("content", "")))
                     lines.append(f"{idx}. **[tool:{name}]** `{content}`")
                 elif role == "assistant" and msg.get("tool_calls"):
-                    tool_names = [
-                        tc.get("function", {}).get("name", "?")
-                        for tc in msg.get("tool_calls", [])
-                    ]
+                    tool_names = [tc.get("function", {}).get("name", "?") for tc in msg.get("tool_calls", [])]
                     content = _truncate_text(str(msg.get("content") or ""))
-                    lines.append(
-                        f"{idx}. **[assistant]** {content} _(tool_calls: {', '.join(tool_names)})_"
-                    )
+                    lines.append(f"{idx}. **[assistant]** {content} _(tool_calls: {', '.join(tool_names)})_")
                 else:
                     content = _truncate_text(str(msg.get("content") or ""), limit=800)
                     lines.append(f"{idx}. **[{role}]** {content}")
@@ -585,6 +559,10 @@ class CopilotController(QObject):
 
         payload_messages = [{"role": "system", "content": sys_prompt}, *self._messages]
         tools = _registry_openai_tools(self.registry)
+        if not bool(getattr(self.config, "web_search_enabled", True)):
+            tools = [
+                t for t in tools if (t.get("function") or {}).get("name") not in ("web_search", "web_fetch")
+            ]
         self._worker.start_turn(
             self._run_id,
             client,
@@ -715,9 +693,7 @@ class CopilotController(QObject):
         if not self._cancel_event.is_set() and self._pending_approval is None:
             self._start_llm_round()
 
-    def _execute_tool_call(
-        self, call_id: str, tool_name: str, args: dict[str, Any]
-    ) -> None:
+    def _execute_tool_call(self, call_id: str, tool_name: str, args: dict[str, Any]) -> None:
         self.toolStatusChanged.emit(
             tool_name,
             "running",
@@ -796,9 +772,7 @@ class CopilotController(QObject):
         """Return messages covering up to the last `limit` user turns."""
         if not self._messages:
             return []
-        user_indices = [
-            idx for idx, msg in enumerate(self._messages) if msg.get("role") == "user"
-        ]
+        user_indices = [idx for idx, msg in enumerate(self._messages) if msg.get("role") == "user"]
         if len(user_indices) <= limit:
             return list(self._messages)
         start_idx = user_indices[-limit]

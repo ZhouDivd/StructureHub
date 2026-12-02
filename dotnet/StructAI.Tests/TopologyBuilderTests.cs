@@ -305,6 +305,40 @@ public class TopologyBuilderTests
     }
 
     [Fact]
+    public void ResolveEffectiveScaleToMeters_DetectsMeterCoordinatesInMillimetersDocAndHonorsOverride()
+    {
+        var meterInMmDocLines = new[]
+        {
+            new RawLineElement(new[] { 0.0, 0.0, 2.0 }, new[] { 0.0, 0.0, 15.0 }, new Dictionary<string, string>(), "COL"),
+            new RawLineElement(new[] { 0.0, 0.0, 15.0 }, new[] { 12.0, 0.0, 15.0 }, new Dictionary<string, string>(), "BEAM"),
+            new RawLineElement(new[] { 0.0, 0.0, 15.0 }, new[] { 0.0, 12.0, 46.0 }, new Dictionary<string, string>(), "RAKER"),
+        };
+
+        // Meter-scale model in Millimeters template (docScale = 0.001) should auto-correct to 1.0
+        var (autoScale, warn) = TopologyBuilder.ResolveEffectiveScaleToMeters(
+            meterInMmDocLines, Array.Empty<RawAreaElement>(), 0.001);
+        Assert.Equal(1.0, autoScale, precision: 12);
+        Assert.NotNull(warn);
+
+        // True millimeter structural model (3600 mm column, 6000 mm beam) must retain 0.001
+        var trueMmLines = new[]
+        {
+            new RawLineElement(new[] { 0.0, 0.0, 0.0 }, new[] { 0.0, 0.0, 3600.0 }, new Dictionary<string, string>(), "COL"),
+            new RawLineElement(new[] { 0.0, 0.0, 3600.0 }, new[] { 6000.0, 0.0, 3600.0 }, new Dictionary<string, string>(), "BEAM"),
+        };
+        var (mmScale, mmWarn) = TopologyBuilder.ResolveEffectiveScaleToMeters(
+            trueMmLines, Array.Empty<RawAreaElement>(), 0.001);
+        Assert.Equal(0.001, mmScale, precision: 12);
+        Assert.Null(mmWarn);
+
+        // Explicit override always takes precedence
+        var (forcedScale, forcedWarn) = TopologyBuilder.ResolveEffectiveScaleToMeters(
+            meterInMmDocLines, Array.Empty<RawAreaElement>(), 0.001, explicitScaleOverride: 0.001);
+        Assert.Equal(0.001, forcedScale, precision: 12);
+        Assert.Null(forcedWarn);
+    }
+
+    [Fact]
     public void DocumentMetadata_AppliesProjectNamePatternsAndGeneratesGb50009Combos()
     {
         var lines = new[]

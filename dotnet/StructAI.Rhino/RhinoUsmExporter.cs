@@ -62,8 +62,21 @@ public static class RhinoUsmExporter
             }
         }
 
+        var docScale = RhinoUnitHelper.GetScaleToMeters(doc.ModelUnitSystem);
+        var (effectiveScale, scaleWarning) = TopologyBuilder.ResolveEffectiveScaleToMeters(
+            lines,
+            areas,
+            docScale,
+            effectiveOptions.ExplicitUnitScaleToMeters);
+        effectiveOptions.UnitScaleToMeters = effectiveScale;
+
         using var spatialIndex = new RhinoRTreeIndex();
-        return TopologyBuilder.Build(lines, areas, points, effectiveOptions, spatialIndex);
+        var result = TopologyBuilder.Build(lines, areas, points, effectiveOptions, spatialIndex);
+        if (!string.IsNullOrWhiteSpace(scaleWarning))
+        {
+            result.Diagnostics.Warnings.Insert(0, scaleWarning);
+        }
+        return result;
     }
 
     public static TopologyBuildResult ExportToFile(RhinoDoc doc, string outputPath, TopologyBuildOptions? options = null)
@@ -90,6 +103,7 @@ public static class RhinoUsmExporter
                 SplitIntersections = options.SplitIntersections,
                 AutoGenerateGb50009Combos = options.AutoGenerateGb50009Combos,
                 UnitScaleToMeters = options.UnitScaleToMeters,
+                ExplicitUnitScaleToMeters = options.ExplicitUnitScaleToMeters,
                 DocumentMetadata = options.DocumentMetadata != null
                     ? new Dictionary<string, string>(options.DocumentMetadata, StringComparer.OrdinalIgnoreCase)
                     : null,

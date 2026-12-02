@@ -132,9 +132,7 @@ def test_rhino_get_context_and_run_python_mocked(monkeypatch: pytest.MonkeyPatch
     assert "__rhino_doc__" in fake.calls[1][1]["script"]
 
 
-def test_rhino_export_usm_and_unavailable_graceful(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_rhino_export_usm_and_unavailable_graceful(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeRhinoBridge(
         {"run_csharp": {"ok": True, "text": "Exported", "data": {"node_count": 4, "member_count": 3}}}
     )
@@ -145,11 +143,36 @@ def test_rhino_export_usm_and_unavailable_graceful(
     monkeypatch.setattr(
         runner_rhino,
         "build_export_csharp_script",
-        lambda out, **_kw: f'// export to {out}',
+        lambda out, **_kw: f"// export to {out}",
     )
 
     out_usm = tmp_path / "panda.usm"
     out_usm.write_text("{}", encoding="utf-8")
+
+    # Verify build_export_csharp_script preserves explicit unit_scale_to_meters override
+    fake_stage = tmp_path / "staged"
+    fake_stage.mkdir(exist_ok=True)
+    for dll in ("StructAI.Core.dll", "StructAI.Rhino.dll"):
+        (fake_stage / dll).write_bytes(b"")
+    # Also test real script builder directly before monkeypatch
+    monkeypatch.undo()
+    cs_with_scale = runner_rhino.build_export_csharp_script(
+        out_usm,
+        tolerance_m=0.01,
+        unit_scale_to_meters=1.0,
+        staged_bin_dir=fake_stage,
+    )
+    assert "ExplicitUnitScaleToMeters" in cs_with_scale
+    assert "(double?)1" in cs_with_scale
+
+    # Restore monkeypatches for Copilot registry test
+    monkeypatch.setattr(rhino_bridge, "get_rhino_bridge", lambda: fake)
+    monkeypatch.setattr(runner_rhino, "stage_rhino_assemblies", lambda: tmp_path / "staged")
+    monkeypatch.setattr(
+        runner_rhino,
+        "build_export_csharp_script",
+        lambda out, **_kw: f"// export to {out}",
+    )
 
     reg = build_default_registry()
     host = _FakeHost()

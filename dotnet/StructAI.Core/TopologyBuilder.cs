@@ -31,6 +31,7 @@ public sealed class TopologyBuildOptions
     public bool SplitIntersections { get; set; } = false;
     public bool AutoGenerateGb50009Combos { get; set; } = true;
     public double UnitScaleToMeters { get; set; } = 1.0;
+    public double? ExplicitUnitScaleToMeters { get; set; }
     public Dictionary<string, string>? DocumentMetadata { get; set; }
 }
 
@@ -644,6 +645,90 @@ public static class TopologyBuilder
 
     private static double[] ScalePoint(double[] p, double scale)
         => new[] { p[0] * scale, p[1] * scale, p[2] * scale };
+
+    /// <summary>
+    /// Guards against modeling in meters inside a Rhino Millimeters/Centimeters default template,
+    /// where scaling by 0.001 shrinks 3~50 m structural members down to 3~50 mm and causes
+    /// vertical columns/chords to collapse within node merge tolerance.
+    /// </summary>
+    public static (double Scale, string? Warning) ResolveEffectiveScaleToMeters(
+        IReadOnlyList<RawLineElement> lines,
+        IReadOnlyList<RawAreaElement> areas,
+        double docScaleToMeters,
+        double? explicitScaleOverride = null)
+    {
+        if (explicitScaleOverride.HasValue && explicitScaleOverride.Value > 0.0)
+        {
+            return (explicitScaleOverride.Value, null);
+        }
+
+        double resolved = docScaleToMeters > 0.0 ? docScaleToMeters : 1.0;
+        if (resolved > 0.011 || (lines.Count == 0 && areas.Count == 0))
+        {
+            return (resolved, null);
+        }
+
+        var lengths = new List<double>(lines.Count);
+        double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
+        double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+
+        void Accumulate(double[] p)
+        {
+            if (p.Length < 3) return;
+            if (p[0] < minX) minX = p[0];
+            if (p[1] < minY) minY = p[1];
+            if (p[2] < minZ) minZ = p[2];
+            if (p[0] > maxX) maxX = p[0];
+            if (p[1] > maxY) maxY = p[1];
+            if (p[2] > maxZ) maxZ = p[2];
+        }
+
+        foreach (var l in lines)
+        {
+            Accumulate(l.Start);
+            Accumulate(l.End);
+            if (l.Start.Length >= 3 && l.End.Length >= 3)
+            {
+                double dist = LineIntersectionSplitter.Distance3D(l.Start, l.End);
+                if (dist > 1.0e-6)
+                {
+                    lengths.Add(dist);
+                }
+            }
+        }
+        foreach (var a in areas)
+        {
+            foreach (var v in a.Vertices)
+            {
+                Accumulate(v);
+            }
+        }
+
+        if (lengths.Count == 0 || maxX < minX)
+        {
+            return (resolved, null);
+        }
+
+        lengths.Sort();
+        double medianLen = lengths[lengths.Count / 2];
+        double diag = Math.Sqrt(
+            Math.Pow(maxX - minX, 2) + Math.Pow(maxY - minY, 2) + Math.Pow(maxZ - minZ, 2));
+
+        // Real structural mm models have lengths in thousands (~1000..30000);
+        // meter models accidentally placed in an mm/cm template have lengths 1..250
+        // and tiny scaled footprints (< 0.15 m median member, < 1.2 m overall diagonal).
+        if (medianLen >= 1.0 && medianLen <= 250.0
+            && (medianLen * resolved) < 0.15
+            && (diag * resolved) < 1.2)
+        {
+            string warn =
+                $"Auto-corrected UnitScaleToMeters from {resolved.ToString("G", CultureInfo.InvariantCulture)} to 1.0: " +
+                $"detected meter-scale coordinates (median L={medianLen:F2}, bbox diag={diag:F2}) inside small-unit document.";
+            return (1.0, warn);
+        }
+
+        return (resolved, null);
+    }
 
     private static double[] ComputePolygonNormal(IReadOnlyList<double[]> pts)
     {

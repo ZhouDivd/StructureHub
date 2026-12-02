@@ -223,9 +223,7 @@ class RhinoMcpBridge:
 
         stack = AsyncExitStack()
         try:
-            read_stream, write_stream = await stack.enter_async_context(
-                _open_stdio_without_job_lock(params)
-            )
+            read_stream, write_stream = await stack.enter_async_context(_open_stdio_without_job_lock(params))
             session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
             await session.initialize()
         except Exception as exc:

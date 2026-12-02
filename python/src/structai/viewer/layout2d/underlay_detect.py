@@ -298,6 +298,7 @@ def auto_infill_secondary_beams_in_bay(
     bay_polygon_uv: Sequence[tuple[float, float]],
     *,
     max_spacing_m: float = 2.8,
+    n_divisions: int | None = None,
     section_spec: str = "H350x175x7x11",
     pin_ends: bool = True,
     along_short_span: bool = True,
@@ -317,7 +318,10 @@ def auto_infill_secondary_beams_in_bay(
     # Secondary beams span along the short edge, distributed along the long edge
     span_along_v = (span_v <= span_u) if along_short_span else (span_v > span_u)
     dist_span = span_u if span_along_v else span_v
-    n_spaces = max(2, int(math.ceil(dist_span / max(0.3, float(max_spacing_m)))))
+    if n_divisions is not None:
+        n_spaces = max(2, int(n_divisions))
+    else:
+        n_spaces = max(2, int(math.ceil(dist_span / max(0.3, float(max_spacing_m)))))
     created: list[str] = []
 
     for k in range(1, n_spaces):

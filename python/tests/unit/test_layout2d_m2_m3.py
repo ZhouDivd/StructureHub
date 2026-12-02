@@ -201,14 +201,18 @@ def test_viewer_2d_tab_split_and_blank_model_drawing() -> None:
     app = QApplication.instance() or QApplication([])
     assert app is not None
 
-    viewer = StructAIViewerWindow()
+    viewer = StructAIViewerWindow(headless_test=True)
     try:
+        viewer.resize(1600, 900)
+        viewer.show()
         assert viewer.doc_tabs.tab_widget.tabText(3) == "2D 布置"
         viewer.doc_tabs.show_layout2d_tab()
         assert viewer.doc_tabs.current_index() == 3
 
         # Draw directly on a blank model from Layout2DPanel
         lp = viewer.layout2d_panel
+        assert lp.minimumSizeHint().width() < 400
+
         lp.set_tool(DrawToolKind.COLUMN)
         lp._on_canvas_point_committed(0.0, 0.0)
         lp._on_canvas_point_committed(6.0, 0.0)
@@ -220,11 +224,25 @@ def test_viewer_2d_tab_split_and_blank_model_drawing() -> None:
         lp._on_canvas_point_committed(6.0, 0.0)
         assert len(viewer._model.members) == 3
 
-        # Toggle 2D-3D side-by-side split view
+        # Toggle 2D-3D side-by-side split view and verify smooth bi-directional splitter resizing
         lp.split_2d3d_btn.setChecked(True)
+        app.processEvents()
         assert viewer.doc_tabs.is_layout2d_split_active() is True
         assert viewer.doc_tabs.current_index() == 0
         assert viewer.doc_tabs.global_splitter.indexOf(lp) == 0
+
+        total_w = sum(viewer.doc_tabs.global_splitter.sizes())
+        target_narrow = max(320, int(total_w * 0.30))
+        viewer.doc_tabs.global_splitter.setSizes([target_narrow, total_w - target_narrow])
+        app.processEvents()
+        left_w, right_w = viewer.doc_tabs.global_splitter.sizes()
+        assert left_w <= total_w * 0.42 and right_w >= total_w * 0.55
+
+        target_wide = min(total_w - 270, int(total_w * 0.72))
+        viewer.doc_tabs.global_splitter.setSizes([target_wide, total_w - target_wide])
+        app.processEvents()
+        left_w2, right_w2 = viewer.doc_tabs.global_splitter.sizes()
+        assert left_w2 >= total_w * 0.65 and right_w2 >= 250
 
         # Bidirectional selection sync from 2D -> Viewer
         beam_id = viewer._model.members[-1].id
@@ -235,9 +253,15 @@ def test_viewer_2d_tab_split_and_blank_model_drawing() -> None:
         proj = extract_plane_projection(viewer._model, lp._active_plane)
         assert len(proj.members) >= 3
 
-        # Turn split off cleanly back to Tab 3
+        # Turn split off cleanly back to Tab 3, then back on and verify remembered sizes
         lp.split_2d3d_btn.setChecked(False)
+        app.processEvents()
         assert viewer.doc_tabs.is_layout2d_split_active() is False
         assert viewer.doc_tabs.current_index() == 3
+
+        lp.split_2d3d_btn.setChecked(True)
+        app.processEvents()
+        assert abs(viewer.doc_tabs.global_splitter.sizes()[0] - left_w2) <= 20
+        lp.split_2d3d_btn.setChecked(False)
     finally:
         viewer.close()

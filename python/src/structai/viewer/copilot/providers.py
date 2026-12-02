@@ -71,6 +71,7 @@ class CopilotConfig(BaseModel):
     timeout_s: float = 90.0
     max_steps: int = 30
     auto_approve_heavy: bool = True
+    web_search_enabled: bool = True
 
     @model_validator(mode="after")
     def _sync_unspecified_provider_defaults(self) -> CopilotConfig:
@@ -125,6 +126,7 @@ _SETTINGS_KEYS: tuple[str, ...] = (
     "timeout_s",
     "max_steps",
     "auto_approve_heavy",
+    "web_search_enabled",
 )
 
 _PYTEST_MEMORY_STORE: dict[str, Any] = {}
@@ -235,13 +237,23 @@ def load_copilot_config(settings: Any | None = None) -> CopilotConfig:
     except (TypeError, ValueError):
         raw_max_steps = defaults.max_steps
 
-    raw_auto = _read_setting(store, "copilot/auto_approve_heavy", defaults.auto_approve_heavy)
-    if isinstance(raw_auto, bool):
-        auto_approve = raw_auto
-    elif isinstance(raw_auto, str):
-        auto_approve = raw_auto.strip().lower() not in ("false", "0", "no", "off")
-    else:
-        auto_approve = bool(raw_auto)
+    def _parse_bool(raw_val: Any, default: bool) -> bool:
+        if isinstance(raw_val, bool):
+            return raw_val
+        if isinstance(raw_val, str):
+            return raw_val.strip().lower() not in ("false", "0", "no", "off")
+        if raw_val is None:
+            return default
+        return bool(raw_val)
+
+    auto_approve = _parse_bool(
+        _read_setting(store, "copilot/auto_approve_heavy", defaults.auto_approve_heavy),
+        defaults.auto_approve_heavy,
+    )
+    web_search_enabled = _parse_bool(
+        _read_setting(store, "copilot/web_search_enabled", defaults.web_search_enabled),
+        defaults.web_search_enabled,
+    )
 
     return CopilotConfig(
         provider=raw_provider,
@@ -252,6 +264,7 @@ def load_copilot_config(settings: Any | None = None) -> CopilotConfig:
         timeout_s=raw_timeout,
         max_steps=raw_max_steps,
         auto_approve_heavy=auto_approve,
+        web_search_enabled=web_search_enabled,
     )
 
 

@@ -7,11 +7,18 @@ import math
 from collections import defaultdict
 from dataclasses import dataclass
 from enum import Flag, auto
-from typing import Literal, Sequence
+from typing import Any, Literal, Sequence
 
 import numpy as np
 
 from structai.usm import UsmModel
+from structai.viewer.layout2d.grids import (
+    _angle_on_arc,
+    intersect_arc_and_arc,
+    intersect_line_and_arc,
+    intersect_line_and_line,
+    sample_arc_points,
+)
 from structai.viewer.layout2d.underlay import UnderlayDocument
 
 
@@ -114,9 +121,12 @@ class SpatialSnapIndex:
         self._point_refs: list[str] = []
         self._grid_xs: list[float] = []
         self._grid_ys: list[float] = []
+        self._grid_pt_coords = np.empty((0, 2), dtype=np.float64)
+        self._grid_pt_refs: list[str] = []
         self._seg_cells: dict[tuple[int, int], list[int]] = defaultdict(list)
         self._long_seg_ids: list[int] = []
         self._pt_cells: dict[tuple[int, int], list[int]] = defaultdict(list)
+        self._grid_pt_cells: dict[tuple[int, int], list[int]] = defaultdict(list)
 
     @property
     def segment_count(self) -> int:
@@ -140,11 +150,28 @@ class SpatialSnapIndex:
         usm_points: np.ndarray | Sequence[tuple[float, float, str]] | None = None,
         grid_xs: Sequence[float] = (),
         grid_ys: Sequence[float] = (),
+        custom_line_grids: Sequence[Any] = (),
+        custom_arc_grids: Sequence[Any] = (),
+        projection: Any | None = None,
     ) -> None:
         """Rebuild the spatial index cleanly without mutating ``UsmModel`` or ``UnderlayDocument``."""
         self._seg_cells.clear()
         self._pt_cells.clear()
+        self._grid_pt_cells.clear()
         self._long_seg_ids.clear()
+
+        if projection is not None:
+            if not custom_line_grids:
+                custom_line_grids = getattr(projection, "custom_line_grids", ()) or ()
+            if not custom_arc_grids:
+                custom_arc_grids = getattr(projection, "custom_arc_grids", ()) or ()
+            if not grid_xs:
+                grid_xs = getattr(projection, "grid_xs", ()) or ()
+            if not grid_ys:
+                grid_ys = getattr(projection, "grid_ys", ()) or ()
+
+        line_grids = list(custom_line_grids)
+        arc_grids = list(custom_arc_grids)
 
         seg_chunks: list[np.ndarray] = []
         seg_sources: list[Literal["underlay", "usm", "grid"]] = []
@@ -177,6 +204,28 @@ class SpatialSnapIndex:
                         seg_sources.append("usm")
                         seg_refs.append(ref)
                     seg_chunks.append(arr_u)
+
+        grid_seg_rows: list[tuple[float, float, float, float, str]] = []
+        for gl in line_grids:
+            ref = str(getattr(gl, "label", "") or getattr(gl, "id", ""))
+            p1, p2 = gl.p1_uv, gl.p2_uv
+            grid_seg_rows.append((float(p1[0]), float(p1[1]), float(p2[0]), float(p2[1]), ref))
+        for ga in arc_grids:
+            ref = str(getattr(ga, "label", "") or getattr(ga, "id", ""))
+            pts = sample_arc_points(ga.center_uv, ga.radius_m, ga.start_deg, ga.sweep_deg)
+            for idx in range(len(pts) - 1):
+                p1, p2 = pts[idx], pts[idx + 1]
+                grid_seg_rows.append((p1[0], p1[1], p2[0], p2[1], ref))
+        if grid_seg_rows:
+            arr_g = np.empty((len(grid_seg_rows), 4), dtype=np.float64)
+            for idx, (gx1, gy1, gx2, gy2, ref) in enumerate(grid_seg_rows):
+                arr_g[idx, 0] = gx1
+                arr_g[idx, 1] = gy1
+                arr_g[idx, 2] = gx2
+                arr_g[idx, 3] = gy2
+                seg_sources.append("grid")
+                seg_refs.append(ref)
+            seg_chunks.append(arr_g)
 
         self._segments = np.vstack(seg_chunks) if seg_chunks else np.empty((0, 4), dtype=np.float64)
         self._seg_sources = seg_sources
@@ -239,6 +288,90 @@ class SpatialSnapIndex:
 
         self._grid_xs = sorted({round(float(x), 6) for x in grid_xs})
         self._grid_ys = sorted({round(float(y), 6) for y in grid_ys})
+
+        # Precompute true custom-grid intersections (line-line, line-arc, arc-arc, custom <-> ortho)
+        grid_hits: list[tuple[float, float, str]] = []
+        for i in range(len(line_grids)):
+            la = line_grids[i]
+            ref_a = str(getattr(la, "label", "") or getattr(la, "id", ""))
+            for j in range(i + 1, len(line_grids)):
+                lb = line_grids[j]
+                ref_b = str(getattr(lb, "label", "") or getattr(lb, "id", ""))
+                for hx, hy in intersect_line_and_line(la.p1_uv, la.p2_uv, lb.p1_uv, lb.p2_uv):
+                    grid_hits.append((hx, hy, f"{ref_a}x{ref_b}"))
+            for ga in arc_grids:
+                ref_b = str(getattr(ga, "label", "") or getattr(ga, "id", ""))
+                for hx, hy in intersect_line_and_arc(
+                    la.p1_uv, la.p2_uv, ga.center_uv, ga.radius_m, ga.start_deg, ga.sweep_deg
+                ):
+                    grid_hits.append((hx, hy, f"{ref_a}x{ref_b}"))
+
+            x1, y1 = float(la.p1_uv[0]), float(la.p1_uv[1])
+            x2, y2 = float(la.p2_uv[0]), float(la.p2_uv[1])
+            dx, dy = x2 - x1, y2 - y1
+            for gx in self._grid_xs:
+                if abs(dx) > 1e-9 and min(x1, x2) - 1e-7 <= gx <= max(x1, x2) + 1e-7:
+                    t = (gx - x1) / dx
+                    if -1e-7 <= t <= 1.0 + 1e-7:
+                        grid_hits.append((gx, y1 + max(0.0, min(1.0, t)) * dy, f"{ref_a}xX={gx:g}"))
+            for gy in self._grid_ys:
+                if abs(dy) > 1e-9 and min(y1, y2) - 1e-7 <= gy <= max(y1, y2) + 1e-7:
+                    t = (gy - y1) / dy
+                    if -1e-7 <= t <= 1.0 + 1e-7:
+                        grid_hits.append((x1 + max(0.0, min(1.0, t)) * dx, gy, f"{ref_a}xY={gy:g}"))
+
+        for i in range(len(arc_grids)):
+            ga = arc_grids[i]
+            ref_a = str(getattr(ga, "label", "") or getattr(ga, "id", ""))
+            for j in range(i + 1, len(arc_grids)):
+                gb = arc_grids[j]
+                ref_b = str(getattr(gb, "label", "") or getattr(gb, "id", ""))
+                for hx, hy in intersect_arc_and_arc(
+                    ga.center_uv,
+                    ga.radius_m,
+                    ga.start_deg,
+                    ga.sweep_deg,
+                    gb.center_uv,
+                    gb.radius_m,
+                    gb.start_deg,
+                    gb.sweep_deg,
+                ):
+                    grid_hits.append((hx, hy, f"{ref_a}x{ref_b}"))
+
+            cx, cy = float(ga.center_uv[0]), float(ga.center_uv[1])
+            r_arc = float(ga.radius_m)
+            for gx in self._grid_xs:
+                dx = gx - cx
+                if abs(dx) <= r_arc + 1e-7:
+                    dy_off = math.sqrt(max(0.0, r_arc * r_arc - dx * dx))
+                    ys_cand = (cy + dy_off, cy - dy_off) if dy_off > 1e-7 else (cy,)
+                    for py in ys_cand:
+                        ang = math.degrees(math.atan2(py - cy, gx - cx))
+                        if _angle_on_arc(ang, ga.start_deg, ga.sweep_deg):
+                            grid_hits.append((gx, py, f"{ref_a}xX={gx:g}"))
+            for gy in self._grid_ys:
+                dy = gy - cy
+                if abs(dy) <= r_arc + 1e-7:
+                    dx_off = math.sqrt(max(0.0, r_arc * r_arc - dy * dy))
+                    xs_cand = (cx + dx_off, cx - dx_off) if dx_off > 1e-7 else (cx,)
+                    for px in xs_cand:
+                        ang = math.degrees(math.atan2(gy - cy, px - cx))
+                        if _angle_on_arc(ang, ga.start_deg, ga.sweep_deg):
+                            grid_hits.append((px, gy, f"{ref_a}xY={gy:g}"))
+
+        if grid_hits:
+            gpt_arr = np.empty((len(grid_hits), 2), dtype=np.float64)
+            gpt_refs: list[str] = []
+            for idx, (hx, hy, ref) in enumerate(grid_hits):
+                gpt_arr[idx, 0] = hx
+                gpt_arr[idx, 1] = hy
+                gpt_refs.append(ref)
+                self._grid_pt_cells[self._cell(hx, hy)].append(idx)
+            self._grid_pt_coords = gpt_arr
+            self._grid_pt_refs = gpt_refs
+        else:
+            self._grid_pt_coords = np.empty((0, 2), dtype=np.float64)
+            self._grid_pt_refs = []
 
     @classmethod
     def from_usm_and_underlay(
@@ -331,25 +464,48 @@ class SpatialSnapIndex:
         r_sq = r * r
         candidates: list[SnapResult] = []
 
-        # 1. Grid intersections (O(log G))
-        if (modes & SnapMode.GRID_INTERSECTION) and self._grid_xs and self._grid_ys:
-            ix_lo = bisect.bisect_left(self._grid_xs, cx - r)
-            ix_hi = bisect.bisect_right(self._grid_xs, cx + r)
-            iy_lo = bisect.bisect_left(self._grid_ys, cy - r)
-            iy_hi = bisect.bisect_right(self._grid_ys, cy + r)
-            for gx in self._grid_xs[ix_lo:ix_hi]:
-                for gy in self._grid_ys[iy_lo:iy_hi]:
-                    d = math.hypot(gx - cx, gy - cy)
-                    if d <= r:
-                        candidates.append(
-                            SnapResult(
-                                mode=SnapMode.GRID_INTERSECTION,
-                                point=(gx, gy),
-                                distance_m=d,
-                                source="grid",
-                                ref_id=f"({gx:g},{gy:g})",
+        # 1. Grid intersections (O(log G) orthogonal + spatial-hashed custom grids)
+        if modes & SnapMode.GRID_INTERSECTION:
+            if self._grid_xs and self._grid_ys:
+                ix_lo = bisect.bisect_left(self._grid_xs, cx - r)
+                ix_hi = bisect.bisect_right(self._grid_xs, cx + r)
+                iy_lo = bisect.bisect_left(self._grid_ys, cy - r)
+                iy_hi = bisect.bisect_right(self._grid_ys, cy + r)
+                for gx in self._grid_xs[ix_lo:ix_hi]:
+                    for gy in self._grid_ys[iy_lo:iy_hi]:
+                        d = math.hypot(gx - cx, gy - cy)
+                        if d <= r:
+                            candidates.append(
+                                SnapResult(
+                                    mode=SnapMode.GRID_INTERSECTION,
+                                    point=(gx, gy),
+                                    distance_m=d,
+                                    source="grid",
+                                    ref_id=f"({gx:g},{gy:g})",
+                                )
                             )
-                        )
+            if len(self._grid_pt_coords) > 0:
+                inv = 1.0 / self.cell_size_m
+                ix_lo = int(math.floor((cx - r) * inv))
+                ix_hi = int(math.floor((cx + r) * inv))
+                iy_lo = int(math.floor((cy - r) * inv))
+                iy_hi = int(math.floor((cy + r) * inv))
+                for gx_cell in range(ix_lo, ix_hi + 1):
+                    for gy_cell in range(iy_lo, iy_hi + 1):
+                        for gid in self._grid_pt_cells.get((gx_cell, gy_cell), ()):
+                            px = float(self._grid_pt_coords[gid, 0])
+                            py = float(self._grid_pt_coords[gid, 1])
+                            d = math.hypot(px - cx, py - cy)
+                            if d <= r:
+                                candidates.append(
+                                    SnapResult(
+                                        mode=SnapMode.GRID_INTERSECTION,
+                                        point=(px, py),
+                                        distance_m=d,
+                                        source="grid",
+                                        ref_id=self._grid_pt_refs[gid],
+                                    )
+                                )
 
         # 2. Standalone USM points -> ENDPOINT
         if (modes & SnapMode.ENDPOINT) and len(self._point_coords) > 0:
@@ -496,8 +652,12 @@ class SpatialSnapIndex:
                                 gb = seg_ids[ib]
                                 src: Literal["underlay", "usm", "grid"] = (
                                     "usm"
-                                    if ("usm" in (self._seg_sources[ga], self._seg_sources[gb]))
-                                    else "underlay"
+                                    if "usm" in (self._seg_sources[ga], self._seg_sources[gb])
+                                    else (
+                                        "underlay"
+                                        if "underlay" in (self._seg_sources[ga], self._seg_sources[gb])
+                                        else "grid"
+                                    )
                                 )
                                 candidates.append(
                                     SnapResult(

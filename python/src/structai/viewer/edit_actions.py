@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QDialog, QFileDialog
 
 from structai.viewer.state import PickEvent, SceneBuildResult
 
@@ -160,9 +160,7 @@ class EditActionsMixin:
         if role:
             self.edit_session.assign_member_role(targets, role)
         if changed > 0:
-            self._sync_after_model_edit(
-                f"Assigned section '{section_spec}' to {changed} member(s)."
-            )
+            self._sync_after_model_edit(f"Assigned section '{section_spec}' to {changed} member(s).")
             return True
         return False
 
@@ -247,6 +245,8 @@ class EditActionsMixin:
         if target is None:
             raise ValueError("Specify an output path to save the USM model.")
         saved = self.edit_session.save(target)
+        if hasattr(self, "layout2d_panel"):
+            self.layout2d_panel.save_custom_grids_for_usm(saved)
         self._model_path = saved
         self._update_window_title()
         self.log_message(f"Saved USM model to {saved}")
@@ -264,6 +264,31 @@ class EditActionsMixin:
             self.apply_section_to_selected(sec_text, role=role_val)
         except Exception as exc:
             self.log_message(f"Section assign error: {exc}")
+
+    def _on_add_section_clicked(self) -> None:
+        if self.edit_session is None:
+            self.log_message("请先打开或新建一个结构模型后再添加截面。")
+            return
+        from structai.viewer.layout2d.section_dialog import AddSectionDialog
+        from structai.viewer.layout2d.topology_ops import add_custom_section
+
+        mats = [m.id for m in self.edit_session.model.materials]
+        dlg = AddSectionDialog(existing_materials=mats, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        sec_id, shape, dims_m, mat_id = dlg.values()
+        try:
+            sec = add_custom_section(
+                self.edit_session,
+                section_id=sec_id,
+                shape=shape,
+                dims_m=dims_m,
+                material_id=mat_id,
+            )
+            self._sync_after_model_edit(f"已新建自定义截面 '{sec.id}' ({sec.shape})")
+            self.workbench_panel.edit_section_combo.setCurrentText(sec.id)
+        except Exception as exc:
+            self.log_message(f"新建截面失败: {exc}")
 
     def _on_apply_restraint_clicked(self) -> None:
         self.apply_restraint_to_selected(self.workbench_panel.current_restraint_dof6())
@@ -350,9 +375,7 @@ class EditActionsMixin:
         for mid in targets:
             new_ids.extend(self.edit_session.split_member(mid, segments=segments))
         self.clear_selection()
-        self._sync_after_model_edit(
-            f"Split {len(targets)} member(s) into {len(new_ids)} segments."
-        )
+        self._sync_after_model_edit(f"Split {len(targets)} member(s) into {len(new_ids)} segments.")
         return new_ids
 
     def delete_selected_members(self, *, member_ids: list[str] | None = None) -> int:

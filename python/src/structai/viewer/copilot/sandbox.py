@@ -116,9 +116,7 @@ def validate_script_ast(code: str) -> ast.Module:
             if node.level != 0 or not node.module:
                 raise SandboxViolationError("Relative imports are not allowed in the USM sandbox.")
             if not _is_allowed_module(node.module):
-                raise SandboxViolationError(
-                    f"Import from '{node.module}' is not allowed in the USM sandbox."
-                )
+                raise SandboxViolationError(f"Import from '{node.module}' is not allowed in the USM sandbox.")
             if node.module == "structai":
                 for alias in node.names:
                     if alias.name not in ("usm", "codes"):
@@ -135,9 +133,7 @@ def validate_script_ast(code: str) -> ast.Module:
                         )
         elif isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id in _FORBIDDEN_CALLS:
-                raise SandboxViolationError(
-                    f"Call to '{node.func.id}()' is not allowed in the USM sandbox."
-                )
+                raise SandboxViolationError(f"Call to '{node.func.id}()' is not allowed in the USM sandbox.")
             if isinstance(node.func, ast.Attribute) and node.func.attr in _FORBIDDEN_CALLS:
                 raise SandboxViolationError(
                     f"Call to '.{node.func.attr}()' is not allowed in the USM sandbox."

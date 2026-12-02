@@ -147,9 +147,7 @@ class ManualOpsPanel(QWidget):
         self.tabs.addTab(self.solve_page, "求解与校核")
         root.addWidget(self.tabs)
 
-    def detach_pages_for_rail(
-        self, on_index_changed: Any
-    ) -> tuple[QWidget, QWidget, QWidget]:
+    def detach_pages_for_rail(self, on_index_changed: Any) -> tuple[QWidget, QWidget, QWidget]:
         """Extract the 3 sub-pages into an external single-layer stack and proxy ``self.tabs``."""
         pages = [self.edit_page, self.clip_vtu_page, self.solve_page]
         if isinstance(self.tabs, QTabWidget):
@@ -287,9 +285,15 @@ class ManualOpsPanel(QWidget):
         sec_form = QFormLayout()
         sec_form.setContentsMargins(0, 0, 0, 0)
         sec_form.setSpacing(6)
+        sec_row = QHBoxLayout()
+        sec_row.setSpacing(4)
         self.edit_section_combo = QComboBox(sec_acc)
         self.edit_section_combo.setEditable(True)
         self.edit_section_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.add_section_btn = QPushButton("新建...", sec_acc)
+        self.add_section_btn.setToolTip("打开截面编辑器创建自定义 USM 截面")
+        sec_row.addWidget(self.edit_section_combo, stretch=1)
+        sec_row.addWidget(self.add_section_btn)
         self.edit_role_combo = QComboBox(sec_acc)
         self.edit_role_combo.addItem("(保持原角色)", "")
         for role_id, label in (
@@ -301,7 +305,7 @@ class ManualOpsPanel(QWidget):
         ):
             self.edit_role_combo.addItem(label, role_id)
         self.apply_section_btn = QPushButton("应用截面/角色", sec_acc)
-        sec_form.addRow("截面:", self.edit_section_combo)
+        sec_form.addRow("截面:", sec_row)
         sec_form.addRow("角色:", self.edit_role_combo)
         sec_acc.body_layout.addLayout(sec_form)
         sec_acc.body_layout.addWidget(self.apply_section_btn)

@@ -20,10 +20,12 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -31,16 +33,26 @@ from PySide6.QtWidgets import (
 from structai.usm import Material, Meta, UsmModel
 from structai.viewer.editor import RESTRAINT_PRESETS, ModelEditSession
 from structai.viewer.layout2d.canvas_widget import Layout2DCanvas
+from structai.viewer.layout2d.grids import CustomGridStore, parse_span_expression
+from structai.viewer.layout2d.section_dialog import AddSectionDialog
 from structai.viewer.layout2d.tools_draw import DrawToolKind, parse_cad_coordinate
 from structai.viewer.layout2d.topology_ops import (
+    add_custom_section,
+    align_beams_cardinal_point,
+    auto_generate_slabs_on_plane,
+    batch_infill_secondary_beams,
     copy_or_array_members,
     cut_rectangular_slab_opening,
+    draw_arc_beam,
+    draw_arc_shear_wall,
     draw_beam,
     draw_brace,
     draw_column,
     draw_shear_wall,
     draw_slab,
+    find_closed_bays_on_plane,
     generate_orthogonal_frame_grid,
+    infill_secondary_beams_between_members,
     match_member_properties,
     mirror_members,
     move_2d_selection,
@@ -48,18 +60,25 @@ from structai.viewer.layout2d.topology_ops import (
     trim_or_extend_member_2d,
 )
 from structai.viewer.layout2d.underlay import UnderlayDocument, load_underlay
+from structai.viewer.layout2d.underlay_detect import auto_infill_secondary_beams_in_bay
 from structai.viewer.layout2d.working_plane import (
     WorkingPlane,
     build_working_planes,
     extract_plane_projection,
 )
+from structai.viewer.viewport_hud import FlowLayout
 
 _TOOL_SPECS: tuple[tuple[DrawToolKind, str], ...] = (
     (DrawToolKind.SELECT, "选择"),
+    (DrawToolKind.GRID_LINE, "直线轴网"),
+    (DrawToolKind.GRID_ARC, "弧形轴网"),
     (DrawToolKind.COLUMN, "画柱"),
     (DrawToolKind.BEAM, "画主梁"),
     (DrawToolKind.SECONDARY_BEAM, "画次梁(铰)"),
+    (DrawToolKind.BAY_INFILL, "跨内布次梁"),
+    (DrawToolKind.ARC_BEAM, "弧形梁"),
     (DrawToolKind.WALL, "剪力墙"),
+    (DrawToolKind.ARC_WALL, "弧形墙"),
     (DrawToolKind.SLAB, "画楼板"),
     (DrawToolKind.OPENING, "板开洞"),
     (DrawToolKind.BRACE, "斜撑"),
@@ -77,10 +96,15 @@ _TOOL_PROMPTS: dict[DrawToolKind, str] = {
     DrawToolKind.SELECT: (
         "左键点选 / 从左向右实框(全包含) / 从右向左虚框(交叉) | Del 删除 | Space 重复上条命令"
     ),
+    DrawToolKind.GRID_LINE: "依次点击直线轴网起点、终点（支持 F8 正交与 @dx,dy，捕捉自动吸附轴网交点）",
+    DrawToolKind.GRID_ARC: "三点画弧形轴网：依次点击「起点 → 弧上经过点 → 终点」生成可捕捉圆弧轴网",
     DrawToolKind.COLUMN: "左键点击平面放置柱（自动匹配层高并合并 5mm 容差节点）",
     DrawToolKind.BEAM: "依次点击梁起点、终点（支持 @dx,dy 或 长度<角度，交点自动打断）",
     DrawToolKind.SECONDARY_BEAM: "依次点击次梁起点、终点（自动设两端铰接并在交点打断主梁）",
+    DrawToolKind.BAY_INFILL: "依次点击矩形板跨的两个对角点，按上方「次梁等分」自动均布铰接次梁并打断边界主梁",
+    DrawToolKind.ARC_BEAM: "三点画弧形梁：依次点击「起点 → 弧上经过点 → 终点」（离散折线单元并可撤销）",
     DrawToolKind.WALL: "依次点击剪力墙起终点（按当前层高拉伸生成竖向墙面单元）",
+    DrawToolKind.ARC_WALL: "三点画弧形剪力墙：依次点击「起点 → 弧上经过点 → 终点」（沿圆弧生成连续墙单元）",
     DrawToolKind.SLAB: "依次点击多边形顶点（至少 3 点），右键或 Enter 闭合生成楼板",
     DrawToolKind.OPENING: "依次点击矩形洞口对角两点，自动对所在楼板做开洞拆分",
     DrawToolKind.BRACE: "依次点击斜撑起点与终点（建议切换至立面或空间切面工作面）",
@@ -123,44 +147,306 @@ def make_blank_usm_model(project: str = "layout2d_model") -> UsmModel:
 
 
 class _QuickGridDialog(QDialog):
-    """Compact modal dialog to generate an orthogonal multi-bay structural grid."""
+    """Compact modal dialog to generate orthogonal frame grids or polar/arc grids."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("生成正交结构轴网")
-        form = QFormLayout(self)
-        self.x_spans_edit = QLineEdit("6.0, 6.0, 6.0", self)
-        self.y_spans_edit = QLineEdit("6.0, 5.0", self)
-        self.stories_edit = QLineEdit("3.6, 3.6, 3.6", self)
-        self.col_sec_edit = QLineEdit("COL500x500", self)
-        self.beam_sec_edit = QLineEdit("BEAM300x600", self)
-        form.addRow("X 向开间跨度 (m, 逗号分隔):", self.x_spans_edit)
-        form.addRow("Y 向进深跨度 (m, 逗号分隔):", self.y_spans_edit)
-        form.addRow("各层层高 (m, 自下而上):", self.stories_edit)
+        self.setWindowTitle("生成结构轴网（等跨快捷 / 表达式 / 极坐标弧形）")
+        self.setMinimumWidth(520)
+        root = QVBoxLayout(self)
+        self.tabs = QTabWidget(self)
+
+        ortho_tab = QWidget(self.tabs)
+        ortho_root = QVBoxLayout(ortho_tab)
+        ortho_root.setSpacing(8)
+
+        # Quick engineering preset chips
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(6)
+        preset_row.addWidget(QLabel("常用模板:", ortho_tab))
+        for title, xv, yv, zv in (
+            ("标准办公 6m×3×3层", (6.0, 3), (6.0, 3), (3.6, 3)),
+            ("厂房柱距 10.5m×20跨", (10.5, 20), (20.0, 1), (8.0, 1)),
+            ("多层框架 8.4m×4×5层", (8.4, 4), (7.2, 3), (3.9, 5)),
+        ):
+            pbtn = QPushButton(title, ortho_tab)
+            pbtn.clicked.connect(lambda _c=False, xp=xv, yp=yv, zp=zv: self._apply_preset(xp, yp, zp))
+            preset_row.addWidget(pbtn)
+        preset_row.addStretch(1)
+        ortho_root.addLayout(preset_row)
+
+        form = QFormLayout()
+        form.setSpacing(6)
+
+        def _make_axis_row(
+            span_default: float,
+            count_default: int,
+            expr_default: str,
+            placeholder: str,
+        ) -> tuple[QDoubleSpinBox, QSpinBox, QLineEdit, QWidget]:
+            row_w = QWidget(ortho_tab)
+            hl = QHBoxLayout(row_w)
+            hl.setContentsMargins(0, 0, 0, 0)
+            hl.setSpacing(4)
+            sp = QDoubleSpinBox(row_w)
+            sp.setRange(0.5, 200.0)
+            sp.setDecimals(2)
+            sp.setSingleStep(0.5)
+            sp.setValue(span_default)
+            sp.setSuffix(" m")
+            cnt = QSpinBox(row_w)
+            cnt.setRange(1, 200)
+            cnt.setValue(count_default)
+            cnt.setPrefix("× ")
+            cnt.setSuffix(" 跨")
+            expr = QLineEdit(expr_default, row_w)
+            expr.setPlaceholderText(placeholder)
+            hl.addWidget(sp)
+            hl.addWidget(cnt)
+            hl.addWidget(QLabel("或表达式:", row_w))
+            hl.addWidget(expr, stretch=1)
+            return sp, cnt, expr, row_w
+
+        self.x_span_spin, self.x_count_spin, self.x_spans_edit, x_row_w = _make_axis_row(
+            6.0, 3, "6.0*3", "支持 10.5*20 / 20@10.5 / 6.0*2, 8.4"
+        )
+        self.y_span_spin, self.y_count_spin, self.y_spans_edit, y_row_w = _make_axis_row(
+            6.0, 2, "6.0*2", "支持 8.0*4 / 6.0, 5.0"
+        )
+        self.z_span_spin, self.z_count_spin, self.stories_edit, z_row_w = _make_axis_row(
+            3.6, 3, "3.6*3", "支持 3.6*5 / 4.5, 3.6*4"
+        )
+        self.z_count_spin.setSuffix(" 层")
+
+        for sp, cnt, expr in (
+            (self.x_span_spin, self.x_count_spin, self.x_spans_edit),
+            (self.y_span_spin, self.y_count_spin, self.y_spans_edit),
+            (self.z_span_spin, self.z_count_spin, self.stories_edit),
+        ):
+            sp.valueChanged.connect(lambda _v, s=sp, c=cnt, e=expr: self._sync_spin_to_expr(s, c, e))
+            cnt.valueChanged.connect(lambda _v, s=sp, c=cnt, e=expr: self._sync_spin_to_expr(s, c, e))
+            expr.textChanged.connect(lambda _t: self._update_preview())
+
+        self.col_sec_edit = QLineEdit("COL500x500", ortho_tab)
+        self.beam_sec_edit = QLineEdit("BEAM300x600", ortho_tab)
+        self.grid_only_check = QCheckBox("仅生成辅助轴网线（不预先生成柱梁框架）", ortho_tab)
+
+        form.addRow("X 向开间:", x_row_w)
+        form.addRow("Y 向进深:", y_row_w)
+        form.addRow("Z 向层高:", z_row_w)
         form.addRow("默认柱截面:", self.col_sec_edit)
         form.addRow("默认梁截面:", self.beam_sec_edit)
+        form.addRow("", self.grid_only_check)
+        ortho_root.addLayout(form)
+
+        self.preview_label = QLabel(ortho_tab)
+        self.preview_label.setStyleSheet("color: #38bdf8; font-size: 12px;")
+        ortho_root.addWidget(self.preview_label)
+        self._update_preview()
+        self.tabs.addTab(ortho_tab, "正交标准轴网")
+
+        polar_tab = QWidget(self.tabs)
+        p_form = QFormLayout(polar_tab)
+        self.polar_center_edit = QLineEdit("0.0, 0.0", polar_tab)
+        self.polar_radii_edit = QLineEdit("4.0*3", polar_tab)
+        self.polar_angles_edit = QLineEdit("0, 30, 60, 90, 120, 150, 180", polar_tab)
+        self.polar_arc_beams_check = QCheckBox("同时沿圆弧与径向生成框架梁", polar_tab)
+        p_form.addRow("圆心坐标 (u, v m):", self.polar_center_edit)
+        p_form.addRow("半径序列 R (m, 支持 4.0*3):", self.polar_radii_edit)
+        p_form.addRow("放射角序列 (°):", self.polar_angles_edit)
+        p_form.addRow("", self.polar_arc_beams_check)
+        self.tabs.addTab(polar_tab, "极坐标 / 弧形轴网")
+
+        root.addWidget(self.tabs)
 
         row = QHBoxLayout()
-        ok_btn = QPushButton("生成轴网与框架", self)
+        ok_btn = QPushButton("生成轴网", self)
         cancel_btn = QPushButton("取消", self)
         ok_btn.clicked.connect(self.accept)
         cancel_btn.clicked.connect(self.reject)
         row.addStretch(1)
         row.addWidget(ok_btn)
         row.addWidget(cancel_btn)
-        form.addRow(row)
+        root.addLayout(row)
 
     @staticmethod
-    def _parse_floats(txt: str) -> list[float]:
-        return [float(tok.strip()) for tok in txt.replace("，", ",").split(",") if tok.strip()]
+    def _format_repeat(span_val: float, count: int) -> str:
+        val_txt = f"{span_val:g}"
+        return val_txt if count <= 1 else f"{val_txt}*{count}"
+
+    def _sync_spin_to_expr(self, sp: QDoubleSpinBox, cnt: QSpinBox, expr: QLineEdit) -> None:
+        expr.setText(self._format_repeat(float(sp.value()), int(cnt.value())))
+
+    def _apply_preset(
+        self,
+        xv: tuple[float, int],
+        yp: tuple[float, int],
+        zp: tuple[float, int],
+    ) -> None:
+        for sp, cnt, expr, (val, n) in (
+            (self.x_span_spin, self.x_count_spin, self.x_spans_edit, xv),
+            (self.y_span_spin, self.y_count_spin, self.y_spans_edit, yp),
+            (self.z_span_spin, self.z_count_spin, self.stories_edit, zp),
+        ):
+            sp.blockSignals(True)
+            cnt.blockSignals(True)
+            sp.setValue(val)
+            cnt.setValue(n)
+            sp.blockSignals(False)
+            cnt.blockSignals(False)
+            expr.setText(self._format_repeat(val, n))
+
+    def _update_preview(self) -> None:
+        try:
+            xs = parse_span_expression(self.x_spans_edit.text())
+            ys = parse_span_expression(self.y_spans_edit.text())
+            zs = parse_span_expression(self.stories_edit.text())
+            self.preview_label.setText(
+                f"预览规模：X = {len(xs)} 跨 (总长 {sum(xs):.1f} m) × "
+                f"Y = {len(ys)} 跨 (总宽 {sum(ys):.1f} m) × "
+                f"Z = {len(zs)} 层 (总高 {sum(zs):.1f} m)"
+            )
+        except Exception as exc:
+            self.preview_label.setText(f"表达式提示：{exc}")
+
+    @staticmethod
+    def _parse_floats(txt: str, *, allow_non_positive: bool = False) -> list[float]:
+        return parse_span_expression(txt, allow_non_positive=allow_non_positive)
+
+    def mode(self) -> str:
+        return "polar" if self.tabs.currentIndex() == 1 else "orthogonal"
+
+    def grid_only(self) -> bool:
+        return bool(self.grid_only_check.isChecked())
 
     def values(self) -> tuple[list[float], list[float], list[float], str, str]:
         return (
-            self._parse_floats(self.x_spans_edit.text()),
-            self._parse_floats(self.y_spans_edit.text()),
-            self._parse_floats(self.stories_edit.text()),
+            parse_span_expression(self.x_spans_edit.text()),
+            parse_span_expression(self.y_spans_edit.text()),
+            parse_span_expression(self.stories_edit.text()),
             self.col_sec_edit.text().strip() or "COL500x500",
             self.beam_sec_edit.text().strip() or "BEAM300x600",
+        )
+
+    def polar_values(self) -> tuple[tuple[float, float], list[float], list[float], bool]:
+        pts = parse_span_expression(self.polar_center_edit.text(), allow_non_positive=True)
+        center = (pts[0] if len(pts) > 0 else 0.0, pts[1] if len(pts) > 1 else 0.0)
+        return (
+            center,
+            parse_span_expression(self.polar_radii_edit.text()),
+            parse_span_expression(self.polar_angles_edit.text(), allow_non_positive=True),
+            bool(self.polar_arc_beams_check.isChecked()),
+        )
+
+
+def _pair_widget(parent: QWidget, label_text: str, field_widget: QWidget) -> QWidget:
+    pair = QWidget(parent)
+    lay = QHBoxLayout(pair)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(4)
+    lay.addWidget(QLabel(label_text, pair))
+    lay.addWidget(field_widget)
+    return pair
+
+
+class _BatchSecondaryBeamDialog(QDialog):
+    """Modal dialog to batch-create X/Y secondary beams in selected bays or all bays."""
+
+    def __init__(
+        self,
+        *,
+        selected_bay_count: int,
+        total_bay_count: int,
+        section_items: list[str],
+        default_section: str = "H350x175x7x11",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("批量布置柱跨次梁（支持 X/Y 双向网格次梁）")
+        self.setMinimumWidth(420)
+        root = QVBoxLayout(self)
+
+        if selected_bay_count > 0:
+            scope_text = (
+                f"作用域：已选 {selected_bay_count} 个柱跨"
+                f"（取消选中可应用到全层全部 {total_bay_count} 个柱跨）"
+            )
+        else:
+            scope_text = f"作用域：未单独选跨，将自动批量应用到当前层全部 {total_bay_count} 个封闭柱跨"
+        self.scope_label = QLabel(scope_text, self)
+        self.scope_label.setStyleSheet("color: #38bdf8; font-size: 12px;")
+        root.addWidget(self.scope_label)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.x_count_spin = QSpinBox(self)
+        self.x_count_spin.setRange(0, 20)
+        self.x_count_spin.setValue(2)
+        self.x_count_spin.setSuffix(" 道")
+
+        self.y_count_spin = QSpinBox(self)
+        self.y_count_spin.setRange(0, 20)
+        self.y_count_spin.setValue(2)
+        self.y_count_spin.setSuffix(" 道")
+
+        self.section_combo = QComboBox(self)
+        self.section_combo.setEditable(True)
+        seen: set[str] = set()
+        for item in [default_section, "H350x175x7x11", "BEAM250x500", "BEAM300x600"] + section_items:
+            s = item.strip()
+            if s and s not in seen:
+                seen.add(s)
+                self.section_combo.addItem(s)
+
+        self.pin_check = QCheckBox("两端铰接（主次梁交点自动打断，次梁交叉节点保持连续）", self)
+        self.pin_check.setChecked(True)
+        self.all_bays_check = QCheckBox("忽略选区，强制应用到本层全部柱跨", self)
+        self.all_bays_check.setChecked(selected_bay_count == 0)
+
+        self.hint_label = QLabel(self)
+        self._update_hint(selected_bay_count, total_bay_count)
+        self.x_count_spin.valueChanged.connect(
+            lambda _v: self._update_hint(selected_bay_count, total_bay_count)
+        )
+        self.y_count_spin.valueChanged.connect(
+            lambda _v: self._update_hint(selected_bay_count, total_bay_count)
+        )
+        self.all_bays_check.toggled.connect(lambda _c: self._update_hint(selected_bay_count, total_bay_count))
+
+        form.addRow("平行 X 向次梁道数:", self.x_count_spin)
+        form.addRow("平行 Y 向次梁道数:", self.y_count_spin)
+        form.addRow("次梁截面:", self.section_combo)
+        form.addRow("", self.pin_check)
+        form.addRow("", self.all_bays_check)
+        root.addLayout(form)
+        root.addWidget(self.hint_label)
+
+        btn_row = QHBoxLayout()
+        ok_btn = QPushButton("批量生成次梁", self)
+        cancel_btn = QPushButton("取消", self)
+        ok_btn.clicked.connect(self.accept)
+        cancel_btn.clicked.connect(self.reject)
+        btn_row.addStretch(1)
+        btn_row.addWidget(ok_btn)
+        btn_row.addWidget(cancel_btn)
+        root.addLayout(btn_row)
+
+    def _update_hint(self, sel_cnt: int, tot_cnt: int) -> None:
+        nx = int(self.x_count_spin.value())
+        ny = int(self.y_count_spin.value())
+        target_bays = tot_cnt if self.all_bays_check.isChecked() or sel_cnt == 0 else sel_cnt
+        self.hint_label.setText(
+            f"效果：每跨 X向{nx}道（Y分{nx + 1}等分）+ Y向{ny}道（X分{ny + 1}等分），"
+            f"将应用于 {target_bays} 个柱跨"
+        )
+
+    def values(self) -> tuple[int, int, str, bool, bool]:
+        return (
+            int(self.x_count_spin.value()),
+            int(self.y_count_spin.value()),
+            self.section_combo.currentText().strip() or "H350x175x7x11",
+            bool(self.pin_check.isChecked()),
+            bool(self.all_bays_check.isChecked()),
         )
 
 
@@ -182,10 +468,12 @@ class Layout2DPanel(QWidget):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("Layout2DPanel")
+        self.setMinimumWidth(220)
         self._ensure_session = ensure_session
         self._model: UsmModel | None = None
         self._edit_session: ModelEditSession | None = None
         self._underlay: UnderlayDocument | None = None
+        self.custom_grids = CustomGridStore()
         self._planes: list[WorkingPlane] = build_working_planes(None)
         self._active_plane: WorkingPlane = self._planes[0]
         self._selected_items: list[tuple[str, str]] = []
@@ -195,18 +483,15 @@ class Layout2DPanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(2)
 
-        # --- Row 1: Working Plane + Underlay + Split Controls ---
+        # --- Row 1: Working Plane + Underlay + Split Controls (auto-wraps in narrow split view) ---
         top_bar = QFrame(self)
         top_bar.setObjectName("layout2dTopBar")
-        top_lay = QHBoxLayout(top_bar)
-        top_lay.setContentsMargins(6, 4, 6, 4)
-        top_lay.setSpacing(6)
+        top_lay = FlowLayout(top_bar, margins=(6, 4, 6, 4), h_spacing=6, v_spacing=4)
 
-        top_lay.addWidget(QLabel("工作面:", top_bar))
         self.plane_combo = QComboBox(top_bar)
-        self.plane_combo.setMinimumWidth(170)
+        self.plane_combo.setMinimumWidth(145)
         self.plane_combo.currentIndexChanged.connect(self._on_plane_changed)
-        top_lay.addWidget(self.plane_combo)
+        top_lay.addWidget(_pair_widget(top_bar, "工作面:", self.plane_combo))
 
         self.ghost_below_check = QCheckBox("叠显下层柱墙", top_bar)
         self.ghost_below_check.setChecked(True)
@@ -230,7 +515,14 @@ class Layout2DPanel(QWidget):
         self.export_dxf_btn.clicked.connect(self._on_export_dxf_dialog)
         top_lay.addWidget(self.export_dxf_btn)
 
-        top_lay.addStretch(1)
+        self.auto_slab_btn = QPushButton("自动生成楼板", top_bar)
+        self.auto_slab_btn.setToolTip("自动识别当前平面所有梁/墙封闭房间并一次性生成楼板")
+        self.auto_slab_btn.clicked.connect(self.auto_generate_slabs)
+        top_lay.addWidget(self.auto_slab_btn)
+
+        self.clear_grids_btn = QPushButton("清空自绘轴网", top_bar)
+        self.clear_grids_btn.clicked.connect(self.clear_custom_grids)
+        top_lay.addWidget(self.clear_grids_btn)
 
         self.fit_btn = QPushButton("全图适配", top_bar)
         self.fit_btn.clicked.connect(lambda: self.canvas.fit_extents())
@@ -242,12 +534,10 @@ class Layout2DPanel(QWidget):
         top_lay.addWidget(self.split_2d3d_btn)
         root.addWidget(top_bar)
 
-        # --- Row 2: CAD Draw & Modify Toolbar ---
+        # --- Row 2: CAD Draw & Modify Toolbar (auto-wraps in narrow split view) ---
         tool_bar = QFrame(self)
         tool_bar.setObjectName("layout2dToolBar")
-        t_lay = QHBoxLayout(tool_bar)
-        t_lay.setContentsMargins(6, 2, 6, 2)
-        t_lay.setSpacing(4)
+        t_lay = FlowLayout(tool_bar, margins=(6, 2, 6, 2), h_spacing=4, v_spacing=3)
         self.tool_buttons: dict[DrawToolKind, QPushButton] = {}
         for kind, label in _TOOL_SPECS:
             btn = QPushButton(label, tool_bar)
@@ -267,17 +557,17 @@ class Layout2DPanel(QWidget):
         self.redo_btn = QPushButton("重做", tool_bar)
         self.redo_btn.clicked.connect(self.redoRequested.emit)
         t_lay.addWidget(self.redo_btn)
-        t_lay.addStretch(1)
         root.addWidget(tool_bar)
 
-        # --- Row 3: Quick Semantic Properties Bar ---
+        # --- Row 3: Quick Semantic Properties Bar (auto-wraps in narrow split view) ---
         prop_bar = QFrame(self)
-        prop_lay = QHBoxLayout(prop_bar)
-        prop_lay.setContentsMargins(6, 2, 6, 2)
-        prop_lay.setSpacing(6)
+        prop_lay = FlowLayout(prop_bar, margins=(6, 2, 6, 2), h_spacing=6, v_spacing=3)
 
-        prop_lay.addWidget(QLabel("截面:", prop_bar))
-        self.section_combo = QComboBox(prop_bar)
+        sec_wrap = QWidget(prop_bar)
+        sec_row = QHBoxLayout(sec_wrap)
+        sec_row.setContentsMargins(0, 0, 0, 0)
+        sec_row.setSpacing(3)
+        self.section_combo = QComboBox(sec_wrap)
         self.section_combo.setEditable(True)
         self.section_combo.addItems(
             [
@@ -290,29 +580,62 @@ class Layout2DPanel(QWidget):
                 "P219x8",
             ]
         )
-        prop_lay.addWidget(self.section_combo)
+        self.add_section_btn = QPushButton("+截面", sec_wrap)
+        self.add_section_btn.setToolTip("手动参数化新建矩形 / H型钢 / 箱形 / 圆管 / 变截面并保存")
+        self.add_section_btn.clicked.connect(self._on_add_section_dialog)
+        sec_row.addWidget(self.section_combo)
+        sec_row.addWidget(self.add_section_btn)
+        prop_lay.addWidget(_pair_widget(prop_bar, "截面:", sec_wrap))
 
-        prop_lay.addWidget(QLabel("板/墙厚:", prop_bar))
+        self.infill_div_combo = QComboBox(prop_bar)
+        for div_val, label in (
+            (None, "按间距自动"),
+            (2, "2 等分 (1根)"),
+            (3, "3 等分 (2根)"),
+            (4, "4 等分 (3根)"),
+            (5, "5 等分 (4根)"),
+            (6, "6 等分 (5根)"),
+        ):
+            self.infill_div_combo.addItem(label, div_val)
+        self.infill_div_combo.setCurrentIndex(2)  # default 3 等分
+        self.infill_div_combo.currentIndexChanged.connect(self._on_infill_div_changed)
+        prop_lay.addWidget(_pair_widget(prop_bar, "次梁等分:", self.infill_div_combo))
+
+        self.infill_selected_btn = QPushButton("双梁/板等分次梁", prop_bar)
+        self.infill_selected_btn.setToolTip("选中 2 根平行边界梁或 1 块楼板后点击，按所选等分数自动布次梁")
+        self.infill_selected_btn.clicked.connect(self.infill_selected_bay_or_beams)
+        prop_lay.addWidget(self.infill_selected_btn)
+
+        self.batch_infill_btn = QPushButton("批量布次梁...", prop_bar)
+        self.batch_infill_btn.setToolTip("设置 X向/Y向 次梁道数（如 2道×2道），批量应用到所选或全部柱跨")
+        self.batch_infill_btn.clicked.connect(self._on_batch_infill_dialog)
+        prop_lay.addWidget(self.batch_infill_btn)
+
+        self.align_beam_top_btn = QPushButton("梁顶平齐", prop_bar)
+        self.align_beam_top_btn.setToolTip(
+            "将所选梁（未选则对全模型所有梁）设为顶中心对齐 (cardinal_point=8)，使主次梁顶面处于同一标高"
+        )
+        self.align_beam_top_btn.clicked.connect(self.align_beams_top)
+        prop_lay.addWidget(self.align_beam_top_btn)
+
         self.thickness_spin = QSpinBox(prop_bar)
         self.thickness_spin.setRange(60, 1200)
         self.thickness_spin.setSingleStep(20)
         self.thickness_spin.setValue(120)
         self.thickness_spin.setSuffix(" mm")
-        prop_lay.addWidget(self.thickness_spin)
+        prop_lay.addWidget(_pair_widget(prop_bar, "板/墙厚:", self.thickness_spin))
 
-        prop_lay.addWidget(QLabel("支座:", prop_bar))
         self.restraint_combo = QComboBox(prop_bar)
         for key in ("FIXED", "PINNED", "ROLLER_Z", "FREE"):
             self.restraint_combo.addItem(key, key)
-        prop_lay.addWidget(self.restraint_combo)
+        prop_lay.addWidget(_pair_widget(prop_bar, "支座:", self.restraint_combo))
 
-        prop_lay.addWidget(QLabel("偏移距:", prop_bar))
         self.offset_spin = QDoubleSpinBox(prop_bar)
         self.offset_spin.setRange(0.05, 50.0)
         self.offset_spin.setSingleStep(0.5)
         self.offset_spin.setValue(3.0)
         self.offset_spin.setSuffix(" m")
-        prop_lay.addWidget(self.offset_spin)
+        prop_lay.addWidget(_pair_widget(prop_bar, "偏移距:", self.offset_spin))
 
         self.auto_split_check = QCheckBox("交点打断", prop_bar)
         self.auto_split_check.setChecked(True)
@@ -331,7 +654,6 @@ class Layout2DPanel(QWidget):
         self.snap_check.toggled.connect(self._on_snap_toggled)
         prop_lay.addWidget(self.snap_check)
 
-        prop_lay.addStretch(1)
         root.addWidget(prop_bar)
 
         # --- Middle Area: Canvas + Collapsible Underlay Drawer ---
@@ -422,17 +744,21 @@ class Layout2DPanel(QWidget):
         cmd_bar = QFrame(self)
         c_lay = QHBoxLayout(cmd_bar)
         c_lay.setContentsMargins(6, 3, 6, 3)
-        c_lay.setSpacing(8)
+        c_lay.setSpacing(6)
         self.prompt_label = QLabel(_TOOL_PROMPTS[DrawToolKind.SELECT], cmd_bar)
+        self.prompt_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.prompt_label.setMinimumWidth(40)
         c_lay.addWidget(self.prompt_label, stretch=1)
 
         self.coord_label = QLabel("(0.000, 0.000)", cmd_bar)
-        self.coord_label.setMinimumWidth(185)
+        self.coord_label.setMinimumWidth(105)
+        self.coord_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
         c_lay.addWidget(self.coord_label)
 
         self.coord_input = QLineEdit(cmd_bar)
         self.coord_input.setPlaceholderText("坐标输入: @dx,dy 或 6.0<0")
-        self.coord_input.setFixedWidth(185)
+        self.coord_input.setMinimumWidth(90)
+        self.coord_input.setMaximumWidth(185)
         self.coord_input.returnPressed.connect(self._on_coord_input_submitted)
         c_lay.addWidget(self.coord_input)
 
@@ -443,6 +769,7 @@ class Layout2DPanel(QWidget):
 
         self._updating_layer_table = False
         self._sync_plane_combo(keep_name=None)
+        self._on_infill_div_changed()
         self.set_tool(DrawToolKind.SELECT)
 
     # ------------------------------------------------------------------
@@ -496,8 +823,31 @@ class Layout2DPanel(QWidget):
             self._model,
             self._active_plane,
             show_below_ghost=bool(self.ghost_below_check.isChecked()),
+            custom_grids=self.custom_grids,
         )
         self.canvas.set_scene_data(proj, self._underlay, fit_view=fit_view)
+
+    def load_custom_grids_for_usm(self, usm_path: Path | None) -> None:
+        if usm_path is None:
+            self.custom_grids.clear()
+        else:
+            loaded = CustomGridStore.load_sidecar(usm_path)
+            self.custom_grids = loaded if loaded is not None else CustomGridStore()
+        self.refresh_projection(fit_view=False)
+
+    def save_custom_grids_for_usm(self, usm_path: Path) -> None:
+        if self.custom_grids.lines or self.custom_grids.arcs:
+            self.custom_grids.save_sidecar(usm_path)
+
+    def clear_custom_grids(self) -> None:
+        self.custom_grids.clear()
+        self.refresh_projection(fit_view=False)
+        self.prompt_label.setText("已清空自绘直线/弧形轴网")
+
+    def _on_infill_div_changed(self) -> None:
+        div = self.infill_div_combo.currentData()
+        self.canvas.state_machine.infill_divisions = int(div) if div is not None else 3
+        self.canvas.update()
 
     def set_selected_items(self, items: list[tuple[str, str]]) -> None:
         self._selected_items = list(items)
@@ -518,7 +868,13 @@ class Layout2DPanel(QWidget):
             if idx >= 0:
                 self.section_combo.setCurrentIndex(idx)
         elif (
-            kind in (DrawToolKind.BEAM, DrawToolKind.SECONDARY_BEAM)
+            kind
+            in (
+                DrawToolKind.BEAM,
+                DrawToolKind.SECONDARY_BEAM,
+                DrawToolKind.ARC_BEAM,
+                DrawToolKind.BAY_INFILL,
+            )
             and "COL" in self.section_combo.currentText().upper()
         ):
             idx = self.section_combo.findText("BEAM300x600")
@@ -601,11 +957,69 @@ class Layout2DPanel(QWidget):
                 return
 
             sm.points.append((u, v))
+            if tool in (DrawToolKind.GRID_ARC, DrawToolKind.ARC_BEAM, DrawToolKind.ARC_WALL):
+                if len(sm.points) == 1:
+                    self.prompt_label.setText("已定起点，请点击圆弧经过的第二点")
+                    return
+                if len(sm.points) == 2:
+                    self.prompt_label.setText("请点击圆弧终点完成绘制")
+                    return
+                p1, p2, p3 = sm.points[0], sm.points[1], sm.points[2]
+                sm.points.clear()
+                if tool == DrawToolKind.GRID_ARC:
+                    arc = self.custom_grids.add_arc_3pt(p1, p2, p3)
+                    self.refresh_projection(fit_view=False)
+                    self.prompt_label.setText(
+                        f"已绘制弧形轴网 {arc.label} (R={arc.radius_m:.2f} m, Δθ={abs(arc.sweep_deg):.1f}°)"
+                    )
+                elif tool == DrawToolKind.ARC_BEAM:
+                    mids = draw_arc_beam(
+                        sess,
+                        self._active_plane,
+                        p1,
+                        p2,
+                        p3,
+                        section_spec=sec,
+                        auto_split=auto_split,
+                    )
+                    self._finish_edit(f"已绘制弧形梁 ({len(mids)} 段: {', '.join(mids[:4])})")
+                else:
+                    wids = draw_arc_shear_wall(
+                        sess,
+                        self._active_plane,
+                        p1,
+                        p2,
+                        p3,
+                        thickness_m=thick_m,
+                    )
+                    self._finish_edit(f"已绘制弧形剪力墙 ({len(wids)} 片, 厚 {int(thick_m * 1000)} mm)")
+                return
+
             if len(sm.points) < 2:
                 return
             p1, p2 = sm.points[0], sm.points[1]
 
-            if tool in (DrawToolKind.BEAM, DrawToolKind.SECONDARY_BEAM):
+            if tool == DrawToolKind.GRID_LINE:
+                sm.points.clear()
+                grid_line = self.custom_grids.add_line(p1, p2)
+                self.refresh_projection(fit_view=False)
+                self.prompt_label.setText(f"已绘制直线轴网 {grid_line.label}")
+            elif tool == DrawToolKind.BAY_INFILL:
+                sm.points.clear()
+                div = self.infill_div_combo.currentData()
+                poly_uv = [(p1[0], p1[1]), (p2[0], p1[1]), (p2[0], p2[1]), (p1[0], p2[1])]
+                mids = auto_infill_secondary_beams_in_bay(
+                    sess,
+                    self._active_plane,
+                    poly_uv,
+                    max_spacing_m=2.8,
+                    n_divisions=int(div) if div is not None else None,
+                    section_spec=sec,
+                    pin_ends=True,
+                    along_short_span=True,
+                )
+                self._finish_edit(f"已在跨内布置 {len(mids)} 段等分次梁 ({sec})")
+            elif tool in (DrawToolKind.BEAM, DrawToolKind.SECONDARY_BEAM):
                 pin = tool == DrawToolKind.SECONDARY_BEAM
                 mids = draw_beam(
                     sess,
@@ -708,13 +1122,191 @@ class Layout2DPanel(QWidget):
             self._pending_member_id = None
             self.prompt_label.setText(f"修改命令异常: {exc}")
 
+    def _on_add_section_dialog(self) -> None:
+        try:
+            sess = self._active_session()
+            mats = [m.id for m in sess.model.materials]
+            dlg = AddSectionDialog(existing_materials=mats, parent=self)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            sec_id, shape, dims_m, mat_id = dlg.values()
+            sec = add_custom_section(
+                sess,
+                section_id=sec_id,
+                shape=shape,
+                dims_m=dims_m,
+                material_id=mat_id,
+            )
+            if self.section_combo.findText(sec.id) < 0:
+                self.section_combo.addItem(sec.id)
+            self.section_combo.setCurrentText(sec.id)
+            self._finish_edit(f"已手动添加自定义截面 {sec.id} ({sec.shape}, {sec.material_id})")
+        except Exception as exc:
+            QMessageBox.critical(self, "新建截面失败", str(exc))
+
+    def auto_generate_slabs(self) -> list[str]:
+        try:
+            sess = self._active_session()
+            thick_m = max(0.05, float(self.thickness_spin.value()) / 1000.0)
+            created = auto_generate_slabs_on_plane(
+                sess,
+                self._active_plane,
+                thickness_m=thick_m,
+                material_id="C30",
+            )
+            if created:
+                self._finish_edit(
+                    f"已自动识别封闭跨并生成 {len(created)} 块楼板 (厚 {int(thick_m * 1000)} mm)"
+                )
+            else:
+                self.prompt_label.setText("当前平面未发现尚未生板的封闭梁/墙房间")
+            return created
+        except Exception as exc:
+            self.prompt_label.setText(f"自动生成楼板失败: {exc}")
+            return []
+
+    def infill_selected_bay_or_beams(self) -> list[str]:
+        try:
+            sess = self._active_session()
+            sec = self.section_combo.currentText().strip() or "H350x175x7x11"
+            div = self.infill_div_combo.currentData()
+            n_div = int(div) if div is not None else 3
+            mids = [oid for t, oid in self._selected_items if t == "member"]
+            aids = [oid for t, oid in self._selected_items if t == "area"]
+            if len(mids) >= 2:
+                created = infill_secondary_beams_between_members(
+                    sess,
+                    self._active_plane,
+                    mids[0],
+                    mids[1],
+                    n_divisions=n_div,
+                    section_spec=sec,
+                    pin_ends=True,
+                )
+                self._finish_edit(f"已在选定双梁间 {n_div} 等分生成 {len(created)} 段次梁")
+                return created
+            if aids:
+                node_map = {n.id: n for n in sess.model.nodes}
+                area = next((a for a in sess.model.areas if a.id == aids[0]), None)
+                if area is not None:
+                    poly = [
+                        self._active_plane.project_point(node_map[nid].xyz)
+                        for nid in area.node_ids
+                        if nid in node_map
+                    ]
+                    created = auto_infill_secondary_beams_in_bay(
+                        sess,
+                        self._active_plane,
+                        poly,
+                        n_divisions=int(div) if div is not None else None,
+                        max_spacing_m=2.8,
+                        section_spec=sec,
+                        pin_ends=True,
+                        along_short_span=True,
+                    )
+                    self._finish_edit(f"已在选定板跨 {n_div} 等分生成 {len(created)} 段次梁")
+                    return created
+            self.prompt_label.setText("请先选中 2 根平行边界梁或 1 块楼板，或切换至「跨内布次梁」框选")
+            return []
+        except Exception as exc:
+            self.prompt_label.setText(f"次梁等分布置失败: {exc}")
+            return []
+
+    def _on_batch_infill_dialog(self) -> None:
+        try:
+            sess = self._active_session()
+            all_bays = find_closed_bays_on_plane(sess.model, self._active_plane)
+            aids = [oid for t, oid in self._selected_items if t == "area"]
+            mids = [oid for t, oid in self._selected_items if t == "member"]
+            sel_cnt = len(aids) if aids else (1 if len(mids) >= 3 else 0)
+            sec_items = [self.section_combo.itemText(i) for i in range(self.section_combo.count())]
+            cur_sec = self.section_combo.currentText().strip()
+            default_sec = cur_sec if ("COL" not in cur_sec.upper()) else "H350x175x7x11"
+            dlg = _BatchSecondaryBeamDialog(
+                selected_bay_count=sel_cnt,
+                total_bay_count=len(all_bays),
+                section_items=sec_items,
+                default_section=default_sec,
+                parent=self,
+            )
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            nx, ny, sec, pin_ends, force_all = dlg.values()
+            if nx == 0 and ny == 0:
+                self.prompt_label.setText("X 向和 Y 向次梁道数不能同时为 0")
+                return
+            res = batch_infill_secondary_beams(
+                sess,
+                self._active_plane,
+                area_ids=None if force_all else (aids or None),
+                member_ids=None if force_all else (mids or None),
+                x_beam_count=nx,
+                y_beam_count=ny,
+                section_spec=sec,
+                pin_ends=pin_ends,
+            )
+            created = res["created_members"]
+            bay_cnt = res["bay_count"]
+            self._finish_edit(
+                f"已批量布置次梁（X向{nx}道, Y向{ny}道）：共 {bay_cnt} 跨，新增 {len(created)} 段梁 ({sec})"  # type: ignore[arg-type]
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "批量布置次梁失败", str(exc))
+
+    def align_beams_top(self) -> None:
+        try:
+            sess = self._active_session()
+            mids = [oid for kind, oid in self._selected_items if kind == "member"]
+            changed = align_beams_cardinal_point(sess, mids or None, cardinal_point=8)
+            if changed <= 0:
+                self.prompt_label.setText("当前目标梁已全部保持顶中心平齐 (cardinal_point=8)")
+                return
+            self._finish_edit(f"已将 {changed} 根梁设为顶面平齐 (cardinal_point=8)")
+        except Exception as exc:
+            QMessageBox.critical(self, "梁顶平齐失败", str(exc))
+
     def _on_generate_grid_dialog(self) -> None:
         dlg = _QuickGridDialog(self)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         try:
-            xs, ys, zs, col_sec, beam_sec = dlg.values()
             sess = self._active_session()
+            if dlg.mode() == "polar":
+                center, radii, angles, make_beams = dlg.polar_values()
+                arcs, lines = self.custom_grids.generate_polar_grids(center, radii, angles)
+                if make_beams and radii and angles:
+                    from structai.viewer.layout2d.topology_ops import draw_arc_beam_by_center
+
+                    sec = self.section_combo.currentText().strip() or "BEAM300x600"
+                    a_min, a_max = min(angles), max(angles)
+                    sweep = (
+                        360.0 if len(angles) >= 2 and abs((a_max - a_min) - 360.0) < 1e-3 else (a_max - a_min)
+                    )
+                    for r in radii:
+                        if sweep > 1e-3:
+                            draw_arc_beam_by_center(
+                                sess,
+                                self._active_plane,
+                                center,
+                                r,
+                                a_min,
+                                sweep,
+                                section_spec=sec,
+                            )
+                self._finish_edit(
+                    f"已生成极坐标/弧形轴网：{len(arcs)} 道弧线, {len(lines)} 道射线",
+                    fit=True,
+                )
+                return
+
+            xs, ys, zs, col_sec, beam_sec = dlg.values()
+            if dlg.grid_only():
+                gx, gy = self.custom_grids.generate_orthogonal_grids(xs, ys)
+                self.refresh_projection(fit_view=True)
+                self.prompt_label.setText(
+                    f"已生成正交辅助轴网：{len(gx)} 道 X 轴 × {len(gy)} 道 Y 轴（可直接捕捉画柱/梁）"
+                )
+                return
             stats = generate_orthogonal_frame_grid(
                 sess,
                 x_spans=xs,
@@ -897,7 +1489,13 @@ class Layout2DPanel(QWidget):
         try:
             from structai.viewer.layout2d.dxf_export import export_layout_dxf
 
-            rep = export_layout_dxf(model, path_str, plane=self._active_plane, export_all_plans=True)
+            rep = export_layout_dxf(
+                model,
+                path_str,
+                plane=self._active_plane,
+                export_all_plans=True,
+                custom_grids=self.custom_grids,
+            )
             self.prompt_label.setText(
                 f"已导出提资 DXF -> {rep.output_dxf.name} "
                 f"(平面={rep.plane_count}, 柱={rep.column_count}, 梁={rep.beam_count}, 墙={rep.wall_count})"

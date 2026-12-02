@@ -50,6 +50,7 @@ class DocumentViewportTabs(QWidget):
         self._headless = headless
         self._split_active = False
         self._layout2d_split_active = False
+        self._layout2d_split_sizes: list[int] | None = None
         self._global_widget = global_widget
 
         root_layout = QVBoxLayout(self)
@@ -69,6 +70,9 @@ class DocumentViewportTabs(QWidget):
         global_layout.setSpacing(0)
 
         self.global_splitter = QSplitter(Qt.Orientation.Horizontal, self.global_page)
+        self.global_splitter.setChildrenCollapsible(False)
+        self.global_splitter.setHandleWidth(7)
+        self.global_splitter.setOpaqueResize(True)
         self.global_splitter.addWidget(global_widget)
         global_layout.addWidget(self.global_splitter)
         self.tab_widget.addTab(self.global_page, "整体结构 3D")
@@ -118,9 +122,7 @@ class DocumentViewportTabs(QWidget):
         vtu_frame_layout.setSpacing(0)
 
         if self._headless:
-            self.vtu_placeholder = QLabel(
-                "Headless VTU Offscreen Viewport", self.vtu_canvas_frame
-            )
+            self.vtu_placeholder = QLabel("Headless VTU Offscreen Viewport", self.vtu_canvas_frame)
             self.vtu_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.vtu_placeholder.setStyleSheet("color: #64748b; font-size: 13px;")
             vtu_frame_layout.addWidget(self.vtu_placeholder)
@@ -225,10 +227,18 @@ class DocumentViewportTabs(QWidget):
             if self.global_splitter.indexOf(self.layout2d_widget) == -1:
                 self.global_splitter.insertWidget(0, self.layout2d_widget)
             self.layout2d_widget.show()
-            self.global_splitter.setSizes([580, 520])
+            if self._layout2d_split_sizes and all(s > 100 for s in self._layout2d_split_sizes):
+                self.global_splitter.setSizes(self._layout2d_split_sizes)
+            else:
+                total_w = max(720, self.global_splitter.width() or self.width())
+                left_w = total_w // 2
+                self.global_splitter.setSizes([left_w, max(260, total_w - left_w)])
             self.set_current_index(0)
         else:
             if self.global_splitter.indexOf(self.layout2d_widget) != -1:
+                cur_sizes = self.global_splitter.sizes()
+                if len(cur_sizes) >= 2 and all(s > 100 for s in cur_sizes[:2]):
+                    self._layout2d_split_sizes = list(cur_sizes[:2])
                 self.layout2d_widget.setParent(self._layout2d_host)
             if self._layout2d_host_layout.indexOf(self.layout2d_widget) == -1:
                 self._layout2d_host_layout.addWidget(self.layout2d_widget)

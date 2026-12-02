@@ -189,12 +189,7 @@ def _render_code_block(code_lines: list[str], lang: str, palette: _Palette) -> s
             f"color: {palette.muted}; "
             f"margin-bottom: 2px;"
         )
-        return (
-            f'<div style="margin: 6px 0;">'
-            f'<div style="{label_style}">{escaped_lang}</div>'
-            f"{pre_html}"
-            f"</div>"
-        )
+        return f'<div style="margin: 6px 0;"><div style="{label_style}">{escaped_lang}</div>{pre_html}</div>'
     return f'<div style="margin: 6px 0;">{pre_html}</div>'
 
 
@@ -224,10 +219,7 @@ def _render_table(
             f"font-weight: 600; "
             f"padding: 5px 8px;"
         )
-        th_parts.append(
-            f'<th align="{align}" style="{th_style}">'
-            f"{_render_inline(cell, palette)}</th>"
-        )
+        th_parts.append(f'<th align="{align}" style="{th_style}">{_render_inline(cell, palette)}</th>')
     thead_html = f"<thead><tr>{''.join(th_parts)}</tr></thead>"
 
     tr_parts: list[str] = []
@@ -243,10 +235,7 @@ def _render_table(
                 f"text-align: {align}; "
                 f"padding: 5px 8px;"
             )
-            td_parts.append(
-                f'<td align="{align}" style="{td_style}">'
-                f"{_render_inline(cell, palette)}</td>"
-            )
+            td_parts.append(f'<td align="{align}" style="{td_style}">{_render_inline(cell, palette)}</td>')
         tr_parts.append(f'<tr style="background-color: {row_bg};">{"".join(td_parts)}</tr>')
 
     tbody_html = f"<tbody>{''.join(tr_parts)}</tbody>"
@@ -337,9 +326,7 @@ def _render_blocks(lines: list[str], palette: _Palette) -> str:
                 f"font-weight: 600; "
                 f"margin: 10px 0 4px 0;"
             )
-            blocks.append(
-                f'<h{level} style="{h_style}">{_render_inline(raw_title, palette)}</h{level}>'
-            )
+            blocks.append(f'<h{level} style="{h_style}">{_render_inline(raw_title, palette)}</h{level}>')
             i += 1
             continue
 
@@ -397,9 +384,7 @@ def _render_blocks(lines: list[str], palette: _Palette) -> str:
             para_lines.append(lines[i])
             i += 1
         rendered_lines = [_render_inline(pl, palette) for pl in para_lines]
-        blocks.append(
-            f'<p style="margin: 4px 0; line-height: 1.45;">{"<br/>".join(rendered_lines)}</p>'
-        )
+        blocks.append(f'<p style="margin: 4px 0; line-height: 1.45;">{"<br/>".join(rendered_lines)}</p>')
 
     return "".join(blocks)
 

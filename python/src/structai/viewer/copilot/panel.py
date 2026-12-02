@@ -306,6 +306,10 @@ class CopilotSettingsDialog(QDialog):
         self.auto_approve_check.setChecked(bool(getattr(config, "auto_approve_heavy", True)))
         form.addRow("执行权限:", self.auto_approve_check)
 
+        self.web_search_check = QCheckBox("开启联网搜索与网页抓取（web_search / web_fetch）", self)
+        self.web_search_check.setChecked(bool(getattr(config, "web_search_enabled", True)))
+        form.addRow("联网搜索:", self.web_search_check)
+
         root.addLayout(form)
 
         test_row = QHBoxLayout()
@@ -328,12 +332,8 @@ class CopilotSettingsDialog(QDialog):
         btn_row.addWidget(self.save_btn)
         root.addLayout(btn_row)
 
-        self._testFinished.connect(
-            self._on_test_finished, Qt.ConnectionType.QueuedConnection
-        )
-        self._modelsFetched.connect(
-            self._on_models_fetched, Qt.ConnectionType.QueuedConnection
-        )
+        self._testFinished.connect(self._on_test_finished, Qt.ConnectionType.QueuedConnection)
+        self._modelsFetched.connect(self._on_models_fetched, Qt.ConnectionType.QueuedConnection)
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
 
         self._populate_from_config(config)
@@ -354,6 +354,7 @@ class CopilotSettingsDialog(QDialog):
         self.base_url_edit.setText(config.base_url or (preset.base_url if preset else ""))
         self._refresh_model_options(preset, current_model=config.model)
         self.api_key_edit.setText(config.api_key)
+        self.web_search_check.setChecked(bool(getattr(config, "web_search_enabled", True)))
         self._update_key_placeholder(preset)
         self._update_temperature_enabled(preset)
 
@@ -379,9 +380,7 @@ class CopilotSettingsDialog(QDialog):
         self._update_key_placeholder(preset)
         self._update_temperature_enabled(preset)
 
-    def _refresh_model_options(
-        self, preset: Any, *, current_model: str | None
-    ) -> None:
+    def _refresh_model_options(self, preset: Any, *, current_model: str | None) -> None:
         models = list(preset.models) if preset and getattr(preset, "models", None) else []
         target = (current_model or "").strip()
         if not target and models:
@@ -413,9 +412,7 @@ class CopilotSettingsDialog(QDialog):
             self.temperature_spin.setToolTip("")
 
     def _on_toggle_api_key(self, checked: bool) -> None:
-        self.api_key_edit.setEchoMode(
-            QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
-        )
+        self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password)
         self.toggle_key_btn.setText("隐藏" if checked else "显示")
 
     def _on_test_connection(self) -> None:
@@ -508,6 +505,7 @@ class CopilotSettingsDialog(QDialog):
                 "temperature": float(self.temperature_spin.value()),
                 "max_steps": int(self.max_steps_spin.value()),
                 "auto_approve_heavy": bool(self.auto_approve_check.isChecked()),
+                "web_search_enabled": bool(self.web_search_check.isChecked()),
             }
         )
 
@@ -642,9 +640,7 @@ class _AssistantBubbleCard(QFrame):
         self.reasoning_label = QLabel("", self)
         self.reasoning_label.setObjectName("copilotReasoningLabel")
         self.reasoning_label.setWordWrap(True)
-        self.reasoning_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
+        self.reasoning_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.reasoning_label.setVisible(False)
         layout.addWidget(self.reasoning_label)
 
@@ -717,9 +713,7 @@ class _ToolStatusCard(QFrame):
 
         self.summary_label = QLabel("", self)
         self.summary_label.setWordWrap(True)
-        self.summary_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
+        self.summary_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.summary_label.setStyleSheet("font-size: 11px;")
         self.summary_label.setVisible(False)
         layout.addWidget(self.summary_label)
@@ -899,10 +893,18 @@ class CopilotPanel(QFrame):
         self.skill_badge.setObjectName("copilotSkillBadge")
         self.skill_badge.setVisible(False)
         self.auto_approve_check = QCheckBox("免确认", header)
-        self.auto_approve_check.setToolTip("开启后建模脚本、Rhino 与分析工具自动连续执行（仍支持 Ctrl+Z 撤销）")
+        self.auto_approve_check.setToolTip(
+            "开启后建模脚本、Rhino 与分析工具自动连续执行（仍支持 Ctrl+Z 撤销）"
+        )
         self.auto_approve_check.toggled.connect(self._on_auto_approve_toggled)
+        self.web_search_check = QCheckBox("联网", header)
+        self.web_search_check.setToolTip(
+            "开启后 DeepSeek 等助手可调用 web_search / web_fetch 联网检索规范条文与工程资料"
+        )
+        self.web_search_check.toggled.connect(self._on_web_search_toggled)
         row3.addWidget(self.skill_combo, 1)
         row3.addWidget(self.skill_badge)
+        row3.addWidget(self.web_search_check)
         row3.addWidget(self.auto_approve_check)
         header_layout.addLayout(row3)
         root.addWidget(header)
@@ -922,9 +924,7 @@ class CopilotPanel(QFrame):
         self.feed_scroll = QScrollArea(self)
         self.feed_scroll.setObjectName("copilotFeedScroll")
         self.feed_scroll.setWidgetResizable(True)
-        self.feed_scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        )
+        self.feed_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         self.feed_container = QWidget(self.feed_scroll)
         self.feed_container.setObjectName("copilotFeedContainer")
@@ -1061,6 +1061,10 @@ class CopilotPanel(QFrame):
             self.auto_approve_check.blockSignals(True)
             self.auto_approve_check.setChecked(bool(getattr(config, "auto_approve_heavy", True)))
             self.auto_approve_check.blockSignals(False)
+        if hasattr(self, "web_search_check"):
+            self.web_search_check.blockSignals(True)
+            self.web_search_check.setChecked(bool(getattr(config, "web_search_enabled", True)))
+            self.web_search_check.blockSignals(False)
 
     def apply_theme(self, light: bool) -> None:
         """Apply light or dark styling consistent with themes.py."""
@@ -1108,6 +1112,12 @@ class CopilotPanel(QFrame):
         updated = self._controller.config.model_copy(update={"auto_approve_heavy": bool(checked)})
         self._controller.set_config(updated, persist=self._controller.persist_config)
 
+    def _on_web_search_toggled(self, checked: bool) -> None:
+        if self._controller is None:
+            return
+        updated = self._controller.config.model_copy(update={"web_search_enabled": bool(checked)})
+        self._controller.set_config(updated, persist=self._controller.persist_config)
+
     def _on_quick_model_changed(self, text: str) -> None:
         if self._controller is None:
             return
@@ -1119,11 +1129,7 @@ class CopilotPanel(QFrame):
         self._sync_header_combos(updated)
 
     def _open_settings_dialog(self) -> None:
-        base_cfg = (
-            self._controller.config
-            if self._controller is not None
-            else CopilotConfig()
-        )
+        base_cfg = self._controller.config if self._controller is not None else CopilotConfig()
         dlg = CopilotSettingsDialog(base_cfg, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             new_cfg = dlg.build_config()
@@ -1200,9 +1206,7 @@ class CopilotPanel(QFrame):
         self._active_assistant_bubble = None
         if bubble is None:
             if final_text.strip():
-                bubble = _AssistantBubbleCard(
-                    final_text, light=self._light_theme, parent=self.feed_container
-                )
+                bubble = _AssistantBubbleCard(final_text, light=self._light_theme, parent=self.feed_container)
                 self._assistant_bubbles.append(bubble)
                 self._append_feed_widget(bubble)
             return
@@ -1217,9 +1221,7 @@ class CopilotPanel(QFrame):
                 bubble.set_text(final_text)
             self._schedule_scroll_to_bottom()
 
-    def _on_tool_status_changed(
-        self, tool_name: str, status: str, data: dict[str, Any]
-    ) -> None:
+    def _on_tool_status_changed(self, tool_name: str, status: str, data: dict[str, Any]) -> None:
         call_id = str(data.get("call_id") or f"{tool_name}_{len(self._tool_cards)}")
         card = self._tool_cards.get(call_id)
         if card is None:

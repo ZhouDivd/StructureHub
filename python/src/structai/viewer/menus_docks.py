@@ -298,9 +298,7 @@ class MenusDocksMixin:
         vp_layout.setSpacing(0)
 
         if self._headless:
-            self.viewport_placeholder = QLabel(
-                "Headless VTK Offscreen Viewport", viewport_container
-            )
+            self.viewport_placeholder = QLabel("Headless VTK Offscreen Viewport", viewport_container)
             self.viewport_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.viewport_placeholder.setStyleSheet("color: #64748b; font-size: 13px;")
             vp_layout.addWidget(self.viewport_placeholder)
@@ -671,7 +669,11 @@ class MenusDocksMixin:
         elif key == "results":
             self.set_workspace(WorkspacePreset.ANALYSIS)
             self._open_rail_page("style", drawer_open=True)
-            if self._model is not None and self._model.results is not None and self._options.mode == self._options.mode.MODEL:
+            if (
+                self._model is not None
+                and self._model.results is not None
+                and self._options.mode == self._options.mode.MODEL
+            ):
                 self.set_mode(self._options.mode.UTILIZATION)
         elif key == "detail":
             self.set_workspace(WorkspacePreset.DETAIL)
@@ -817,6 +819,7 @@ class MenusDocksMixin:
         wp.clear_sel_btn.clicked.connect(self.clear_selection)
 
         wp.apply_section_btn.clicked.connect(self._on_apply_section_clicked)
+        wp.add_section_btn.clicked.connect(self._on_add_section_clicked)
         wp.apply_restraint_btn.clicked.connect(self._on_apply_restraint_clicked)
         wp.apply_release_btn.clicked.connect(self._on_apply_release_clicked)
         wp.apply_load_btn.clicked.connect(self._on_apply_load_clicked)

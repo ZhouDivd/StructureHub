@@ -846,6 +846,7 @@ def _handle_rhino_export_usm(host: CopilotHost, args: dict[str, Any]) -> ToolOut
     project_name = str(args["project_name"]).strip() if args.get("project_name") else None
     tol = float(args.get("tolerance_m", 1e-3))
     split_x = bool(args.get("split_intersections", False))
+    unit_scale = float(args["unit_scale_to_meters"]) if args.get("unit_scale_to_meters") is not None else None
     slot = str(args["slot"]).strip() if args.get("slot") else None
 
     try:
@@ -855,6 +856,7 @@ def _handle_rhino_export_usm(host: CopilotHost, args: dict[str, Any]) -> ToolOut
             project_name=project_name,
             tolerance_m=tol,
             split_intersections=split_x,
+            unit_scale_to_meters=unit_scale,
             staged_bin_dir=staged_dir,
         )
         mcp_args: dict[str, Any] = {"script": cs_script}
@@ -1074,6 +1076,7 @@ def _handle_layout2d_apply_detected_candidates(host: CopilotHost, args: dict[str
 
 
 def _handle_layout2d_infill_secondary_beams(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
+    from structai.viewer.layout2d.topology_ops import batch_infill_secondary_beams
     from structai.viewer.layout2d.underlay_detect import auto_infill_secondary_beams_in_bay
 
     session = _require_session(host)
@@ -1083,6 +1086,53 @@ def _handle_layout2d_infill_secondary_beams(host: CopilotHost, args: dict[str, A
         session.model,
         float(story_z) if story_z is not None else None,
     )
+    section_spec = str(args.get("section_spec", "H350x175x7x11"))
+    pin_ends = bool(args.get("pin_ends", True))
+
+    if args.get("x_beam_count") is not None or args.get("y_beam_count") is not None:
+        nx = int(args.get("x_beam_count", 0))
+        ny = int(args.get("y_beam_count", 0))
+        raw_poly = args.get("bay_polygon_uv")
+        bay_polys = (
+            [[(float(pt[0]), float(pt[1])) for pt in raw_poly]]
+            if isinstance(raw_poly, list) and len(raw_poly) >= 3
+            else None
+        )
+        raw_aids = args.get("area_ids") or ([args["area_id"]] if args.get("area_id") else None)
+        sel_aids = raw_aids or [oid for obj_type, oid in host.get_selection() if obj_type == "area" and oid]
+        sel_mids = [oid for obj_type, oid in host.get_selection() if obj_type == "member" and oid]
+        res = batch_infill_secondary_beams(
+            session,
+            plane,
+            bay_polygons_uv=bay_polys,
+            area_ids=sel_aids or None,
+            member_ids=sel_mids or None,
+            x_beam_count=nx,
+            y_beam_count=ny,
+            section_spec=section_spec,
+            pin_ends=pin_ends,
+        )
+        created = list(res["created_members"])  # type: ignore[arg-type]
+        bay_cnt = int(res["bay_count"])  # type: ignore[arg-type]
+        host.notify_model_edited(
+            f"批量布置 {len(created)} 段次梁 (X={nx}道, Y={ny}道, {bay_cnt} 跨)", full_rebuild=False
+        )
+        return ToolOutcome(
+            ok=True,
+            summary=(
+                f"Batch created {len(created)} secondary beam segment(s) "
+                f"(X={nx}, Y={ny}) across {bay_cnt} bay(s) on `{plane.name}`."
+            ),
+            data={
+                "plane": plane.name,
+                "section_spec": section_spec,
+                "bay_count": bay_cnt,
+                "x_beam_count": nx,
+                "y_beam_count": ny,
+                "created_members": created,
+            },
+            undoable=True,
+        )
 
     poly_uv: list[tuple[float, float]] = []
     raw_poly = args.get("bay_polygon_uv")
@@ -1103,16 +1153,18 @@ def _handle_layout2d_infill_secondary_beams(host: CopilotHost, args: dict[str, A
             poly_uv = [plane.project_point(node_map[nid].xyz) for nid in area.node_ids if nid in node_map]
 
     if len(poly_uv) < 3:
-        raise ValueError("Provide bay_polygon_uv (>=3 [u, v] vertices), area_id, or select a slab area.")
+        raise ValueError(
+            "Provide bay_polygon_uv (>=3 [u, v] vertices), area_id, or x_beam_count/y_beam_count."
+        )
 
-    section_spec = str(args.get("section_spec", "H350x175x7x11"))
     created = auto_infill_secondary_beams_in_bay(
         session,
         plane,
         poly_uv,
         max_spacing_m=float(args.get("max_spacing_m", 2.8)),
+        n_divisions=args.get("n_divisions"),
         section_spec=section_spec,
-        pin_ends=bool(args.get("pin_ends", True)),
+        pin_ends=pin_ends,
         along_short_span=bool(args.get("along_short_span", True)),
     )
     host.notify_model_edited(f"自动布置 {len(created)} 段次梁 ({section_spec})", full_rebuild=False)
@@ -1129,8 +1181,43 @@ def _handle_layout2d_infill_secondary_beams(host: CopilotHost, args: dict[str, A
     )
 
 
+def _handle_web_search(_host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
+    from structai.viewer.copilot.web_tools import perform_web_search
+
+    query = str(args.get("query") or "").strip()
+    max_results = int(args.get("max_results", 5))
+    region = str(args.get("region", "auto") or "auto").strip()
+    res = perform_web_search(query, max_results=max_results, region=region)
+    results = list(res.get("results") or [])
+    if not results:
+        errs = "; ".join(res.get("errors") or []) or "no matching results"
+        return ToolOutcome(
+            ok=False,
+            summary=f"Web search for '{query}' returned 0 results ({errs}).",
+            data=res,
+        )
+    return ToolOutcome(
+        ok=True,
+        summary=f"Web search ({res.get('engine', 'web')}) returned {len(results)} result(s) for '{query}'.",
+        data=res,
+    )
+
+
+def _handle_web_fetch(_host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
+    from structai.viewer.copilot.web_tools import perform_web_fetch
+
+    url = str(args.get("url") or "").strip()
+    max_chars = int(args.get("max_chars", 6000))
+    res = perform_web_fetch(url, max_chars=max_chars)
+    return ToolOutcome(
+        ok=True,
+        summary=f"Fetched `{res.get('url', url)}` ({res.get('char_count', 0)} chars).",
+        data=res,
+    )
+
+
 # ----------------------------------------------------------------------
-# Registry builder (24 allow-listed tools: 16 USM + 3 Rhino 9 + 5 Layout2D)
+# Registry builder (26 allow-listed tools: 16 USM + 3 Rhino 9 + 5 Layout2D + 2 Web)
 # ----------------------------------------------------------------------
 def build_default_registry() -> ToolRegistry:
     """Build and return the default registry of allow-listed Copilot tools."""
@@ -1455,6 +1542,7 @@ def build_default_registry() -> ToolRegistry:
                     "project_name": {"type": "string"},
                     "tolerance_m": {"type": "number"},
                     "split_intersections": {"type": "boolean"},
+                    "unit_scale_to_meters": {"type": "number", "exclusiveMinimum": 0},
                     "slot": {"type": "string"},
                 },
             },
@@ -1558,8 +1646,12 @@ def build_default_registry() -> ToolRegistry:
                         "minItems": 3,
                     },
                     "area_id": {"type": "string"},
+                    "area_ids": {"type": "array", "items": {"type": "string"}},
                     "story_z_m": {"type": "number"},
                     "max_spacing_m": {"type": "number", "minimum": 0.3},
+                    "n_divisions": {"type": "integer", "minimum": 2, "maximum": 20},
+                    "x_beam_count": {"type": "integer", "minimum": 0, "maximum": 20},
+                    "y_beam_count": {"type": "integer", "minimum": 0, "maximum": 20},
                     "section_spec": {"type": "string"},
                     "pin_ends": {"type": "boolean"},
                     "along_short_span": {"type": "boolean"},
@@ -1567,6 +1659,46 @@ def build_default_registry() -> ToolRegistry:
             },
             risk_level="edit",
             handler=_handle_layout2d_infill_secondary_beams,
+        )
+    )
+
+    # 25-26: Live web search & page fetch (for DeepSeek / all OpenAI-compat providers)
+    reg.register(
+        ToolSpec(
+            name="web_search",
+            description=(
+                "Search the live internet for latest building codes, structural engineering specs, "
+                "material properties, or documentation, returning titles, URLs, and snippets."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "max_results": {"type": "integer", "minimum": 1, "maximum": 10},
+                    "region": {"type": "string", "enum": ["auto", "cn", "global"]},
+                },
+                "required": ["query"],
+            },
+            risk_level="read",
+            handler=_handle_web_search,
+        )
+    )
+    reg.register(
+        ToolSpec(
+            name="web_fetch",
+            description=(
+                "Fetch and extract readable plain text from a public http(s) URL returned by web_search."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "max_chars": {"type": "integer", "minimum": 300, "maximum": 20000},
+                },
+                "required": ["url"],
+            },
+            risk_level="read",
+            handler=_handle_web_fetch,
         )
     )
 

@@ -430,7 +430,11 @@ class FloatingAnimBar(QFrame):
         self.raise_()
 
 
+FlowLayout = _FlowLayout
+
+
 __all__ = [
+    "FlowLayout",
     "ViewportHudBar",
     "FloatingInspectorCard",
     "FloatingAnimBar",

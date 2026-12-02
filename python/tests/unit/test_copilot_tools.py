@@ -449,7 +449,7 @@ def test_tools_module_has_zero_pyside6_imports() -> None:
 def test_registry_contains_16_tools_and_openai_schemas() -> None:
     reg: ToolRegistry = build_default_registry()
     specs = reg.list_specs()
-    assert len(specs) == 24
+    assert len(specs) == 26
     names = {s.name for s in specs}
     assert names == {
         "get_model_summary",
@@ -476,9 +476,11 @@ def test_registry_contains_16_tools_and_openai_schemas() -> None:
         "underlay_detect_columns_walls",
         "layout2d_apply_detected_candidates",
         "layout2d_infill_secondary_beams",
+        "web_search",
+        "web_fetch",
     }
     openai_tools = reg.to_openai_tools()
-    assert len(openai_tools) == 24
+    assert len(openai_tools) == 26
     assert all(t["type"] == "function" and "name" in t["function"] for t in openai_tools)
 
 

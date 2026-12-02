@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from structai.usm import Node, Section, UsmModel
 from structai.viewer.state import extract_story_elevations, has_story_concept
@@ -93,6 +93,8 @@ class WorkingPlaneProjection:
     areas: list[ProjectedArea] = field(default_factory=list)
     grid_xs: list[float] = field(default_factory=list)
     grid_ys: list[float] = field(default_factory=list)
+    custom_line_grids: list[Any] = field(default_factory=list)
+    custom_arc_grids: list[Any] = field(default_factory=list)
 
 
 def _cluster_coords(vals: list[float], tol: float = 0.05) -> list[float]:
@@ -276,9 +278,13 @@ def extract_plane_projection(
     plane: WorkingPlane,
     *,
     show_below_ghost: bool = True,
+    custom_grids: Any | None = None,
 ) -> WorkingPlaneProjection:
     """Project visible active & ghost USM objects onto ``plane`` without modifying ``model``."""
     proj = WorkingPlaneProjection(plane=plane)
+    if custom_grids is not None:
+        proj.custom_line_grids = list(getattr(custom_grids, "lines", []) or [])
+        proj.custom_arc_grids = list(getattr(custom_grids, "arcs", []) or [])
     if model is None:
         return proj
 

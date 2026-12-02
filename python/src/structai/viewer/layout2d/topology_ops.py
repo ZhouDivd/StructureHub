@@ -16,6 +16,7 @@ from structai.usm import (
     parse_section,
 )
 from structai.viewer.editor import RELEASE_PRESETS, RESTRAINT_PRESETS, Dof6, ModelEditSession
+from structai.viewer.layout2d.grids import circumcircle_from_3_points, sample_arc_points
 from structai.viewer.layout2d.working_plane import WorkingPlane
 
 DEFAULT_NODE_TOL_M = 0.005  # 5 mm node snap/merge tolerance
@@ -666,6 +667,7 @@ def generate_orthogonal_frame_grid(
     col_section: str = "COL500x500",
     beam_section: str = "BEAM300x600",
     base_restraint: str = "FIXED",
+    beam_cardinal_point: int = 8,
 ) -> dict[str, int]:
     """Generate a multi-bay orthogonal column/beam grid atomically (single Undo step)."""
     if not x_spans or not y_spans or not story_heights:
@@ -744,6 +746,7 @@ def generate_orthogonal_frame_grid(
                         section_id=beam_sec_id,
                         role="beam",
                         local_axes=_compute_axes_safe(ni.xyz, nj.xyz, 0.0),  # type: ignore[arg-type]
+                        cardinal_point=int(beam_cardinal_point),
                         group=grp,
                     )
                 )
@@ -760,6 +763,7 @@ def generate_orthogonal_frame_grid(
                         section_id=beam_sec_id,
                         role="beam",
                         local_axes=_compute_axes_safe(ni.xyz, nj.xyz, 0.0),  # type: ignore[arg-type]
+                        cardinal_point=int(beam_cardinal_point),
                         group=grp,
                     )
                 )
@@ -1169,16 +1173,1369 @@ def match_member_properties(
     return len(swaps)
 
 
+# ----------------------------------------------------------------------
+# Custom Sections, Arc Beams/Walls, N-Division Infill & Auto Slabs
+# ----------------------------------------------------------------------
+_VALID_SECTION_SHAPES = frozenset({"rect", "i_section", "pipe", "box", "slab", "wall", "tapered", "user"})
+
+
+def _ensure_section_with_material(
+    model: UsmModel,
+    section_spec: str,
+    *,
+    role: str = "beam",
+    material_id: str = "",
+) -> tuple[str, list[Section], list[Material]]:
+    spec = (section_spec or "").strip()
+    if not spec:
+        spec = "COL400x400" if role == "column" else ("H350x175x7x11" if role == "brace" else "BEAM300x600")
+    for sec in model.sections:
+        if sec.id.lower() == spec.lower():
+            return sec.id, [], []
+
+    mat_req = (material_id or "").strip()
+    if not mat_req:
+        return _ensure_section(model, spec, role=role)
+
+    upper = spec.upper()
+    is_steel = upper.startswith(("H", "I", "PIPE", "CHS", "P", "D", "BOX", "RHS", "SHS", "TH")) or (
+        mat_req.upper().startswith(("Q", "S"))
+    )
+    mat_id, new_mat = _ensure_material(model, mat_req, is_steel=is_steel)
+    parse_spec = (
+        spec[1:]
+        if (upper.startswith("C") and "X" in upper and not upper.startswith(("COL", "CHS")))
+        else spec
+    )
+    sec = parse_section(parse_spec, mat_id)
+    if sec.id != spec:
+        sec = sec.model_copy(update={"id": spec})
+    return sec.id, [sec], ([new_mat] if new_mat is not None else [])
+
+
+def add_custom_section(
+    session: ModelEditSession,
+    *,
+    section_id: str,
+    shape: str,
+    dims_m: dict[str, float],
+    material_id: str = "C30",
+) -> Section:
+    """Validate and register a custom ``Section`` (dims in meters) via an undoable patch."""
+    sid = (section_id or "").strip()
+    if not sid:
+        raise ValueError("Section ID must not be empty.")
+    shape_norm = (shape or "").strip().lower()
+    if shape_norm not in _VALID_SECTION_SHAPES:
+        raise ValueError(
+            f"Unsupported section shape '{shape}'. Expected one of: {sorted(_VALID_SECTION_SHAPES)}"
+        )
+    if not dims_m:
+        raise ValueError("Section dimensions (dims_m) must not be empty.")
+
+    clean_dims: dict[str, float] = {}
+    for key, raw_val in dims_m.items():
+        val = float(raw_val)
+        if not math.isfinite(val) or val <= 0.0:
+            raise ValueError(f"Section dimension '{key}' must be finite and > 0 (got {raw_val}).")
+        clean_dims[str(key)] = val
+
+    model = session.model
+    if any(s.id.lower() == sid.lower() for s in model.sections):
+        raise ValueError(f"Section '{sid}' already exists in model.")
+
+    mat_req = (material_id or "C30").strip() or "C30"
+    is_steel = shape_norm in ("i_section", "pipe", "box") or mat_req.upper().startswith(("Q", "S"))
+    mat_id, new_mat = _ensure_material(model, mat_req, is_steel=is_steel)
+    sec = Section(
+        id=sid,
+        shape=shape_norm,  # type: ignore[arg-type]
+        dims=clean_dims,
+        material_id=mat_id,
+    )
+    session.commit_geometry_patch(
+        label=f"新建截面 {sid}",
+        added_sections=[sec],
+        added_materials=[new_mat] if new_mat is not None else [],
+    )
+    return sec
+
+
+def _commit_beam_segments_atomic(
+    session: ModelEditSession,
+    plane: WorkingPlane,
+    segments_uv: Sequence[tuple[tuple[float, float], tuple[float, float]]],
+    *,
+    label: str,
+    section_spec: str,
+    material_id: str,
+    role: str,
+    pin_ends: bool,
+    pin_outer_chain: bool,
+    auto_split: bool,
+    beta: float,
+    cardinal_point: int,
+    offset_local: tuple[float, float, float],
+    group: str | None,
+    tol_m: float,
+    pre_all_nodes: list[Node] | None = None,
+    pre_existing_nids: set[str] | None = None,
+    pre_existing_mids: set[str] | None = None,
+    pre_added_nodes: list[Node] | None = None,
+    pre_removed_members: list[tuple[int, Member]] | None = None,
+    pre_added_members: list[Member] | None = None,
+    pre_removed_line_loads: list[tuple[int, object]] | None = None,
+) -> list[str]:
+    model = session.model
+    sec_id, added_secs, added_mats = _ensure_section_with_material(
+        model, section_spec, role=role, material_id=material_id
+    )
+
+    all_nodes: list[Node] = list(pre_all_nodes) if pre_all_nodes is not None else list(model.nodes)
+    existing_nids = pre_existing_nids if pre_existing_nids is not None else {n.id for n in all_nodes}
+    existing_mids = pre_existing_mids if pre_existing_mids is not None else {m.id for m in model.members}
+    added_nodes: list[Node] = list(pre_added_nodes or [])
+    removed_members: list[tuple[int, Member]] = list(pre_removed_members or [])
+    added_members: list[Member] = list(pre_added_members or [])
+    removed_line_loads: list[tuple[int, object]] = list(pre_removed_line_loads or [])
+
+    removed_orig_indices = {idx for idx, _m in removed_members}
+    # Active working list of co-planar beam/truss members: (orig_idx | None, Member)
+    working_beams: list[tuple[int | None, Member]] = []
+    for idx, m in enumerate(model.members):
+        if idx in removed_orig_indices:
+            continue
+        if (m.role or "").lower() in ("beam", "truss"):
+            working_beams.append((idx, m))
+    for m in added_members:
+        if (m.role or "").lower() in ("beam", "truss"):
+            working_beams.append((None, m))
+
+    node_map: dict[str, Node] = {n.id: n for n in all_nodes}
+
+    def _get_or_add_node(xyz: tuple[float, float, float]) -> Node:
+        found = _find_node_near(all_nodes, xyz, tol_m)
+        if found is not None:
+            return found
+        nid = _unique_id("N", existing_nids)
+        nd = Node(id=nid, xyz=xyz)
+        all_nodes.append(nd)
+        added_nodes.append(nd)
+        node_map[nd.id] = nd
+        return nd
+
+    created_ids: list[str] = []
+    pin_i_rel, pin_j_rel = RELEASE_PRESETS["PIN_PIN"]
+    free_rel = RELEASE_PRESETS["FIXED_FIXED"][0]
+    prefix = "B" if role == "beam" else "G"
+    z_ref = plane.z_top_m
+
+    pending_new_chains: list[list[Node]] = []
+
+    for seg_u1, seg_u2 in segments_uv:
+        if math.hypot(seg_u2[0] - seg_u1[0], seg_u2[1] - seg_u1[1]) <= max(0.02, tol_m):
+            continue
+        p1_xyz = plane.unproject_point(seg_u1[0], seg_u1[1], at_bottom=False)
+        p2_xyz = plane.unproject_point(seg_u2[0], seg_u2[1], at_bottom=False)
+        n_start = _get_or_add_node(p1_xyz)
+        n_end = _get_or_add_node(p2_xyz)
+        if n_start.id == n_end.id:
+            continue
+
+        new_splits: list[tuple[float, Node]] = []
+        if auto_split and plane.kind in ("story_plan", "z_cut", "top_all"):
+            for cand_n in list(all_nodes):
+                if cand_n.id in (n_start.id, n_end.id):
+                    continue
+                if plane.kind != "top_all" and abs(cand_n.xyz[2] - z_ref) > plane.slice_tol_m:
+                    continue
+                t_proj, dist = _point_to_segment_param_2d(
+                    cand_n.xyz[0], cand_n.xyz[1], p1_xyz[0], p1_xyz[1], p2_xyz[0], p2_xyz[1]
+                )
+                if 0.005 < t_proj < 0.995 and dist <= max(tol_m, 0.02):
+                    new_splits.append((t_proj, cand_n))
+
+            next_working: list[tuple[int | None, Member]] = []
+            for orig_idx, existing_m in working_beams:
+                ni = node_map.get(existing_m.i_node)
+                nj = node_map.get(existing_m.j_node)
+                if ni is None or nj is None:
+                    next_working.append((orig_idx, existing_m))
+                    continue
+                if plane.kind != "top_all" and (
+                    abs(ni.xyz[2] - z_ref) > plane.slice_tol_m or abs(nj.xyz[2] - z_ref) > plane.slice_tol_m
+                ):
+                    next_working.append((orig_idx, existing_m))
+                    continue
+                hit = _segment_intersect_2d(
+                    p1_xyz[0],
+                    p1_xyz[1],
+                    p2_xyz[0],
+                    p2_xyz[1],
+                    ni.xyz[0],
+                    ni.xyz[1],
+                    nj.xyz[0],
+                    nj.xyz[1],
+                )
+                if hit is None:
+                    next_working.append((orig_idx, existing_m))
+                    continue
+                ix, iy, t_new, t_old = hit
+                if not (0.002 < t_new < 0.998 or 0.002 < t_old < 0.998):
+                    next_working.append((orig_idx, existing_m))
+                    continue
+                z_ix = 0.5 * (p1_xyz[2] + p2_xyz[2])
+                ix_node = _get_or_add_node((ix, iy, z_ix))
+                if 0.002 < t_new < 0.998:
+                    new_splits.append((t_new, ix_node))
+                if 0.002 < t_old < 0.998 and ix_node.id not in (ni.id, nj.id):
+                    if orig_idx is not None:
+                        removed_members.append((orig_idx, existing_m))
+                        for l_idx, ll in enumerate(model.loads.line):
+                            if ll.member_id == existing_m.id:
+                                removed_line_loads.append((l_idx, ll))
+                    else:
+                        added_members = [am for am in added_members if am.id != existing_m.id]
+
+                    mid_a = _unique_id(f"{existing_m.id}_A", existing_mids)
+                    mid_b = _unique_id(f"{existing_m.id}_B", existing_mids)
+                    ma = Member(
+                        id=mid_a,
+                        i_node=existing_m.i_node,
+                        j_node=ix_node.id,
+                        section_id=existing_m.section_id,
+                        role=existing_m.role,
+                        local_axes=_compute_axes_safe(ni.xyz, ix_node.xyz, existing_m.beta),  # type: ignore[arg-type]
+                        beta=existing_m.beta,
+                        releases_i=existing_m.releases_i,
+                        releases_j=free_rel,
+                        cardinal_point=existing_m.cardinal_point,
+                        offset_local=existing_m.offset_local,
+                        group=existing_m.group,
+                    )
+                    mb = Member(
+                        id=mid_b,
+                        i_node=ix_node.id,
+                        j_node=existing_m.j_node,
+                        section_id=existing_m.section_id,
+                        role=existing_m.role,
+                        local_axes=_compute_axes_safe(ix_node.xyz, nj.xyz, existing_m.beta),  # type: ignore[arg-type]
+                        beta=existing_m.beta,
+                        releases_i=free_rel,
+                        releases_j=existing_m.releases_j,
+                        cardinal_point=existing_m.cardinal_point,
+                        offset_local=existing_m.offset_local,
+                        group=existing_m.group,
+                    )
+                    added_members.extend((ma, mb))
+                    next_working.append((None, ma))
+                    next_working.append((None, mb))
+                else:
+                    next_working.append((orig_idx, existing_m))
+            working_beams = next_working
+
+        new_splits.sort(key=lambda item: item[0])
+        chain: list[Node] = [n_start]
+        seen_ids = {n_start.id}
+        for _t, nd in new_splits:
+            if nd.id not in seen_ids and nd.id != n_end.id:
+                chain.append(nd)
+                seen_ids.add(nd.id)
+        if n_end.id not in seen_ids:
+            chain.append(n_end)
+        if len(chain) >= 2:
+            pending_new_chains.append(chain)
+
+    if not pending_new_chains and not removed_members:
+        return []
+
+    total_sub_segs = sum(len(ch) - 1 for ch in pending_new_chains)
+    seg_counter = 0
+    for chain in pending_new_chains:
+        for idx in range(len(chain) - 1):
+            ni, nj = chain[idx], chain[idx + 1]
+            if pin_ends:
+                if pin_outer_chain:
+                    rel_i = pin_i_rel if seg_counter == 0 else free_rel
+                    rel_j = pin_j_rel if seg_counter == total_sub_segs - 1 else free_rel
+                else:
+                    rel_i = pin_i_rel if idx == 0 else free_rel
+                    rel_j = pin_j_rel if idx == len(chain) - 2 else free_rel
+            else:
+                rel_i = free_rel
+                rel_j = free_rel
+
+            mid = _unique_id(prefix, existing_mids)
+            created_ids.append(mid)
+            added_members.append(
+                Member(
+                    id=mid,
+                    i_node=ni.id,
+                    j_node=nj.id,
+                    section_id=sec_id,
+                    role=role,  # type: ignore[arg-type]
+                    local_axes=_compute_axes_safe(ni.xyz, nj.xyz, beta),  # type: ignore[arg-type]
+                    beta=float(beta),
+                    releases_i=rel_i,
+                    releases_j=rel_j,
+                    cardinal_point=int(cardinal_point),
+                    offset_local=offset_local,
+                    group=group,
+                )
+            )
+            seg_counter += 1
+
+    session.commit_geometry_patch(
+        label=label,
+        added_nodes=added_nodes,
+        removed_members=removed_members,
+        added_members=added_members,
+        removed_line_loads=removed_line_loads,
+        added_sections=added_secs,
+        added_materials=added_mats,
+    )
+    return created_ids
+
+
+def draw_arc_beam_by_center(
+    session: ModelEditSession,
+    plane: WorkingPlane,
+    center_uv: tuple[float, float],
+    radius_m: float,
+    start_deg: float,
+    sweep_deg: float,
+    *,
+    section_spec: str = "BEAM300x600",
+    material_id: str = "",
+    role: str = "beam",
+    segments: int | None = None,
+    pin_ends: bool = False,
+    auto_split: bool = True,
+    beta: float = 0.0,
+    cardinal_point: int = 8,
+    offset_local: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    tol_m: float = DEFAULT_NODE_TOL_M,
+) -> list[str]:
+    """Draw a circular arc beam discretized into chord segments in one atomic patch."""
+    if float(radius_m) <= 0.05:
+        raise ValueError("Arc beam radius_m must be > 0.05 m.")
+    if abs(float(sweep_deg)) <= 1e-3:
+        raise ValueError("Arc beam sweep_deg must be non-zero.")
+
+    pts_uv = sample_arc_points(center_uv, radius_m, start_deg, sweep_deg, segments=segments)
+    chord_segs = [(pts_uv[i], pts_uv[i + 1]) for i in range(len(pts_uv) - 1)]
+    existing_groups = {m.group for m in session.model.members if m.group}
+    arc_group = _unique_id("ARC_BEAM_", existing_groups)
+    is_closed_ring = abs(float(sweep_deg)) >= 359.99
+
+    return _commit_beam_segments_atomic(
+        session,
+        plane,
+        chord_segs,
+        label=f"Draw arc beam {arc_group} ({len(chord_segs)} segments)",
+        section_spec=section_spec,
+        material_id=material_id,
+        role=role,
+        pin_ends=(pin_ends and not is_closed_ring),
+        pin_outer_chain=True,
+        auto_split=auto_split,
+        beta=beta,
+        cardinal_point=cardinal_point,
+        offset_local=offset_local,
+        group=arc_group,
+        tol_m=tol_m,
+    )
+
+
+def draw_arc_beam(
+    session: ModelEditSession,
+    plane: WorkingPlane,
+    p1_uv: tuple[float, float],
+    p2_uv: tuple[float, float],
+    p3_uv: tuple[float, float],
+    *,
+    section_spec: str = "BEAM300x600",
+    material_id: str = "",
+    role: str = "beam",
+    segments: int | None = None,
+    pin_ends: bool = False,
+    auto_split: bool = True,
+    beta: float = 0.0,
+    cardinal_point: int = 8,
+    offset_local: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    tol_m: float = DEFAULT_NODE_TOL_M,
+) -> list[str]:
+    """Draw a 3-point circular arc beam (start ``p1``, through ``p2``, end ``p3``)."""
+    parsed = circumcircle_from_3_points(p1_uv, p2_uv, p3_uv)
+    if parsed is None:
+        raise ValueError("Three points are collinear or degenerate; cannot construct arc beam.")
+    center_uv, radius_m, start_deg, sweep_deg = parsed
+    return draw_arc_beam_by_center(
+        session,
+        plane,
+        center_uv,
+        radius_m,
+        start_deg,
+        sweep_deg,
+        section_spec=section_spec,
+        material_id=material_id,
+        role=role,
+        segments=segments,
+        pin_ends=pin_ends,
+        auto_split=auto_split,
+        beta=beta,
+        cardinal_point=cardinal_point,
+        offset_local=offset_local,
+        tol_m=tol_m,
+    )
+
+
+def draw_arc_shear_wall(
+    session: ModelEditSession,
+    plane: WorkingPlane,
+    p1_uv: tuple[float, float],
+    p2_uv: tuple[float, float],
+    p3_uv: tuple[float, float],
+    *,
+    thickness_m: float = 0.25,
+    material_id: str = "C30",
+    segments: int | None = None,
+    tol_m: float = DEFAULT_NODE_TOL_M,
+) -> list[str]:
+    """Create faceted circular-arc shear wall panels ``Area(type='wall')`` in one atomic patch."""
+    if plane.kind not in ("story_plan", "z_cut", "top_all"):
+        raise ValueError("Shear walls can only be drawn on a horizontal plan working plane.")
+    if float(thickness_m) <= 0.02:
+        raise ValueError("Wall thickness_m must be > 0.02 m.")
+    parsed = circumcircle_from_3_points(p1_uv, p2_uv, p3_uv)
+    if parsed is None:
+        raise ValueError("Three points are collinear or degenerate; cannot construct arc shear wall.")
+    center_uv, radius_m, start_deg, sweep_deg = parsed
+    pts_uv = sample_arc_points(center_uv, radius_m, start_deg, sweep_deg, segments=segments)
+
+    model = session.model
+    existing_nids = {n.id for n in model.nodes}
+    existing_aids = {a.id for a in model.areas}
+    all_nodes = list(model.nodes)
+    added_nodes: list[Node] = []
+
+    def _get_or_add(xyz: tuple[float, float, float]) -> Node:
+        found = _find_node_near(all_nodes, xyz, tol_m)
+        if found is not None:
+            return found
+        nid = _unique_id("N", existing_nids)
+        nd = Node(id=nid, xyz=xyz)
+        all_nodes.append(nd)
+        added_nodes.append(nd)
+        return nd
+
+    bot_nodes = [_get_or_add(plane.unproject_point(u, v, at_bottom=True)) for u, v in pts_uv]
+    top_nodes = [_get_or_add(plane.unproject_point(u, v, at_bottom=False)) for u, v in pts_uv]
+
+    mat_id, new_mat = _ensure_material(model, material_id, is_steel=False)
+    sec_spec = f"WALL{int(round(thickness_m * 1000))}"
+    sec_id, added_secs, _ = _ensure_section(model, sec_spec, role="other")
+
+    added_areas: list[Area] = []
+    for k in range(len(pts_uv) - 1):
+        b1, b2 = bot_nodes[k], bot_nodes[k + 1]
+        t2, t1 = top_nodes[k + 1], top_nodes[k]
+        if b1.id == b2.id or t1.id == t2.id:
+            continue
+        aid = _unique_id("W", existing_aids)
+        added_areas.append(
+            Area(
+                id=aid,
+                node_ids=[b1.id, b2.id, t2.id, t1.id],
+                type="wall",
+                thickness=float(thickness_m),
+                material_id=mat_id,
+                section_id=sec_id,
+            )
+        )
+
+    if not added_areas:
+        raise ValueError("Arc shear wall produced no valid panels.")
+
+    session.commit_geometry_patch(
+        label=f"Draw arc shear wall ({len(added_areas)} panel(s))",
+        added_nodes=added_nodes,
+        added_areas=added_areas,
+        added_sections=added_secs,
+        added_materials=[new_mat] if new_mat is not None else [],
+    )
+    return [a.id for a in added_areas]
+
+
+def _polygon_signed_area_and_centroid(
+    poly: Sequence[tuple[float, float]],
+) -> tuple[float, tuple[float, float]]:
+    n = len(poly)
+    if n < 3:
+        return (0.0, (0.0, 0.0))
+    twice_a = 0.0
+    cx_sum = 0.0
+    cy_sum = 0.0
+    for i in range(n):
+        x0, y0 = poly[i]
+        x1, y1 = poly[(i + 1) % n]
+        cross = x0 * y1 - x1 * y0
+        twice_a += cross
+        cx_sum += (x0 + x1) * cross
+        cy_sum += (y0 + y1) * cross
+    area = 0.5 * twice_a
+    if abs(area) <= 1e-12:
+        xs = [p[0] for p in poly]
+        ys = [p[1] for p in poly]
+        return (0.0, (sum(xs) / n, sum(ys) / n))
+    return (area, (cx_sum / (3.0 * twice_a), cy_sum / (3.0 * twice_a)))
+
+
+def _point_in_polygon(pt: tuple[float, float], poly: Sequence[tuple[float, float]]) -> bool:
+    px, py = pt
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        if ((y1 > py) != (y2 > py)) and (px < (x2 - x1) * (py - y1) / (y2 - y1 + 1e-18) + x1):
+            inside = not inside
+    return inside
+
+
+def find_closed_bays_on_plane(
+    model: UsmModel,
+    plane: WorkingPlane,
+    *,
+    min_area_m2: float = 0.25,
+    tol_m: float = DEFAULT_NODE_TOL_M,
+    member_id_filter: set[str] | None = None,
+) -> list[list[tuple[float, float]]]:
+    """Extract minimal closed planar CCW bay polygons from active beams and walls on ``plane``."""
+    if plane.kind not in ("story_plan", "z_cut", "top_all"):
+        return []
+
+    node_map = {n.id: n for n in model.nodes}
+    z_ref = plane.z_top_m
+    slice_tol = plane.slice_tol_m
+
+    raw_segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for m in model.members:
+        if member_id_filter is not None and m.id not in member_id_filter:
+            continue
+        if (m.role or "").lower() not in ("beam", "truss"):
+            continue
+        ni = node_map.get(m.i_node)
+        nj = node_map.get(m.j_node)
+        if ni is None or nj is None:
+            continue
+        if plane.kind == "top_all":
+            if abs(ni.xyz[2] - nj.xyz[2]) > slice_tol:
+                continue
+        elif abs(ni.xyz[2] - z_ref) > slice_tol or abs(nj.xyz[2] - z_ref) > slice_tol:
+            continue
+        p1 = plane.project_point(ni.xyz)
+        p2 = plane.project_point(nj.xyz)
+        if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 0.02:
+            raw_segments.append((p1, p2))
+
+    if member_id_filter is None:
+        for a in model.areas:
+            if (a.type or "").lower() != "wall":
+                continue
+            pts = [node_map[nid].xyz for nid in a.node_ids if nid in node_map]
+            if len(pts) < 3:
+                continue
+            zs = [float(p[2]) for p in pts]
+            z_lo, z_hi = min(zs), max(zs)
+            if plane.kind != "top_all" and not (z_lo <= z_ref + slice_tol and z_hi >= z_ref - slice_tol):
+                continue
+            uniq_xy: list[tuple[float, float]] = []
+            for p in pts:
+                xy = plane.project_point(p)
+                if not any(math.hypot(xy[0] - q[0], xy[1] - q[1]) < 0.02 for q in uniq_xy):
+                    uniq_xy.append(xy)
+            if (
+                len(uniq_xy) >= 2
+                and math.hypot(uniq_xy[1][0] - uniq_xy[0][0], uniq_xy[1][1] - uniq_xy[0][1]) > 0.02
+            ):
+                raw_segments.append((uniq_xy[0], uniq_xy[1]))
+
+    if len(raw_segments) < 3:
+        return []
+
+    merge_tol = max(tol_m, 0.005)
+    vertices: list[tuple[float, float]] = []
+
+    def _snap_vertex(uv: tuple[float, float]) -> int:
+        ux, uy = float(uv[0]), float(uv[1])
+        for vid, (vx, vy) in enumerate(vertices):
+            if math.hypot(ux - vx, uy - vy) <= merge_tol:
+                return vid
+        vertices.append((ux, uy))
+        return len(vertices) - 1
+
+    snapped_segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for p1, p2 in raw_segments:
+        v1 = _snap_vertex(p1)
+        v2 = _snap_vertex(p2)
+        if v1 != v2:
+            snapped_segs.append((vertices[v1], vertices[v2]))
+
+    if len(snapped_segs) < 3:
+        return []
+
+    # Collect interior split parameters (t in (0, 1)) from crossings & T-junctions
+    split_params: list[list[float]] = [[0.0, 1.0] for _ in range(len(snapped_segs))]
+    for i in range(len(snapped_segs)):
+        ax1, ay1 = snapped_segs[i][0]
+        ax2, ay2 = snapped_segs[i][1]
+        for j in range(i + 1, len(snapped_segs)):
+            bx1, by1 = snapped_segs[j][0]
+            bx2, by2 = snapped_segs[j][1]
+            hit = _segment_intersect_2d(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2)
+            if hit is not None:
+                _ix, _iy, ta, tb = hit
+                if 1e-4 < ta < 1.0 - 1e-4:
+                    split_params[i].append(ta)
+                if 1e-4 < tb < 1.0 - 1e-4:
+                    split_params[j].append(tb)
+            else:
+                for px, py in ((bx1, by1), (bx2, by2)):
+                    tp, dist = _point_to_segment_param_2d(px, py, ax1, ay1, ax2, ay2)
+                    if 1e-4 < tp < 1.0 - 1e-4 and dist <= merge_tol:
+                        split_params[i].append(tp)
+                for px, py in ((ax1, ay1), (ax2, ay2)):
+                    tp, dist = _point_to_segment_param_2d(px, py, bx1, by1, bx2, by2)
+                    if 1e-4 < tp < 1.0 - 1e-4 and dist <= merge_tol:
+                        split_params[j].append(tp)
+
+    edges: set[tuple[int, int]] = set()
+    for i, ((x1, y1), (x2, y2)) in enumerate(snapped_segs):
+        ts = sorted(split_params[i])
+        dedup_ts: list[float] = [ts[0]]
+        for t in ts[1:]:
+            if t - dedup_ts[-1] > 1e-5:
+                dedup_ts.append(t)
+        if 1.0 - dedup_ts[-1] <= 1e-5:
+            dedup_ts[-1] = 1.0
+        for k in range(len(dedup_ts) - 1):
+            ta, tb = dedup_ts[k], dedup_ts[k + 1]
+            va = _snap_vertex((x1 + ta * (x2 - x1), y1 + ta * (y2 - y1)))
+            vb = _snap_vertex((x1 + tb * (x2 - x1), y1 + tb * (y2 - y1)))
+            if va != vb:
+                edges.add((min(va, vb), max(va, vb)))
+
+    adj_set: dict[int, set[int]] = {}
+    for u, v in edges:
+        adj_set.setdefault(u, set()).add(v)
+        adj_set.setdefault(v, set()).add(u)
+
+    queue = [vid for vid, nbrs in adj_set.items() if len(nbrs) < 2]
+    while queue:
+        cur = queue.pop()
+        nbrs = list(adj_set.get(cur, ()))
+        if len(nbrs) >= 2:
+            continue
+        adj_set.pop(cur, None)
+        for nb in nbrs:
+            nb_set = adj_set.get(nb)
+            if nb_set is not None:
+                nb_set.discard(cur)
+                if len(nb_set) < 2:
+                    queue.append(nb)
+
+    if len(adj_set) < 3:
+        return []
+
+    adj_sorted: dict[int, list[int]] = {}
+    twin_idx: dict[tuple[int, int], int] = {}
+    for vid, nbrs in adj_set.items():
+        vx, vy = vertices[vid]
+        ordered = sorted(nbrs, key=lambda w: math.atan2(vertices[w][1] - vy, vertices[w][0] - vx))
+        adj_sorted[vid] = ordered
+        for pos, w in enumerate(ordered):
+            twin_idx[(vid, w)] = pos
+
+    visited_he: set[tuple[int, int]] = set()
+    candidate_polys: list[list[tuple[float, float]]] = []
+    max_steps = 2 * sum(len(v) for v in adj_sorted.values()) + 4
+
+    for u_start, nbrs in adj_sorted.items():
+        for v_start in nbrs:
+            if (u_start, v_start) in visited_he:
+                continue
+            cycle_vids: list[int] = []
+            u, v = u_start, v_start
+            closed = False
+            for _ in range(max_steps):
+                if (u, v) in visited_he:
+                    break
+                visited_he.add((u, v))
+                cycle_vids.append(u)
+                pos = twin_idx[(v, u)]
+                nbr_list = adj_sorted[v]
+                w = nbr_list[(pos - 1) % len(nbr_list)]
+                u, v = v, w
+                if (u, v) == (u_start, v_start):
+                    closed = True
+                    break
+            if not closed or len(cycle_vids) < 3 or len(set(cycle_vids)) != len(cycle_vids):
+                continue
+            poly = [vertices[vid] for vid in cycle_vids]
+            signed_area, _centroid = _polygon_signed_area_and_centroid(poly)
+            if signed_area >= float(min_area_m2):
+                candidate_polys.append(poly)
+
+    return candidate_polys
+
+
+def auto_generate_slabs_on_plane(
+    session: ModelEditSession,
+    plane: WorkingPlane,
+    *,
+    thickness_m: float = 0.12,
+    material_id: str = "C30",
+    min_area_m2: float = 0.25,
+    tol_m: float = DEFAULT_NODE_TOL_M,
+) -> list[str]:
+    """Extract all minimal closed planar bays on ``plane`` and generate slabs atomically."""
+    if plane.kind not in ("story_plan", "z_cut", "top_all"):
+        raise ValueError("Slabs can only be auto-generated on a horizontal plan working plane.")
+    if float(thickness_m) <= 0.01:
+        raise ValueError("Slab thickness_m must be > 0.01 m.")
+
+    model = session.model
+    candidate_polys = find_closed_bays_on_plane(
+        model,
+        plane,
+        min_area_m2=min_area_m2,
+        tol_m=tol_m,
+    )
+    if not candidate_polys:
+        return []
+
+    node_map = {n.id: n for n in model.nodes}
+    z_ref = plane.z_top_m
+    slice_tol = plane.slice_tol_m
+
+    # Collect existing slabs on this plane to avoid creating duplicate slabs
+    existing_slabs: list[tuple[list[tuple[float, float]], float, tuple[float, float]]] = []
+    for a in model.areas:
+        if (a.type or "").lower() != "slab":
+            continue
+        pts = [node_map[nid].xyz for nid in a.node_ids if nid in node_map]
+        if len(pts) < 3:
+            continue
+        z_avg = sum(float(p[2]) for p in pts) / len(pts)
+        if plane.kind != "top_all" and abs(z_avg - z_ref) > slice_tol:
+            continue
+        poly_ex = [plane.project_point(p) for p in pts]
+        area_ex, cent_ex = _polygon_signed_area_and_centroid(poly_ex)
+        existing_slabs.append((poly_ex, abs(area_ex), cent_ex))
+
+    all_nodes = list(model.nodes)
+    existing_nids = {n.id for n in all_nodes}
+    existing_aids = {a.id for a in model.areas}
+    added_nodes: list[Node] = []
+    added_areas: list[Area] = []
+
+    mat_id, new_mat = _ensure_material(model, material_id, is_steel=False)
+    sec_spec = f"SLAB{int(round(thickness_m * 1000))}"
+    sec_id, added_secs, _ = _ensure_section(model, sec_spec, role="other")
+
+    for poly in candidate_polys:
+        area_c, cent_c = _polygon_signed_area_and_centroid(poly)
+        is_dup = False
+        for poly_ex, area_ex, cent_ex in existing_slabs:
+            if abs(area_c - area_ex) <= 0.08 * max(area_c, area_ex, 1.0) and (
+                math.hypot(cent_c[0] - cent_ex[0], cent_c[1] - cent_ex[1]) <= 0.10
+                or _point_in_polygon(cent_c, poly_ex)
+                or _point_in_polygon(cent_ex, poly)
+            ):
+                is_dup = True
+                break
+        if is_dup:
+            continue
+
+        node_ids: list[str] = []
+        for u, v in poly:
+            xyz = plane.unproject_point(u, v, at_bottom=False)
+            found = _find_node_near(all_nodes, xyz, tol_m)
+            if found is None:
+                nid = _unique_id("N", existing_nids)
+                found = Node(id=nid, xyz=xyz)
+                all_nodes.append(found)
+                added_nodes.append(found)
+            if not node_ids or node_ids[-1] != found.id:
+                node_ids.append(found.id)
+        if len(node_ids) >= 2 and node_ids[0] == node_ids[-1]:
+            node_ids.pop()
+        if len(node_ids) < 3:
+            continue
+
+        aid = _unique_id("S", existing_aids)
+        added_areas.append(
+            Area(
+                id=aid,
+                node_ids=node_ids,
+                type="slab",
+                thickness=float(thickness_m),
+                material_id=mat_id,
+                section_id=sec_id,
+            )
+        )
+
+    if not added_areas:
+        return []
+
+    session.commit_geometry_patch(
+        label=f"Auto-generate {len(added_areas)} slab(s) on {plane.name}",
+        added_nodes=added_nodes,
+        added_areas=added_areas,
+        added_sections=added_secs,
+        added_materials=[new_mat] if new_mat is not None else [],
+    )
+    return [a.id for a in added_areas]
+
+
+def infill_secondary_beams_between_members(
+    session: ModelEditSession,
+    plane: WorkingPlane,
+    member_a_id: str,
+    member_b_id: str,
+    *,
+    n_divisions: int = 3,
+    section_spec: str = "H350x175x7x11",
+    pin_ends: bool = True,
+    auto_split: bool = True,
+    tol_m: float = DEFAULT_NODE_TOL_M,
+) -> list[str]:
+    """Divide two opposite/parallel boundary members into ``n_divisions`` and add interior beams."""
+    n_div = int(n_divisions)
+    if n_div < 2:
+        raise ValueError("n_divisions must be >= 2.")
+    if member_a_id == member_b_id:
+        raise ValueError("Select two distinct boundary members.")
+
+    model = session.model
+    node_map = {n.id: n for n in model.nodes}
+    idx_a = next((i for i, m in enumerate(model.members) if m.id == member_a_id), -1)
+    idx_b = next((i for i, m in enumerate(model.members) if m.id == member_b_id), -1)
+    if idx_a < 0:
+        raise ValueError(f"Unknown member '{member_a_id}'.")
+    if idx_b < 0:
+        raise ValueError(f"Unknown member '{member_b_id}'.")
+
+    mem_a = model.members[idx_a]
+    mem_b = model.members[idx_b]
+    nia, nja = node_map[mem_a.i_node], node_map[mem_a.j_node]
+    nib, njb = node_map[mem_b.i_node], node_map[mem_b.j_node]
+
+    a1, a2 = plane.project_point(nia.xyz), plane.project_point(nja.xyz)
+    b1, b2 = plane.project_point(nib.xyz), plane.project_point(njb.xyz)
+    if math.hypot(a2[0] - a1[0], a2[1] - a1[1]) <= 0.05 or math.hypot(b2[0] - b1[0], b2[1] - b1[1]) <= 0.05:
+        raise ValueError("Boundary members must be non-degenerate beams on the working plane.")
+
+    # Align orientation of member B with member A so secondary beams never cross in an X
+    va_x, va_y = a2[0] - a1[0], a2[1] - a1[1]
+    vb_x, vb_y = b2[0] - b1[0], b2[1] - b1[1]
+    reverse_b = (va_x * vb_x + va_y * vb_y) < 0.0
+    if (
+        not reverse_b
+        and _segment_intersect_2d(a1[0], a1[1], b1[0], b1[1], a2[0], a2[1], b2[0], b2[1]) is not None
+    ):
+        reverse_b = True
+
+    all_nodes = list(model.nodes)
+    existing_nids = {n.id for n in all_nodes}
+    existing_mids = {m.id for m in model.members}
+    added_nodes: list[Node] = []
+    added_members: list[Member] = []
+    removed_members: list[tuple[int, Member]] = [(idx_a, mem_a), (idx_b, mem_b)]
+    removed_line_loads: list[tuple[int, object]] = [
+        (i, ll) for i, ll in enumerate(model.loads.line) if ll.member_id in (mem_a.id, mem_b.id)
+    ]
+
+    def _split_boundary(mem: Member, n_i: Node, n_j: Node) -> list[Node]:
+        chain: list[Node] = [n_i]
+        for k in range(1, n_div):
+            t = k / n_div
+            xyz = (
+                n_i.xyz[0] + t * (n_j.xyz[0] - n_i.xyz[0]),
+                n_i.xyz[1] + t * (n_j.xyz[1] - n_i.xyz[1]),
+                n_i.xyz[2] + t * (n_j.xyz[2] - n_i.xyz[2]),
+            )
+            found = _find_node_near(all_nodes, xyz, tol_m)
+            if found is None:
+                found = Node(id=_unique_id("N", existing_nids), xyz=xyz)
+                all_nodes.append(found)
+                added_nodes.append(found)
+            chain.append(found)
+        chain.append(n_j)
+
+        free_rel = RELEASE_PRESETS["FIXED_FIXED"][0]
+        for s_idx in range(n_div):
+            si, sj = chain[s_idx], chain[s_idx + 1]
+            mid = _unique_id(f"{mem.id}_S", existing_mids)
+            added_members.append(
+                Member(
+                    id=mid,
+                    i_node=si.id,
+                    j_node=sj.id,
+                    section_id=mem.section_id,
+                    role=mem.role,
+                    local_axes=_compute_axes_safe(si.xyz, sj.xyz, mem.beta),  # type: ignore[arg-type]
+                    beta=mem.beta,
+                    releases_i=mem.releases_i if s_idx == 0 else free_rel,
+                    releases_j=mem.releases_j if s_idx == n_div - 1 else free_rel,
+                    cardinal_point=mem.cardinal_point,
+                    offset_local=mem.offset_local,
+                    group=mem.group,
+                )
+            )
+        return chain
+
+    chain_a = _split_boundary(mem_a, nia, nja)
+    chain_b = _split_boundary(mem_b, nib, njb)
+    b_interior = list(reversed(chain_b[1:-1])) if reverse_b else chain_b[1:-1]
+    a_interior = chain_a[1:-1]
+
+    infill_segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for na, nb in zip(a_interior, b_interior):
+        infill_segs.append((plane.project_point(na.xyz), plane.project_point(nb.xyz)))
+
+    return _commit_beam_segments_atomic(
+        session,
+        plane,
+        infill_segs,
+        label=f"Infill {n_div - 1} secondary beam(s) ({n_div} divisions)",
+        section_spec=section_spec,
+        material_id="",
+        role="beam",
+        pin_ends=pin_ends,
+        pin_outer_chain=False,
+        auto_split=auto_split,
+        beta=0.0,
+        cardinal_point=8,
+        offset_local=(0.0, 0.0, 0.0),
+        group=None,
+        tol_m=tol_m,
+        pre_all_nodes=all_nodes,
+        pre_existing_nids=existing_nids,
+        pre_existing_mids=existing_mids,
+        pre_added_nodes=added_nodes,
+        pre_removed_members=removed_members,
+        pre_added_members=added_members,
+        pre_removed_line_loads=removed_line_loads,
+    )
+
+
+def _clip_scanline_to_polygon(
+    poly_uv: Sequence[tuple[float, float]],
+    fixed_coord: float,
+    *,
+    horizontal: bool,
+    min_len_m: float = 0.20,
+) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """Intersect an axis-aligned line ``v=fixed`` (or ``u=fixed``) with a polygon."""
+    hits: list[float] = []
+    n = len(poly_uv)
+    for i in range(n):
+        u1, v1 = poly_uv[i]
+        u2, v2 = poly_uv[(i + 1) % n]
+        a1, b1 = (v1, u1) if horizontal else (u1, v1)
+        a2, b2 = (v2, u2) if horizontal else (u2, v2)
+        if (a1 <= fixed_coord < a2) or (a2 <= fixed_coord < a1):
+            t = (fixed_coord - a1) / (a2 - a1)
+            hits.append(b1 + t * (b2 - b1))
+    hits.sort()
+    spans: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for k in range(0, len(hits) - 1, 2):
+        c0, c1 = hits[k], hits[k + 1]
+        if c1 - c0 >= min_len_m:
+            if horizontal:
+                spans.append(((c0, fixed_coord), (c1, fixed_coord)))
+            else:
+                spans.append(((fixed_coord, c0), (fixed_coord, c1)))
+    return spans
+
+
+def batch_infill_secondary_beams(
+    session: ModelEditSession,
+    plane: WorkingPlane,
+    *,
+    bay_polygons_uv: Sequence[Sequence[tuple[float, float]]] | None = None,
+    area_ids: Sequence[str] | None = None,
+    member_ids: Sequence[str] | None = None,
+    x_beam_count: int = 2,
+    y_beam_count: int = 2,
+    section_spec: str = "H350x175x7x11",
+    material_id: str = "",
+    pin_ends: bool = True,
+    auto_split: bool = True,
+    tol_m: float = DEFAULT_NODE_TOL_M,
+) -> dict[str, object]:
+    """Batch-generate ``x_beam_count`` X-parallel and ``y_beam_count`` Y-parallel secondary beams.
+
+    Applies to explicitly specified/selected bays or slabs; when nothing is selected,
+    automatically targets all closed bays detected on ``plane``. Internal X-Y crossing
+    nodes remain moment-continuous while boundary girder ends receive pin releases when
+    ``pin_ends=True``. Committed as one atomic Undo/Redo transaction.
+    """
+    nx = max(0, int(x_beam_count))
+    ny = max(0, int(y_beam_count))
+    if nx == 0 and ny == 0:
+        raise ValueError("x_beam_count and y_beam_count cannot both be 0.")
+
+    model = session.model
+    node_map = {n.id: n for n in model.nodes}
+    target_polys: list[list[tuple[float, float]]] = []
+
+    if bay_polygons_uv:
+        target_polys = [[(float(u), float(v)) for u, v in poly] for poly in bay_polygons_uv if len(poly) >= 3]
+    else:
+        if area_ids:
+            wanted_aids = {str(aid) for aid in area_ids}
+            for a in model.areas:
+                if a.id in wanted_aids:
+                    pts = [plane.project_point(node_map[nid].xyz) for nid in a.node_ids if nid in node_map]
+                    if len(pts) >= 3:
+                        target_polys.append(pts)
+
+        if not target_polys and member_ids:
+            wanted_mids = {str(mid) for mid in member_ids}
+            sub_bays = find_closed_bays_on_plane(
+                model, plane, min_area_m2=0.25, tol_m=tol_m, member_id_filter=wanted_mids
+            )
+            if sub_bays:
+                target_polys = sub_bays
+            else:
+                all_bays = find_closed_bays_on_plane(model, plane, min_area_m2=0.25, tol_m=tol_m)
+                sel_segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+                for m in model.members:
+                    if m.id in wanted_mids and m.i_node in node_map and m.j_node in node_map:
+                        sel_segs.append(
+                            (
+                                plane.project_point(node_map[m.i_node].xyz),
+                                plane.project_point(node_map[m.j_node].xyz),
+                            )
+                        )
+                for bay in all_bays:
+                    matched_edges = 0
+                    for k in range(len(bay)):
+                        e1, e2 = bay[k], bay[(k + 1) % len(bay)]
+                        em = (0.5 * (e1[0] + e2[0]), 0.5 * (e1[1] + e2[1]))
+                        for s1, s2 in sel_segs:
+                            tp, d = _point_to_segment_param_2d(em[0], em[1], s1[0], s1[1], s2[0], s2[1])
+                            if -0.02 <= tp <= 1.02 and d <= 0.15:
+                                matched_edges += 1
+                                break
+                    if matched_edges >= 1:
+                        target_polys.append(bay)
+
+        if not target_polys:
+            target_polys = find_closed_bays_on_plane(model, plane, min_area_m2=0.25, tol_m=tol_m)
+
+    if not target_polys:
+        return {"bay_count": 0, "created_members": []}
+
+    raw_x_lines: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    raw_y_lines: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for poly in target_polys:
+        us = [p[0] for p in poly]
+        vs = [p[1] for p in poly]
+        u0, u1 = min(us), max(us)
+        v0, v1 = min(vs), max(vs)
+        if u1 - u0 <= 0.2 or v1 - v0 <= 0.2:
+            continue
+        for k in range(1, nx + 1):
+            v_pos = v0 + (k / (nx + 1)) * (v1 - v0)
+            raw_x_lines.extend(_clip_scanline_to_polygon(poly, v_pos, horizontal=True))
+        for k in range(1, ny + 1):
+            u_pos = u0 + (k / (ny + 1)) * (u1 - u0)
+            raw_y_lines.extend(_clip_scanline_to_polygon(poly, u_pos, horizontal=False))
+
+    # Split intersecting X and Y interior secondary beams against each other so crossing
+    # joints share nodes while outer bay landings retain pin releases (if pin_ends=True).
+    seg_records: list[tuple[tuple[float, float], tuple[float, float], bool, bool]] = []
+
+    def _collect_split_subsegs(
+        lines: Sequence[tuple[tuple[float, float], tuple[float, float]]],
+        crossers: Sequence[tuple[tuple[float, float], tuple[float, float]]],
+    ) -> None:
+        for (ax1, ay1), (ax2, ay2) in lines:
+            ts: list[float] = [0.0, 1.0]
+            for (bx1, by1), (bx2, by2) in crossers:
+                hit = _segment_intersect_2d(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2)
+                if hit is not None:
+                    _ix, _iy, ta, _tb = hit
+                    if 1e-4 < ta < 1.0 - 1e-4:
+                        ts.append(ta)
+            ts.sort()
+            dedup: list[float] = [ts[0]]
+            for t in ts[1:]:
+                if t - dedup[-1] > 1e-5:
+                    dedup.append(t)
+            if 1.0 - dedup[-1] <= 1e-5:
+                dedup[-1] = 1.0
+            for idx in range(len(dedup) - 1):
+                ta, tb = dedup[idx], dedup[idx + 1]
+                p_a = (ax1 + ta * (ax2 - ax1), ay1 + ta * (ay2 - ay1))
+                p_b = (ax1 + tb * (ax2 - ax1), ay1 + tb * (ay2 - ay1))
+                if math.hypot(p_b[0] - p_a[0], p_b[1] - p_a[1]) <= max(0.05, tol_m):
+                    continue
+                is_outer_start = idx == 0
+                is_outer_end = idx == len(dedup) - 2
+                seg_records.append((p_a, p_b, is_outer_start, is_outer_end))
+
+    _collect_split_subsegs(raw_x_lines, raw_y_lines)
+    _collect_split_subsegs(raw_y_lines, raw_x_lines)
+
+    if not seg_records:
+        return {"bay_count": len(target_polys), "created_members": []}
+
+    # Deduplicate overlapping segments
+    unique_records: list[tuple[tuple[float, float], tuple[float, float], bool, bool]] = []
+    seen_keys: set[tuple[int, int, int, int]] = set()
+    for pa, pb, rel_s, rel_e in seg_records:
+        ka = (int(round(pa[0] / 0.01)), int(round(pa[1] / 0.01)))
+        kb = (int(round(pb[0] / 0.01)), int(round(pb[1] / 0.01)))
+        key = (*ka, *kb) if ka <= kb else (*kb, *ka)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            unique_records.append((pa, pb, rel_s, rel_e))
+
+    # Build atomic geometry patch (splits existing perimeter girders and keeps internal crossings rigid)
+    sec_id, added_secs, added_mats = _ensure_section(model, section_spec, role="beam")
+    all_nodes = list(model.nodes)
+    existing_nids = {n.id for n in all_nodes}
+    existing_mids = {m.id for m in model.members}
+    added_nodes: list[Node] = []
+    added_members: list[Member] = []
+    removed_members: list[tuple[int, Member]] = []
+    removed_line_loads: list[tuple[int, object]] = []
+    working_beams: list[tuple[int | None, Member]] = [
+        (i, m) for i, m in enumerate(model.members) if (m.role or "").lower() in ("beam", "truss")
+    ]
+
+    def _get_node(xyz: tuple[float, float, float]) -> Node:
+        found = _find_node_near(all_nodes, xyz, tol_m)
+        if found is not None:
+            return found
+        nd = Node(id=_unique_id("N", existing_nids), xyz=xyz)
+        all_nodes.append(nd)
+        added_nodes.append(nd)
+        node_map[nd.id] = nd
+        return nd
+
+    pin_i_rel, pin_j_rel = RELEASE_PRESETS["PIN_PIN"]
+    free_rel = RELEASE_PRESETS["FIXED_FIXED"][0]
+    created_ids: list[str] = []
+    z_ref = plane.z_top_m
+
+    # Pre-seed seen_keys with existing beams on the active plane so re-running never duplicates
+    for _idx, em in working_beams:
+        ni, nj = node_map.get(em.i_node), node_map.get(em.j_node)
+        if ni is None or nj is None:
+            continue
+        if plane.kind != "top_all" and (
+            abs(ni.xyz[2] - z_ref) > plane.slice_tol_m or abs(nj.xyz[2] - z_ref) > plane.slice_tol_m
+        ):
+            continue
+        ea = plane.project_point(ni.xyz)
+        eb = plane.project_point(nj.xyz)
+        ka = (int(round(ea[0] / 0.01)), int(round(ea[1] / 0.01)))
+        kb = (int(round(eb[0] / 0.01)), int(round(eb[1] / 0.01)))
+        seen_keys.add((*ka, *kb) if ka <= kb else (*kb, *ka))
+
+    for pa, pb, outer_i, outer_j in unique_records:
+        p1_xyz = plane.unproject_point(pa[0], pa[1], at_bottom=False)
+        p2_xyz = plane.unproject_point(pb[0], pb[1], at_bottom=False)
+        n_start = _get_node(p1_xyz)
+        n_end = _get_node(p2_xyz)
+        if n_start.id == n_end.id:
+            continue
+        if any(
+            (em.i_node == n_start.id and em.j_node == n_end.id)
+            or (em.i_node == n_end.id and em.j_node == n_start.id)
+            for _idx, em in working_beams
+        ):
+            continue
+
+        chain: list[Node] = [n_start, n_end]
+        if auto_split:
+            mid_splits: list[tuple[float, Node]] = []
+            next_working: list[tuple[int | None, Member]] = []
+            for orig_idx, existing_m in working_beams:
+                ni = node_map.get(existing_m.i_node)
+                nj = node_map.get(existing_m.j_node)
+                if (
+                    ni is None
+                    or nj is None
+                    or (
+                        plane.kind != "top_all"
+                        and (
+                            abs(ni.xyz[2] - z_ref) > plane.slice_tol_m
+                            or abs(nj.xyz[2] - z_ref) > plane.slice_tol_m
+                        )
+                    )
+                ):
+                    next_working.append((orig_idx, existing_m))
+                    continue
+                # Check if start or end node lands on existing boundary girder (T-junction split!)
+                for pt_xyz, nd_ref, is_start_end in ((p1_xyz, n_start, 0.0), (p2_xyz, n_end, 1.0)):
+                    t_old, dist = _point_to_segment_param_2d(
+                        pt_xyz[0], pt_xyz[1], ni.xyz[0], ni.xyz[1], nj.xyz[0], nj.xyz[1]
+                    )
+                    if 0.002 < t_old < 0.998 and dist <= max(tol_m, 0.02) and nd_ref.id not in (ni.id, nj.id):
+                        if orig_idx is not None:
+                            removed_members.append((orig_idx, existing_m))
+                            for l_idx, ll in enumerate(model.loads.line):
+                                if ll.member_id == existing_m.id:
+                                    removed_line_loads.append((l_idx, ll))
+                        else:
+                            added_members = [am for am in added_members if am.id != existing_m.id]
+                        ma = Member(
+                            id=_unique_id(f"{existing_m.id}_A", existing_mids),
+                            i_node=existing_m.i_node,
+                            j_node=nd_ref.id,
+                            section_id=existing_m.section_id,
+                            role=existing_m.role,
+                            local_axes=_compute_axes_safe(ni.xyz, nd_ref.xyz, existing_m.beta),  # type: ignore[arg-type]
+                            beta=existing_m.beta,
+                            releases_i=existing_m.releases_i,
+                            releases_j=free_rel,
+                            cardinal_point=existing_m.cardinal_point,
+                            offset_local=existing_m.offset_local,
+                            group=existing_m.group,
+                        )
+                        mb = Member(
+                            id=_unique_id(f"{existing_m.id}_B", existing_mids),
+                            i_node=nd_ref.id,
+                            j_node=existing_m.j_node,
+                            section_id=existing_m.section_id,
+                            role=existing_m.role,
+                            local_axes=_compute_axes_safe(nd_ref.xyz, nj.xyz, existing_m.beta),  # type: ignore[arg-type]
+                            beta=existing_m.beta,
+                            releases_i=free_rel,
+                            releases_j=existing_m.releases_j,
+                            cardinal_point=existing_m.cardinal_point,
+                            offset_local=existing_m.offset_local,
+                            group=existing_m.group,
+                        )
+                        added_members.extend((ma, mb))
+                        next_working.extend(((None, ma), (None, mb)))
+                        break
+                else:
+                    hit = _segment_intersect_2d(
+                        p1_xyz[0],
+                        p1_xyz[1],
+                        p2_xyz[0],
+                        p2_xyz[1],
+                        ni.xyz[0],
+                        ni.xyz[1],
+                        nj.xyz[0],
+                        nj.xyz[1],
+                    )
+                    if hit is not None and 0.002 < hit[2] < 0.998:
+                        ix_node = _get_node((hit[0], hit[1], 0.5 * (p1_xyz[2] + p2_xyz[2])))
+                        mid_splits.append((hit[2], ix_node))
+                    next_working.append((orig_idx, existing_m))
+            working_beams = next_working
+            if mid_splits:
+                mid_splits.sort(key=lambda it: it[0])
+                chain = [n_start, *[nd for _t, nd in mid_splits], n_end]
+
+        for idx in range(len(chain) - 1):
+            ni, nj = chain[idx], chain[idx + 1]
+            if ni.id == nj.id:
+                continue
+            mid = _unique_id("B", existing_mids)
+            created_ids.append(mid)
+            rel_i = pin_i_rel if (pin_ends and outer_i and idx == 0) else free_rel
+            rel_j = pin_j_rel if (pin_ends and outer_j and idx == len(chain) - 2) else free_rel
+            added_members.append(
+                Member(
+                    id=mid,
+                    i_node=ni.id,
+                    j_node=nj.id,
+                    section_id=sec_id,
+                    role="beam",
+                    local_axes=_compute_axes_safe(ni.xyz, nj.xyz, 0.0),  # type: ignore[arg-type]
+                    releases_i=rel_i,
+                    releases_j=rel_j,
+                    cardinal_point=8,
+                )
+            )
+
+    if not created_ids:
+        return {"bay_count": len(target_polys), "created_members": []}
+
+    session.commit_geometry_patch(
+        label=(
+            f"Batch infill {len(created_ids)} secondary beam(s) (X={nx}, Y={ny}) "
+            f"in {len(target_polys)} bay(s)"
+        ),
+        added_nodes=added_nodes,
+        removed_members=removed_members,
+        added_members=added_members,
+        removed_line_loads=removed_line_loads,
+        added_sections=added_secs,
+        added_materials=added_mats,
+    )
+    return {"bay_count": len(target_polys), "created_members": created_ids}
+
+
+def align_beams_cardinal_point(
+    session: ModelEditSession,
+    target_member_ids: Sequence[str] | None = None,
+    *,
+    cardinal_point: int = 8,
+) -> int:
+    """Align selected beams (or all beams when empty/None) to ``cardinal_point`` (8 = top center)."""
+    cp = max(1, min(11, int(cardinal_point)))
+    model = session.model
+    explicit = set(target_member_ids or ())
+    swaps: list[tuple[int, Member, Member]] = []
+    for idx, mem in enumerate(model.members):
+        if explicit:
+            if mem.id not in explicit:
+                continue
+        elif (mem.role or "").lower() != "beam":
+            continue
+        if int(getattr(mem, "cardinal_point", 10)) == cp:
+            continue
+        swaps.append((idx, mem, mem.model_copy(update={"cardinal_point": cp})))
+
+    if not swaps:
+        return 0
+    session.commit_geometry_patch(
+        label=f"Align {len(swaps)} beam(s) to cardinal point {cp}",
+        member_swaps=swaps,
+    )
+    return len(swaps)
+
+
 __all__ = [
     "DEFAULT_NODE_TOL_M",
+    "add_custom_section",
+    "align_beams_cardinal_point",
+    "auto_generate_slabs_on_plane",
+    "batch_infill_secondary_beams",
     "copy_or_array_members",
     "cut_rectangular_slab_opening",
+    "draw_arc_beam",
+    "draw_arc_beam_by_center",
+    "draw_arc_shear_wall",
     "draw_beam",
     "draw_brace",
     "draw_column",
     "draw_shear_wall",
     "draw_slab",
+    "find_closed_bays_on_plane",
     "generate_orthogonal_frame_grid",
+    "infill_secondary_beams_between_members",
     "match_member_properties",
     "mirror_members",
     "move_2d_selection",

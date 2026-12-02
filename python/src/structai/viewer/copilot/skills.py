@@ -144,9 +144,7 @@ class SkillRouter:
     """Deterministic keyword-and-guard router for selecting an EngineeringSkill."""
 
     def __init__(self, skills: Sequence[EngineeringSkill] | None = None) -> None:
-        self._skills: list[EngineeringSkill] = (
-            list(skills) if skills is not None else list(BUILTIN_SKILLS)
-        )
+        self._skills: list[EngineeringSkill] = list(skills) if skills is not None else list(BUILTIN_SKILLS)
 
     def list_skills(self) -> list[EngineeringSkill]:
         """Return all registered skills in registration order."""

@@ -198,7 +198,7 @@ QFrame#sideDrawer {
 }
 QSplitter::handle:horizontal {
     background-color: #1c2636;
-    width: 5px;
+    width: 7px;
 }
 QSplitter::handle:horizontal:hover {
     background-color: #38bdf8;
@@ -447,7 +447,7 @@ QFrame#sideDrawer {
 }
 QSplitter::handle:horizontal {
     background-color: #e2e8f0;
-    width: 5px;
+    width: 7px;
 }
 QSplitter::handle:horizontal:hover {
     background-color: #0284c7;

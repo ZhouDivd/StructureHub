@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import ezdxf
 
@@ -70,8 +71,9 @@ def _draw_plan_onto_msp(
     offset_v_m: float,
     scale: float,
     draw_title: bool,
+    custom_grids: Any | None = None,
 ) -> tuple[int, int, int, int]:
-    proj = extract_plane_projection(model, plane, show_below_ghost=False)
+    proj = extract_plane_projection(model, plane, show_below_ghost=False, custom_grids=custom_grids)
     sec_map = {s.id: s for s in model.sections}
 
     def _pt(u: float, v: float) -> tuple[float, float]:
@@ -80,6 +82,14 @@ def _draw_plan_onto_msp(
     # Compute plan bounding box for clean axis extension
     xs = [n.uv[0] for n in proj.nodes] + list(proj.grid_xs)
     ys = [n.uv[1] for n in proj.nodes] + list(proj.grid_ys)
+    for gl in getattr(proj, "custom_line_grids", []):
+        xs.extend((float(gl.p1_uv[0]), float(gl.p2_uv[0])))
+        ys.extend((float(gl.p1_uv[1]), float(gl.p2_uv[1])))
+    for ga in getattr(proj, "custom_arc_grids", []):
+        cx_g, cy_g = float(ga.center_uv[0]), float(ga.center_uv[1])
+        r_g = float(ga.radius_m)
+        xs.extend((cx_g - r_g, cx_g + r_g))
+        ys.extend((cy_g - r_g, cy_g + r_g))
     if not xs or not ys:
         xs, ys = [0.0, 12.0], [0.0, 10.0]
     u_min, u_max = min(xs), max(xs)
@@ -153,6 +163,62 @@ def _draw_plan_onto_msp(
                 "insert": (p1[0] - 0.15 * scale, 0.5 * (p1[1] + p2[1]) - text_h),
             },
         )  # type: ignore[attr-defined]
+
+    # 1b. Custom arbitrary-angle line grids & arc/polar grids
+    for gl in getattr(proj, "custom_line_grids", []):
+        gp1 = _pt(float(gl.p1_uv[0]), float(gl.p1_uv[1]))
+        gp2 = _pt(float(gl.p2_uv[0]), float(gl.p2_uv[1]))
+        msp.add_line(gp1, gp2, dxfattribs={"layer": "AXIS"})  # type: ignore[attr-defined]
+        lbl = str(getattr(gl, "label", "") or "").strip()
+        if lbl:
+            dx, dy = gp2[0] - gp1[0], gp2[1] - gp1[1]
+            length = math.hypot(dx, dy)
+            if length > 1e-6:
+                bc = (gp1[0] - (dx / length) * bubble_r, gp1[1] - (dy / length) * bubble_r)
+            else:
+                bc = (gp1[0], gp1[1] - bubble_r)
+            msp.add_circle(bc, radius=bubble_r, dxfattribs={"layer": "AXIS"})  # type: ignore[attr-defined]
+            msp.add_text(
+                lbl,
+                dxfattribs={
+                    "layer": "TEXT",
+                    "height": text_h,
+                    "insert": (bc[0] - 0.3 * text_h, bc[1] - 0.45 * text_h),
+                },
+            )  # type: ignore[attr-defined]
+
+    for ga in getattr(proj, "custom_arc_grids", []):
+        gc = _pt(float(ga.center_uv[0]), float(ga.center_uv[1]))
+        gr = float(ga.radius_m) * scale
+        start_deg = float(ga.start_deg)
+        sweep_deg = float(ga.sweep_deg)
+        if abs(sweep_deg) >= 359.99:
+            msp.add_circle(gc, radius=gr, dxfattribs={"layer": "AXIS"})  # type: ignore[attr-defined]
+        else:
+            s_ang = start_deg if sweep_deg >= 0.0 else start_deg + sweep_deg
+            e_ang = start_deg + sweep_deg if sweep_deg >= 0.0 else start_deg
+            msp.add_arc(
+                center=gc,
+                radius=gr,
+                start_angle=s_ang,
+                end_angle=e_ang,
+                dxfattribs={"layer": "AXIS"},
+            )  # type: ignore[attr-defined]
+        lbl = str(getattr(ga, "label", "") or "").strip()
+        if lbl:
+            rad = math.radians(start_deg)
+            ax = gc[0] + gr * math.cos(rad)
+            ay = gc[1] + gr * math.sin(rad)
+            bc = (ax + bubble_r * math.cos(rad), ay + bubble_r * math.sin(rad))
+            msp.add_circle(bc, radius=bubble_r, dxfattribs={"layer": "AXIS"})  # type: ignore[attr-defined]
+            msp.add_text(
+                lbl,
+                dxfattribs={
+                    "layer": "TEXT",
+                    "height": text_h,
+                    "insert": (bc[0] - 0.3 * text_h, bc[1] - 0.45 * text_h),
+                },
+            )  # type: ignore[attr-defined]
 
     if draw_title:
         title_pt = _pt(0.5 * (u_min + u_max), v_max + ext + 0.8)
@@ -276,6 +342,7 @@ def export_layout_dxf(
     plane: WorkingPlane | None = None,
     export_all_plans: bool = False,
     units_mm: bool = True,
+    custom_grids: Any | None = None,
 ) -> DxfExportReport:
     """Export structural plan view(s) of ``model`` to a CAD-standard layered DXF file."""
     out = Path(output_path).resolve()
@@ -311,6 +378,7 @@ def export_layout_dxf(
             offset_v_m=0.0,
             scale=scale,
             draw_title=True,
+            custom_grids=custom_grids,
         )
         tot_col += cc
         tot_beam += bc

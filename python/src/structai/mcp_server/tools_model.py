@@ -35,6 +35,7 @@ def register_model_tools(
         project_name: str = "RhinoExport",
         tolerance_m: float = 0.01,
         split_intersections: bool = False,
+        unit_scale_to_meters: float | None = None,
         stage_dir: str = "",
     ) -> dict[str, Any]:
         """Stage Rhino assemblies and emit a C# script for ``rhino-ai`` ``run_csharp``."""
@@ -44,14 +45,13 @@ def register_model_tools(
             if not output_usm_path or not output_usm_path.strip():
                 raise ValueError("output_usm_path must not be empty.")
             resolved_out = str(Path(output_usm_path).resolve())
-            staged = server_mod.stage_rhino_assemblies(
-                stage_root=stage_dir or server_mod.DEFAULT_STAGE_ROOT
-            )
+            staged = server_mod.stage_rhino_assemblies(stage_root=stage_dir or server_mod.DEFAULT_STAGE_ROOT)
             script = server_mod.build_export_csharp_script(
                 resolved_out,
                 project_name=project_name,
                 tolerance_m=tolerance_m,
                 split_intersections=split_intersections,
+                unit_scale_to_meters=unit_scale_to_meters,
                 staged_bin_dir=staged,
             )
             session.active_usm_path = resolved_out

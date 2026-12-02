@@ -842,6 +842,7 @@ class ModelEditSession:
         role: str = "beam",
         *,
         beta: float = 0.0,
+        cardinal_point: int | None = None,
         member_id: str | None = None,
     ) -> str:
         """Create a new frame ``Member`` connecting ``i_node`` and ``j_node``."""
@@ -866,13 +867,10 @@ class ModelEditSession:
             sec_clean = self.model.sections[0].id
         elif sec_clean not in existing_secs:
             default_mat = self.model.materials[0].id if self.model.materials else "Q355B"
-            parsed = parse_section(sec_clean)
-            added_section = Section(
-                id=sec_clean,
-                material_id=default_mat,
-                shape=parsed["shape"],  # type: ignore[arg-type]
-                dims=parsed["dims"],
-            )
+            parsed = parse_section(sec_clean, default_mat)
+            if parsed.id not in existing_secs:
+                added_section = parsed
+            sec_clean = parsed.id
 
         existing_mids = {m.id for m in self.model.members}
         mid = (member_id or "").strip() or self._next_unique_id("M_G", existing_mids)
@@ -880,6 +878,7 @@ class ModelEditSession:
             raise ValueError(f"Member '{mid}' already exists.")
 
         axes = self._compute_axes_for_endpoints(node_map[i_id].xyz, node_map[j_id].xyz, beta=beta)
+        cp_val = (8 if role_clean == "beam" else 10) if cardinal_point is None else int(cardinal_point)
         member = Member(
             id=mid,
             i_node=i_id,
@@ -888,6 +887,7 @@ class ModelEditSession:
             role=role_clean,  # type: ignore[arg-type]
             local_axes=axes,
             beta=float(beta),
+            cardinal_point=cp_val,
         )
         self._record(
             _GeometryPatchEdit(

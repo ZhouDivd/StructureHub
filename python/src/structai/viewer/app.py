@@ -271,6 +271,8 @@ class StructAIViewerWindow(
         if hasattr(self, "results_table_panel"):
             self.results_table_panel.populate(model, self._options.case_name)
         if hasattr(self, "layout2d_panel"):
+            if reset_edit_session and path is not None:
+                self.layout2d_panel.load_custom_grids_for_usm(self._model_path)
             self.layout2d_panel.sync_from_model(model, self.edit_session, fit_view=True)
         if hasattr(self, "multi_viewport") and self.multi_viewport.layout_kind != "1x1":
             self.multi_viewport.set_layout_kind(

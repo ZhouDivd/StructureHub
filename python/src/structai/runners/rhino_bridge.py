@@ -84,8 +84,7 @@ def _resolve_staged_dir(staged_bin_dir: Path | str | None) -> Path:
 
 def _count_expr(prop_name: str) -> str:
     return (
-        f'((System.Collections.ICollection)modelType.GetProperty("{prop_name}")!'
-        ".GetValue(modelObj)!).Count"
+        f'((System.Collections.ICollection)modelType.GetProperty("{prop_name}")!.GetValue(modelObj)!).Count'
     )
 
 
@@ -94,6 +93,7 @@ def build_export_csharp_script(
     project_name: str | None = None,
     tolerance_m: float = 1e-3,
     split_intersections: bool = False,
+    unit_scale_to_meters: float | None = None,
     staged_bin_dir: Path | str | None = None,
 ) -> str:
     """Emit a reflection C# script for Rhino 9 ``run_csharp`` exporting ``__rhino_doc__``."""
@@ -103,9 +103,14 @@ def build_export_csharp_script(
     output_literal = _escape_verbatim(_resolve_path_str(output_usm_path))
 
     project_line = (
-        'optionsType.GetProperty("ProjectName")!.SetValue(options, '
-        f'@"{_escape_verbatim(project_name)}");\n'
+        f'optionsType.GetProperty("ProjectName")!.SetValue(options, @"{_escape_verbatim(project_name)}");\n'
         if project_name is not None
+        else ""
+    )
+    explicit_scale_line = (
+        'optionsType.GetProperty("ExplicitUnitScaleToMeters")!.SetValue(options, '
+        f"(double?){float(unit_scale_to_meters):.12g});\n"
+        if unit_scale_to_meters is not None and float(unit_scale_to_meters) > 0.0
         else ""
     )
     split_literal = "true" if split_intersections else "false"
@@ -118,6 +123,7 @@ def build_export_csharp_script(
         'var optionsType = coreAsm.GetType("StructAI.Core.TopologyBuildOptions", true)!;\n'
         "var options = System.Activator.CreateInstance(optionsType)!;\n"
         f"{project_line}"
+        f"{explicit_scale_line}"
         f'optionsType.GetProperty("NodeMergeToleranceM")!.SetValue(options, {tol_literal});\n'
         f'optionsType.GetProperty("SplitIntersections")!.SetValue(options, {split_literal});\n'
         'var exporterType = rhinoAsm.GetType("StructAI.Rhino.RhinoUsmExporter", true)!;\n'

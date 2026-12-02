@@ -36,13 +36,9 @@ class ToolCall:
         try:
             parsed = json.loads(raw)
         except json.JSONDecodeError as exc:
-            raise CopilotClientError(
-                f"Invalid tool call JSON for {self.name!r}: {exc}"
-            ) from exc
+            raise CopilotClientError(f"Invalid tool call JSON for {self.name!r}: {exc}") from exc
         if not isinstance(parsed, dict):
-            raise CopilotClientError(
-                f"Tool call arguments for {self.name!r} must decode to an object."
-            )
+            raise CopilotClientError(f"Tool call arguments for {self.name!r} must decode to an object.")
         return parsed
 
 
@@ -309,9 +305,7 @@ class OpenAICompatClient:
                                 data = json.loads(raw.decode("utf-8"))
                             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                                 raise CopilotClientError(f"Invalid JSON response: {exc}") from exc
-                            return _parse_json_response(
-                                data, on_delta, on_reasoning_delta=on_reasoning_delta
-                            )
+                            return _parse_json_response(data, on_delta, on_reasoning_delta=on_reasoning_delta)
                         return self._consume_sse(
                             resp,
                             on_delta,
@@ -328,9 +322,7 @@ class OpenAICompatClient:
                     data = resp.json()
                 except ValueError as exc:
                     raise CopilotClientError(f"Invalid JSON response: {exc}") from exc
-                return _parse_json_response(
-                    data, on_delta, on_reasoning_delta=on_reasoning_delta
-                )
+                return _parse_json_response(data, on_delta, on_reasoning_delta=on_reasoning_delta)
         except CopilotClientError:
             raise
         except httpx.HTTPError as exc:

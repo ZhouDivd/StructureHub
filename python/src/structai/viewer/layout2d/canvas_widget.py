@@ -64,7 +64,7 @@ class Layout2DCanvas(QWidget):
         self.setObjectName("Layout2DCanvas")
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setMinimumSize(320, 240)
+        self.setMinimumSize(180, 180)
 
         self._projection: WorkingPlaneProjection | None = None
         self._underlay: UnderlayDocument | None = None
@@ -147,6 +147,7 @@ class Layout2DCanvas(QWidget):
             usm_points=pts,
             grid_xs=gxs,
             grid_ys=gys,
+            projection=self._projection,
         )
 
     def invalidate_underlay_cache(self) -> None:
@@ -183,6 +184,14 @@ class Layout2DCanvas(QWidget):
                 ys.extend([m.p1_uv[1], m.p2_uv[1]])
             xs.extend(self._projection.grid_xs)
             ys.extend(self._projection.grid_ys)
+            for cg in getattr(self._projection, "custom_line_grids", []):
+                xs.extend([cg.p1_uv[0], cg.p2_uv[0]])
+                ys.extend([cg.p1_uv[1], cg.p2_uv[1]])
+            for ag in getattr(self._projection, "custom_arc_grids", []):
+                cx, cy = ag.center_uv
+                r = abs(ag.radius_m)
+                xs.extend([cx - r, cx + r])
+                ys.extend([cy - r, cy + r])
         if self._underlay is not None:
             ub = self._underlay.bounds()
             if ub is not None:
@@ -589,6 +598,7 @@ class Layout2DCanvas(QWidget):
             for gy in self._projection.grid_ys:
                 sp = self.world_to_screen(0.0, gy)
                 painter.drawLine(QPointF(0.0, sp.y()), QPointF(float(w), sp.y()))
+            self._paint_custom_grids(painter)
 
         # Origin crosshair
         orig = self.world_to_screen(0.0, 0.0)
@@ -596,6 +606,100 @@ class Layout2DCanvas(QWidget):
         painter.drawLine(orig, QPointF(orig.x() + 18.0, orig.y()))
         painter.setPen(QPen(QColor("#22c55e"), 1.5))
         painter.drawLine(orig, QPointF(orig.x(), orig.y() - 18.0))
+
+    def _paint_grid_bubble(
+        self,
+        painter: QPainter,
+        center: QPointF,
+        label: str,
+        border_col: QColor,
+        radius: float = 10.0,
+    ) -> None:
+        if not label:
+            return
+        fill_col = QColor("#0d131d" if self._dark_theme else "#f8fafc")
+        painter.setBrush(fill_col)
+        painter.setPen(QPen(border_col, 1.2))
+        painter.drawEllipse(center, radius, radius)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+        painter.setPen(border_col)
+        painter.drawText(
+            QRectF(center.x() - radius, center.y() - radius, 2.0 * radius, 2.0 * radius),
+            Qt.AlignmentFlag.AlignCenter,
+            label,
+        )
+
+    def _paint_custom_grids(self, painter: QPainter) -> None:
+        if self._projection is None:
+            return
+        custom_line_grids = getattr(self._projection, "custom_line_grids", [])
+        custom_arc_grids = getattr(self._projection, "custom_arc_grids", [])
+        if not custom_line_grids and not custom_arc_grids:
+            return
+
+        line_col = QColor("#38bdf8" if self._dark_theme else "#0284c7")
+        line_col.setAlpha(170)
+        bubble_col = QColor("#38bdf8" if self._dark_theme else "#0369a1")
+        custom_pen = QPen(line_col, 1.2, Qt.PenStyle.DashDotLine)
+
+        for grid in custom_line_grids:
+            sp1 = self.world_to_screen(*grid.p1_uv)
+            sp2 = self.world_to_screen(*grid.p2_uv)
+            dx = sp2.x() - sp1.x()
+            dy = sp2.y() - sp1.y()
+            seg_len = math.hypot(dx, dy)
+            if seg_len <= 1e-3:
+                continue
+            ux, uy = dx / seg_len, dy / seg_len
+            ext = 16.0
+            ep1 = QPointF(sp1.x() - ux * ext, sp1.y() - uy * ext)
+            ep2 = QPointF(sp2.x() + ux * ext, sp2.y() + uy * ext)
+            painter.setPen(custom_pen)
+            painter.drawLine(ep1, ep2)
+            label = getattr(grid, "label", "")
+            if label:
+                bub_r = 10.0
+                self._paint_grid_bubble(
+                    painter,
+                    QPointF(ep1.x() - ux * bub_r, ep1.y() - uy * bub_r),
+                    label,
+                    bubble_col,
+                    bub_r,
+                )
+                if seg_len >= 60.0:
+                    self._paint_grid_bubble(
+                        painter,
+                        QPointF(ep2.x() + ux * bub_r, ep2.y() + uy * bub_r),
+                        label,
+                        bubble_col,
+                        bub_r,
+                    )
+
+        for arc in custom_arc_grids:
+            c_px = self.world_to_screen(*arc.center_uv)
+            r_px = arc.radius_m * self._px_per_m
+            if r_px <= 1.0:
+                continue
+            arc_rect = QRectF(c_px.x() - r_px, c_px.y() - r_px, 2.0 * r_px, 2.0 * r_px)
+            painter.setPen(custom_pen)
+            painter.drawArc(
+                arc_rect,
+                int(round(arc.start_deg * 16.0)),
+                int(round(arc.sweep_deg * 16.0)),
+            )
+            label = getattr(arc, "label", "")
+            if label:
+                ang_rad = math.radians(arc.start_deg)
+                su = arc.center_uv[0] + arc.radius_m * math.cos(ang_rad)
+                sv = arc.center_uv[1] + arc.radius_m * math.sin(ang_rad)
+                sp_start = self.world_to_screen(su, sv)
+                # Screen Y is inverted vs world V, so radial outward unit vector is (cos, -sin).
+                rx, ry = math.cos(ang_rad), -math.sin(ang_rad)
+                bub_center = QPointF(sp_start.x() + rx * 14.0, sp_start.y() + ry * 14.0)
+                painter.setPen(custom_pen)
+                painter.drawLine(sp_start, bub_center)
+                self._paint_grid_bubble(painter, bub_center, label, bubble_col, 10.0)
 
     def _paint_projection(self, painter: QPainter) -> None:
         if self._projection is None:
@@ -703,6 +807,24 @@ class Layout2DCanvas(QWidget):
             painter.setPen(QPen(QColor("#facc15"), 2.0, Qt.PenStyle.DashLine))
             for a, b in preview.segments:
                 painter.drawLine(self.world_to_screen(*a), self.world_to_screen(*b))
+        if preview.arcs:
+            painter.setPen(QPen(QColor("#facc15"), 2.0, Qt.PenStyle.DashLine))
+            for center_uv, radius_m, start_deg, sweep_deg in preview.arcs:
+                c_px = self.world_to_screen(*center_uv)
+                r_px = radius_m * self._px_per_m
+                if r_px > 1.0:
+                    arc_rect = QRectF(c_px.x() - r_px, c_px.y() - r_px, 2.0 * r_px, 2.0 * r_px)
+                    painter.drawArc(
+                        arc_rect,
+                        int(round(start_deg * 16.0)),
+                        int(round(sweep_deg * 16.0)),
+                    )
+        if preview.centers:
+            painter.setPen(QPen(QColor("#38bdf8"), 1.5))
+            for cu, cv in preview.centers:
+                cp = self.world_to_screen(cu, cv)
+                painter.drawLine(QPointF(cp.x() - 6.0, cp.y()), QPointF(cp.x() + 6.0, cp.y()))
+                painter.drawLine(QPointF(cp.x(), cp.y() - 6.0), QPointF(cp.x(), cp.y() + 6.0))
         if preview.rect is not None:
             pa = self.world_to_screen(*preview.rect[0])
             pb = self.world_to_screen(*preview.rect[1])

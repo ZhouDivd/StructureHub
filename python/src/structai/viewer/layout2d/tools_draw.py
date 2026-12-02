@@ -20,6 +20,11 @@ class DrawToolKind(str, Enum):
     OPENING = "opening"
     BRACE = "brace"
     SUPPORT = "support"
+    GRID_LINE = "grid_line"
+    GRID_ARC = "grid_arc"
+    ARC_BEAM = "arc_beam"
+    ARC_WALL = "arc_wall"
+    BAY_INFILL = "bay_infill"
     MOVE = "move"
     COPY = "copy"
     MIRROR = "mirror"
@@ -67,6 +72,51 @@ def apply_ortho_constraint(
     return (base_uv[0], cursor_uv[1])
 
 
+def circumcircle_3pt(
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    p3: tuple[float, float],
+) -> tuple[tuple[float, float], float, float, float] | None:
+    """Compute circle arc ``(center_uv, radius_m, start_deg, sweep_deg)`` through 3 points.
+
+    Positive ``sweep_deg`` indicates counter-clockwise sweep from ``p1`` through ``p2`` to ``p3``;
+    negative ``sweep_deg`` indicates clockwise sweep. Returns ``None`` when points are
+    coincident, collinear, or numerically degenerate.
+    """
+    x1, y1 = p1
+    x2, y2 = p2
+    x3, y3 = p3
+    ax, ay = x2 - x1, y2 - y1
+    bx, by = x3 - x1, y3 - y1
+    cx, cy = x3 - x2, y3 - y2
+    a2 = ax * ax + ay * ay
+    b2 = bx * bx + by * by
+    c2 = cx * cx + cy * cy
+    if a2 < 1e-12 or b2 < 1e-12 or c2 < 1e-12:
+        return None
+
+    d = 2.0 * (ax * by - ay * bx)
+    if abs(d) <= 1e-8 * math.sqrt(a2 * b2) or abs(d) <= 1e-12:
+        return None
+
+    ux = (by * a2 - ay * b2) / d
+    uy = (ax * b2 - bx * a2) / d
+    radius = math.hypot(ux, uy)
+    if not math.isfinite(radius) or radius <= 1e-6 or radius > 1e5:
+        return None
+
+    center = (x1 + ux, y1 + uy)
+    start_deg = math.degrees(math.atan2(y1 - center[1], x1 - center[0]))
+    end_deg = math.degrees(math.atan2(y3 - center[1], x3 - center[0]))
+    ccw_span = (end_deg - start_deg) % 360.0
+    if d > 0.0:
+        sweep_deg = ccw_span if ccw_span > 1e-9 else 360.0
+    else:
+        cw_span = ccw_span - 360.0
+        sweep_deg = cw_span if cw_span < -1e-9 else -360.0
+    return (center, radius, start_deg, sweep_deg)
+
+
 @dataclass
 class DrawPreview:
     """Transient rubber-band overlay rendered on top of the 2D canvas."""
@@ -74,7 +124,26 @@ class DrawPreview:
     segments: list[tuple[tuple[float, float], tuple[float, float]]] = field(default_factory=list)
     polygons: list[list[tuple[float, float]]] = field(default_factory=list)
     rect: tuple[tuple[float, float], tuple[float, float]] | None = None
+    arcs: list[tuple[tuple[float, float], float, float, float]] = field(default_factory=list)
+    centers: list[tuple[float, float]] = field(default_factory=list)
     dimension_label: str = ""
+
+
+_NON_ORTHO_TOOLS = frozenset(
+    {
+        DrawToolKind.GRID_ARC,
+        DrawToolKind.ARC_BEAM,
+        DrawToolKind.ARC_WALL,
+        DrawToolKind.BAY_INFILL,
+    }
+)
+_ARC_TOOLS = frozenset(
+    {
+        DrawToolKind.GRID_ARC,
+        DrawToolKind.ARC_BEAM,
+        DrawToolKind.ARC_WALL,
+    }
+)
 
 
 class DrawToolStateMachine:
@@ -87,6 +156,8 @@ class DrawToolStateMachine:
         self.points: list[tuple[float, float]] = []
         self.source_member_id: str | None = None
         self.cursor_uv: tuple[float, float] = (0.0, 0.0)
+        self.infill_divisions: int = 3
+        self.infill_along_short: bool = True
 
     def set_tool(self, tool: DrawToolKind | str) -> None:
         resolved = DrawToolKind(tool)
@@ -106,6 +177,8 @@ class DrawToolStateMachine:
         return self.tool
 
     def effective_point(self, raw_uv: tuple[float, float]) -> tuple[float, float]:
+        if self.tool in _NON_ORTHO_TOOLS:
+            return raw_uv
         if self.ortho_enabled and self.points:
             return apply_ortho_constraint(self.points[-1], raw_uv)
         return raw_uv
@@ -127,17 +200,52 @@ class DrawToolStateMachine:
             DrawToolKind.SECONDARY_BEAM,
             DrawToolKind.WALL,
             DrawToolKind.BRACE,
+            DrawToolKind.GRID_LINE,
             DrawToolKind.MOVE,
             DrawToolKind.COPY,
             DrawToolKind.MIRROR,
         ):
             preview.segments.append((p0, cur))
             preview.dimension_label = dim
+        elif self.tool in _ARC_TOOLS:
+            if len(self.points) == 1:
+                preview.segments.append((p0, cur))
+                preview.dimension_label = f"第2点: 弧上经过点 (L={dist:.3f} m)"
+            else:
+                arc_res = circumcircle_3pt(self.points[0], self.points[1], cur)
+                if arc_res is not None:
+                    center, radius, start_deg, sweep_deg = arc_res
+                    preview.arcs.append((center, radius, start_deg, sweep_deg))
+                    preview.centers.append(center)
+                    preview.dimension_label = f"R={radius:.3f} m  Δθ={abs(sweep_deg):.1f}°"
+                else:
+                    chord_len = math.hypot(cur[0] - self.points[0][0], cur[1] - self.points[0][1])
+                    preview.segments.append((self.points[0], cur))
+                    preview.dimension_label = f"L={chord_len:.3f} m"
         elif self.tool == DrawToolKind.OPENING:
             preview.rect = (self.points[0], cur)
             w = abs(cur[0] - self.points[0][0])
             h = abs(cur[1] - self.points[0][1])
             preview.dimension_label = f"{w:.2f} × {h:.2f} m"
+        elif self.tool == DrawToolKind.BAY_INFILL:
+            pa = self.points[0]
+            preview.rect = (pa, cur)
+            u_min, u_max = min(pa[0], cur[0]), max(pa[0], cur[0])
+            v_min, v_max = min(pa[1], cur[1]), max(pa[1], cur[1])
+            w = u_max - u_min
+            h = v_max - v_min
+            n_div = max(2, int(self.infill_divisions))
+            if w > 1e-6 and h > 1e-6:
+                divide_u = (w >= h) if self.infill_along_short else (w < h)
+                for k in range(1, n_div):
+                    t = k / n_div
+                    if divide_u:
+                        uk = u_min + t * w
+                        preview.segments.append(((uk, v_min), (uk, v_max)))
+                    else:
+                        vk = v_min + t * h
+                        preview.segments.append(((u_min, vk), (u_max, vk)))
+            preview.dimension_label = f"{w:.2f} × {h:.2f} m ({n_div} 等分次梁)"
         elif self.tool == DrawToolKind.SLAB:
             pts = list(self.points)
             for i in range(len(pts) - 1):
@@ -154,5 +262,6 @@ __all__ = [
     "DrawToolKind",
     "DrawToolStateMachine",
     "apply_ortho_constraint",
+    "circumcircle_3pt",
     "parse_cad_coordinate",
 ]
