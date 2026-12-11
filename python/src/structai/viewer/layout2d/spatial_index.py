@@ -148,8 +148,8 @@ class SpatialSnapIndex:
         | Sequence[tuple[tuple[float, float], tuple[float, float], str]]
         | None = None,
         usm_points: np.ndarray | Sequence[tuple[float, float, str]] | None = None,
-        grid_xs: Sequence[float] = (),
-        grid_ys: Sequence[float] = (),
+        grid_xs: Sequence[float] | None = None,
+        grid_ys: Sequence[float] | None = None,
         custom_line_grids: Sequence[Any] = (),
         custom_arc_grids: Sequence[Any] = (),
         projection: Any | None = None,
@@ -165,10 +165,13 @@ class SpatialSnapIndex:
                 custom_line_grids = getattr(projection, "custom_line_grids", ()) or ()
             if not custom_arc_grids:
                 custom_arc_grids = getattr(projection, "custom_arc_grids", ()) or ()
-            if not grid_xs:
+            if grid_xs is None:
                 grid_xs = getattr(projection, "grid_xs", ()) or ()
-            if not grid_ys:
+            if grid_ys is None:
                 grid_ys = getattr(projection, "grid_ys", ()) or ()
+
+        grid_xs = grid_xs or ()
+        grid_ys = grid_ys or ()
 
         line_grids = list(custom_line_grids)
         arc_grids = list(custom_arc_grids)

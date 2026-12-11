@@ -58,6 +58,13 @@ RELEASE_PRESETS: dict[str, tuple[Dof6, Dof6]] = {
 }
 
 _VALID_ROLES = {"column", "beam", "brace", "truss", "other"}
+_INITIAL_STATE = object()
+
+
+def _copy_model_for_undo(model: UsmModel) -> UsmModel:
+    """Deep-copy structural definition while sharing heavy ``results``."""
+    copied = model.model_copy(update={"results": None}).model_copy(deep=True)
+    return copied.model_copy(update={"results": model.results})
 
 
 def _as_dof6(values: tuple[bool, ...] | list[bool]) -> Dof6:
@@ -385,15 +392,41 @@ class _GeometryPatchEdit(_Edit):
 class ModelEditSession:
     """Transactional in-memory editor for a ``UsmModel`` with Undo/Redo history."""
 
-    def __init__(self, model: UsmModel, *, max_history: int = 40) -> None:
+    def __init__(
+        self,
+        model: UsmModel,
+        *,
+        max_history: int = 40,
+        max_model_swaps: int = 6,
+    ) -> None:
         self.model: UsmModel = model.model_copy(deep=True)
         self.max_history = max(1, int(max_history))
+        self.max_model_swaps = max(1, int(max_model_swaps))
         self.undo_stack: list[_Edit] = []
         self.redo_stack: list[_Edit] = []
         self.history_labels: list[str] = []
-        self.dirty: bool = False
+        self._saved_edit_marker: object = _INITIAL_STATE
+        self._saved_evicted: bool = False
         self._last_undo_label: str | None = None
         self._last_redo_label: str | None = None
+
+    def mark_saved(self) -> None:
+        """Record the current edit stack tip as the clean saved state."""
+        self._saved_edit_marker = self.undo_stack[-1] if self.undo_stack else _INITIAL_STATE
+        self._saved_evicted = False
+
+    @property
+    def is_dirty(self) -> bool:
+        """Return ``True`` when the model differs from the last saved marker."""
+        if self._saved_evicted:
+            return True
+        current_marker: object = self.undo_stack[-1] if self.undo_stack else _INITIAL_STATE
+        return current_marker is not self._saved_edit_marker
+
+    @property
+    def dirty(self) -> bool:
+        """Backwards-compatible alias for :attr:`is_dirty`."""
+        return self.is_dirty
 
     # ------------------------------------------------------------------
     # History
@@ -429,13 +462,29 @@ class ModelEditSession:
     def _record(self, edit: _Edit) -> None:
         edit.apply(self.model)
         self.undo_stack.append(edit)
-        if len(self.undo_stack) > self.max_history:
-            self.undo_stack.pop(0)
-        self.redo_stack.clear()
         self.history_labels.append(edit.label)
-        if len(self.history_labels) > self.max_history:
-            self.history_labels.pop(0)
-        self.dirty = True
+        if len(self.undo_stack) > self.max_history:
+            evicted = self.undo_stack.pop(0)
+            if self.history_labels:
+                self.history_labels.pop(0)
+            if evicted is self._saved_edit_marker or self._saved_edit_marker is _INITIAL_STATE:
+                self._saved_evicted = True
+        while (
+            sum(1 for item in self.undo_stack if isinstance(item, _ModelSwapEdit))
+            > self.max_model_swaps
+        ):
+            for idx, item in enumerate(self.undo_stack):
+                if isinstance(item, _ModelSwapEdit):
+                    evicted = self.undo_stack.pop(idx)
+                    if idx < len(self.history_labels):
+                        self.history_labels.pop(idx)
+                    if (
+                        evicted is self._saved_edit_marker
+                        or self._saved_edit_marker is _INITIAL_STATE
+                    ):
+                        self._saved_evicted = True
+                    break
+        self.redo_stack.clear()
 
     def undo(self) -> bool:
         """Revert the most recent edit; returns ``True`` if history changed."""
@@ -447,7 +496,6 @@ class ModelEditSession:
         self._last_undo_label = edit.label
         if self.history_labels:
             self.history_labels.pop()
-        self.dirty = True
         return True
 
     def redo(self) -> bool:
@@ -459,7 +507,6 @@ class ModelEditSession:
         self.undo_stack.append(edit)
         self.history_labels.append(edit.label)
         self._last_redo_label = edit.label
-        self.dirty = True
         return True
 
     # ------------------------------------------------------------------
@@ -551,6 +598,57 @@ class ModelEditSession:
         return self._swap_members(
             "Assign releases", targets, releases_i=ri, releases_j=rj
         )
+
+    def set_member_alignment(
+        self,
+        member_ids: list[str],
+        *,
+        cardinal_point: int | None = None,
+        beta: float | None = None,
+        offset_local: tuple[float, float, float] | None = None,
+    ) -> int:
+        """Assign cardinal point, roll angle ``beta`` (deg), and/or offset to ``member_ids``."""
+        targets = set(member_ids)
+        if not targets or (
+            cardinal_point is None and beta is None and offset_local is None
+        ):
+            return 0
+        if cardinal_point is not None and not (1 <= int(cardinal_point) <= 11):
+            raise ValueError(f"cardinal_point must be in 1..11, got {cardinal_point}")
+        node_pos = {n.id: n.xyz for n in self.model.nodes} if beta is not None else {}
+        items: list[tuple[int, Any, Any]] = []
+        for index, member in enumerate(self.model.members):
+            if member.id not in targets:
+                continue
+            updates: dict[str, Any] = {}
+            if cardinal_point is not None:
+                updates["cardinal_point"] = int(cardinal_point)
+            if beta is not None:
+                beta_val = float(beta)
+                updates["beta"] = beta_val
+                p_i = node_pos.get(member.i_node)
+                p_j = node_pos.get(member.j_node)
+                if p_i is not None and p_j is not None:
+                    updates["local_axes"] = self._compute_axes_for_endpoints(
+                        p_i, p_j, beta=beta_val
+                    )
+            if offset_local is not None:
+                updates["offset_local"] = (
+                    float(offset_local[0]),
+                    float(offset_local[1]),
+                    float(offset_local[2]),
+                )
+            items.append((index, member, member.model_copy(update=updates)))
+        if not items:
+            return 0
+        self._record(
+            _IndexedSwap(
+                label=f"Set alignment ({len(items)} members)",
+                collection="members",
+                items=items,
+            )
+        )
+        return len(items)
 
     def assign_node_restraint(
         self,
@@ -722,8 +820,8 @@ class ModelEditSession:
         self._record(
             _ModelSwapEdit(
                 label=label,
-                old_model=self.model.model_copy(deep=True),
-                new_model=new_model.model_copy(deep=True),
+                old_model=_copy_model_for_undo(self.model),
+                new_model=_copy_model_for_undo(new_model),
             )
         )
 
@@ -749,6 +847,40 @@ class ModelEditSession:
             )
         )
         return len(members)
+
+    def delete_areas(self, area_ids: list[str], *, prune_orphan_nodes: bool = True) -> int:
+        """Delete ``area_ids`` (walls/slabs) and optionally prune orphaned corner nodes."""
+        targets = set(area_ids)
+        removed_areas = [(i, a) for i, a in enumerate(self.model.areas) if a.id in targets]
+        if not removed_areas:
+            return 0
+        removed_nodes: list[tuple[int, Node]] = []
+        removed_point_loads: list[tuple[int, PointLoad]] = []
+        if prune_orphan_nodes:
+            cand_nids: set[str] = {
+                nid for _i, area in removed_areas for nid in area.node_ids
+            }
+            still_used: set[str] = set()
+            for m in self.model.members:
+                still_used.add(m.i_node)
+                still_used.add(m.j_node)
+            for a in self.model.areas:
+                if a.id not in targets:
+                    still_used.update(a.node_ids)
+            for pl in self.model.loads.point:
+                still_used.add(pl.node_id)
+            orphan_nids = cand_nids - still_used
+            if orphan_nids:
+                removed_nodes = [
+                    (i, n) for i, n in enumerate(self.model.nodes) if n.id in orphan_nids
+                ]
+        self.commit_geometry_patch(
+            label=f"Delete {len(removed_areas)} area(s)",
+            removed_areas=removed_areas,
+            removed_nodes=removed_nodes,
+            removed_point_loads=removed_point_loads,
+        )
+        return len(removed_areas)
 
     # ------------------------------------------------------------------
     # Geometry edits (nodes & members)
@@ -1050,10 +1182,10 @@ class ModelEditSession:
         return validate_usm(self.model)
 
     def save(self, path: str | Path) -> Path:
-        """Persist the current edited ``UsmModel`` to JSON and reset ``dirty``."""
+        """Persist the current edited ``UsmModel`` to JSON and reset ``is_dirty``."""
         out = Path(path)
         save_usm(self.model, out)
-        self.dirty = False
+        self.mark_saved()
         return out
 
 

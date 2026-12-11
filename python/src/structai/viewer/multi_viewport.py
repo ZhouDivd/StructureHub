@@ -50,6 +50,7 @@ class _SubViewportPane(QFrame):
         self._updating = False
         self._on_changed = on_changed
         self._on_camera_moved = on_camera_moved
+        self._iren_observer_tag: int | None = None
 
         self.setFrameShape(QFrame.Shape.StyledPanel)
         layout = QVBoxLayout(self)
@@ -85,7 +86,9 @@ class _SubViewportPane(QFrame):
             layout.addWidget(self.plotter.interactor, stretch=1)
             iren = getattr(self.plotter, "iren", None)
             if iren is not None:
-                iren.add_observer("EndInteractionEvent", self._on_end_interaction)
+                self._iren_observer_tag = iren.add_observer(
+                    "EndInteractionEvent", self._on_end_interaction
+                )
 
     def _emit_change(self) -> None:
         if not self._updating:
@@ -146,6 +149,13 @@ class _SubViewportPane(QFrame):
                 pass
 
     def close_plotter(self) -> None:
+        iren = getattr(self.plotter, "iren", None)
+        if iren is not None and self._iren_observer_tag is not None:
+            try:
+                iren.remove_observer(self._iren_observer_tag)
+            except Exception:
+                pass
+            self._iren_observer_tag = None
         try:
             self.plotter.close()
         except Exception:

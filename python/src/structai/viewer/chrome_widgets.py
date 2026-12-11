@@ -1,4 +1,4 @@
-"""Reusable B+C viewer chrome widgets: top workflow header, left activity rail, and collapsible bottom drawer."""
+"""Reusable B+C viewer chrome widgets: workflow header, activity rail, and bottom drawer."""
 
 from __future__ import annotations
 
@@ -99,6 +99,9 @@ class WorkflowHeaderBar(QFrame):
         self.brand_label.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         layout.addWidget(self.brand_label)
 
+        self.new_btn = self._make_quick_btn(
+            "headerNewBtn", "新建", "新建空白结构模型 (Ctrl+N)", layout
+        )
         self.open_btn = self._make_quick_btn("headerOpenBtn", "打开", "打开模型 / 结果", layout)
         self.save_btn = self._make_quick_btn("headerSaveBtn", "保存", "保存工程", layout)
         self.undo_btn = self._make_quick_btn("headerUndoBtn", "撤销", "撤销", layout)
@@ -208,6 +211,7 @@ class WorkflowHeaderBar(QFrame):
         theme_icon_name = "theme_dark" if light else "theme_light"
         icon_targets: tuple[tuple[QToolButton, str, str], ...] = (
             (self.menu_btn, "menu", "≡"),
+            (self.new_btn, "new_file", "新建"),
             (self.open_btn, "open", "打开"),
             (self.save_btn, "save", "保存"),
             (self.undo_btn, "undo", "撤销"),

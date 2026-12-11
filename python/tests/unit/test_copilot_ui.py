@@ -317,3 +317,39 @@ def test_copilot_markdown_reasoning_and_skills() -> None:
         assert ctrl.active_skill.skill_id == "model_qa_and_results_audit"
     finally:
         win.close()
+
+
+def test_copilot_panel_wrapping_and_width_clamping() -> None:
+    app = _qapp()
+    win = StructAIViewerWindow(model=_sample_portal_model(), headless_test=True)
+    try:
+        win.resize(1280, 760)
+        win.toggle_copilot_panel(True)
+        panel = win.copilot_panel
+        assert panel.maximumWidth() >= 1000
+        panel.resize(420, 720)
+        app.processEvents()
+
+        wide_md = (
+            "| 类别 | 原截面 | 新截面 | 数量与说明 |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            "| X向主梁 | `BM450x1000` | `HN1100x300x20x36` | "
+            "`super_long_identifier_without_spaces_for_wrapping_verification_1234567890` |\n"
+        )
+        panel._on_user_message_added("super_long_token_" + "x" * 120)
+        panel._on_assistant_stream_started()
+        panel._on_assistant_delta(wide_md)
+        panel._on_assistant_finished(wide_md)
+        panel._sync_feed_widths()
+        app.processEvents()
+
+        vp = panel.feed_scroll.viewport()
+        assert vp is not None
+        assert panel.feed_container.width() <= vp.width() + 2
+        bubble = panel._assistant_bubbles[-1]
+        assert "table-layout: fixed" in bubble.rendered_html()
+        assert bubble.browser.document().textWidth() <= vp.width()
+        assert bubble.browser.sizeHint().width() >= 120
+        assert bubble.browser.minimumSizeHint().width() == 0
+    finally:
+        win.close()

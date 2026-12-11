@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable
 
 from structai.usm.schema import Section
 
@@ -34,9 +35,101 @@ _BOX3_RE = re.compile(
 _SLAB_RE = re.compile(r"^SLAB[_\-]?(\d+(?:\.\d+)?)$", re.IGNORECASE)
 _WALL_RE = re.compile(r"^WALL[_\-]?(\d+(?:\.\d+)?)$", re.IGNORECASE)
 _RECT_RE = re.compile(
-    r"^(?:(?:COL|COLUMN|BEAM|RECT)[_\-]?)?(\d+(?:\.\d+)?)[xX×](\d+(?:\.\d+)?)$",
+    r"^(?:(?:COL|COLUMN|BEAM|BM|KL|WKL|LL|KZ|GZ|AZ|RECT)[_\-]?)?(\d+(?:\.\d+)?)[xX×](\d+(?:\.\d+)?)$",
     re.IGNORECASE,
 )
+
+_H_SHORTHAND_RE = re.compile(r"^(H[NMW])[_\-]?(\d+(?:\.\d+)?)$", re.IGNORECASE)
+
+_GB_H_SHORTHAND_DEFAULTS: dict[str, str] = {
+    "HN200": "HN200x100x5.5x8",
+    "HN250": "HN250x125x6x9",
+    "HN300": "HN300x150x6.5x9",
+    "HN350": "HN350x175x7x11",
+    "HN400": "HN400x200x8x13",
+    "HN450": "HN450x200x9x14",
+    "HN500": "HN500x200x10x16",
+    "HN600": "HN600x200x11x17",
+    "HN700": "HN700x300x13x24",
+    "HN800": "HN800x300x14x26",
+    "HN900": "HN900x300x16x28",
+    "HN1000": "HN1000x300x19x36",
+    "HN1100": "HN1100x300x20x36",
+    "HM294": "HM294x200x8x12",
+    "HM300": "HM300x200x8x12",
+    "HM340": "HM340x250x9x14",
+    "HM350": "HM350x250x9x14",
+    "HM390": "HM390x300x10x16",
+    "HM400": "HM400x300x10x16",
+    "HM440": "HM440x300x11x18",
+    "HM488": "HM488x300x11x18",
+    "HM500": "HM500x300x11x18",
+    "HM588": "HM588x300x12x20",
+    "HM600": "HM600x300x12x20",
+    "HW200": "HW200x200x8x12",
+    "HW250": "HW250x250x9x14",
+    "HW300": "HW300x300x10x15",
+    "HW350": "HW350x350x12x19",
+    "HW400": "HW400x400x13x21",
+}
+
+
+def _norm_sec_key(text: str) -> str:
+    return text.strip().replace("×", "x").replace("X", "x").replace(" ", "").lower()
+
+
+def resolve_section_spec(spec: str, existing_section_ids: Iterable[str] = ()) -> str:
+    """Resolve Chinese structural shorthands (e.g. ``HN1100``, ``HN800``) to full specs.
+
+    Resolution order:
+    1. Exact match (case- and ``×``/``x``-insensitive) in ``existing_section_ids``.
+    2. Unique/deterministic prefix match in ``existing_section_ids`` (e.g. ``HN800`` -> ``HN800x300x14x26``).
+    3. Built-in GB/T 11263 H-section shorthand table (or H-series proportional fallback).
+    4. Normalized input string.
+    """
+    cleaned = str(spec or "").strip()
+    if not cleaned:
+        return cleaned
+
+    existing = [str(eid) for eid in existing_section_ids if str(eid).strip()]
+    key = _norm_sec_key(cleaned)
+
+    for eid in existing:
+        if _norm_sec_key(eid) == key:
+            return eid
+
+    prefix_matches: list[str] = []
+    for eid in existing:
+        ekey = _norm_sec_key(eid)
+        if ekey.startswith(key) and len(ekey) > len(key) and ekey[len(key)] in ("x", "-", "_", "*"):
+            prefix_matches.append(eid)
+    if prefix_matches:
+        return prefix_matches[0]
+
+    shorthand_match = _H_SHORTHAND_RE.match(cleaned)
+    if shorthand_match:
+        series = shorthand_match.group(1).upper()
+        depth_token = shorthand_match.group(2)
+        lookup_key = f"{series}{depth_token}"
+        if lookup_key in _GB_H_SHORTHAND_DEFAULTS:
+            return _GB_H_SHORTHAND_DEFAULTS[lookup_key]
+        h_val = float(depth_token)
+        if series == "HW":
+            bf = max(100, int(round(h_val)))
+            tw = max(8, int(round(h_val * 0.035)))
+            tf = max(12, int(round(h_val * 0.055)))
+        elif series == "HM":
+            bf = max(150, int(round(min(300.0, h_val * 0.6))))
+            tw = max(8, int(round(h_val * 0.025)))
+            tf = max(12, int(round(h_val * 0.04)))
+        else:
+            bf = max(100, int(round(min(300.0, max(150.0, h_val * 0.35)))))
+            tw = max(6, int(round(h_val * 0.018)))
+            tf = max(10, int(round(h_val * 0.032)))
+        h_str = str(int(h_val)) if h_val.is_integer() else depth_token
+        return f"{series}{h_str}x{bf}x{tw}x{tf}"
+
+    return cleaned
 
 
 def parse_section(section_id: str, material_id: str) -> Section:

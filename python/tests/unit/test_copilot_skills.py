@@ -40,12 +40,13 @@ def test_skills_module_has_zero_pyside6_imports() -> None:
 def test_builtin_skills_catalog_and_router_lookup() -> None:
     router = SkillRouter()
     skills = router.list_skills()
-    assert len(skills) == 4
+    assert len(skills) == 5
     assert [s.skill_id for s in skills] == [
         "space_grid_section_opt",
         "gb_code_exceedance_fix",
         "parametric_modeling_macro",
         "model_qa_and_results_audit",
+        "zonal_beam_layout_and_dxf",
     ]
     assert tuple(skills) == BUILTIN_SKILLS
 
@@ -71,6 +72,7 @@ def test_builtin_skills_catalog_and_router_lookup() -> None:
         ("查一下超限杆件并给出整改建议", "gb_code_exceedance_fix"),
         ("参数化建模生成曲面网壳", "parametric_modeling_macro"),
         ("帮我做一下模型体检和模态审计", "model_qa_and_results_audit"),
+        ("600x25钢柱区域，X向主梁HN1100，Y向3道次梁HN800", "zonal_beam_layout_and_dxf"),
     ],
 )
 def test_skill_router_match_four_builtin_skills(query: str, expected_skill_id: str) -> None:

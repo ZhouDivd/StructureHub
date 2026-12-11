@@ -174,7 +174,85 @@ def _safe_import(
     return __import__(name, globals_dict, locals_dict, fromlist, level)
 
 
-def run_usm_script(code: str, current_model: UsmModel | None = None) -> ScriptRunResult:
+class _ReadOnlyUnderlayView:
+    """Read-only proxy exposing loaded DXF/PDF underlay geometry and text inside the USM sandbox."""
+
+    def __init__(self, doc: Any) -> None:
+        self._doc = doc
+
+    @property
+    def source_path(self) -> str:
+        return str(getattr(self._doc, "source_path", "") or "")
+
+    @property
+    def source_format(self) -> str:
+        return str(getattr(self._doc, "source_format", "") or "")
+
+    @property
+    def unit_scale_to_m(self) -> float:
+        return float(getattr(self._doc, "unit_scale_to_m", 1.0) or 1.0)
+
+    @property
+    def layers(self) -> dict[str, dict[str, Any]]:
+        raw = getattr(self._doc, "layers", {}) or {}
+        return {
+            str(name): {
+                "visible": bool(getattr(st, "visible", True)),
+                "segment_count": int(getattr(st, "segment_count", 0)),
+                "text_count": int(getattr(st, "text_count", 0)),
+            }
+            for name, st in raw.items()
+        }
+
+    def bounds(self) -> tuple[float, float, float, float] | None:
+        fn = getattr(self._doc, "bounds", None)
+        return tuple(fn()) if callable(fn) else None  # type: ignore[return-value]
+
+    def segments(
+        self, layers: list[str] | tuple[str, ...] | None = None
+    ) -> list[tuple[float, float, float, float, str]]:
+        segs = self._doc.visible_segments_array()
+        seg_layers = self._doc.visible_segment_layers()
+        wanted = {str(x).lower() for x in layers} if layers else None
+        out: list[tuple[float, float, float, float, str]] = []
+        for i in range(len(segs)):
+            lyr = str(seg_layers[i])
+            if wanted is not None and lyr.lower() not in wanted:
+                continue
+            out.append(
+                (
+                    float(segs[i, 0]),
+                    float(segs[i, 1]),
+                    float(segs[i, 2]),
+                    float(segs[i, 3]),
+                    lyr,
+                )
+            )
+        return out
+
+    def texts(self, layers: list[str] | tuple[str, ...] | None = None) -> list[dict[str, Any]]:
+        wanted = {str(x).lower() for x in layers} if layers else None
+        out: list[dict[str, Any]] = []
+        for t in self._doc.visible_texts():
+            lyr = str(getattr(t, "layer", ""))
+            if wanted is not None and lyr.lower() not in wanted:
+                continue
+            out.append(
+                {
+                    "text": str(getattr(t, "text", "")),
+                    "xy": [float(t.position[0]), float(t.position[1])],
+                    "layer": lyr,
+                }
+            )
+        return out
+
+
+def run_usm_script(
+    code: str,
+    current_model: UsmModel | None = None,
+    *,
+    underlay: Any | None = None,
+) -> ScriptRunResult:
     """Validate and execute a parametric USM modeling script in a restricted namespace."""
     tree = validate_script_ast(code)
     compiled = compile(tree, filename="<copilot_usm_script>", mode="exec")
@@ -258,6 +336,7 @@ def run_usm_script(code: str, current_model: UsmModel | None = None) -> ScriptRu
         "run_code_checks": run_code_checks,
         "CheckStatus": CheckStatus,
         "model": current_model.model_copy(deep=True) if current_model is not None else None,
+        "underlay": _ReadOnlyUnderlayView(underlay) if underlay is not None else None,
     }
 
     exec(compiled, ns, ns)

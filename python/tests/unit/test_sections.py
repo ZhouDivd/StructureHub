@@ -2,7 +2,13 @@ import math
 
 import pytest
 
-from structai.usm import Section, parse_section, section_area_m2, section_inertias_m4
+from structai.usm import (
+    Section,
+    parse_section,
+    resolve_section_spec,
+    section_area_m2,
+    section_inertias_m4,
+)
 
 
 def test_parse_rect_sections() -> None:
@@ -203,3 +209,24 @@ def test_section_inertias_unsupported_shapes_raise() -> None:
     for sec in (slab, wall, user):
         with pytest.raises(ValueError, match="Cannot compute bending inertias"):
             section_inertias_m4(sec)
+
+
+def test_parse_chinese_rect_prefixes_and_resolve_section_shorthands() -> None:
+    bm = parse_section("BM450x1000", "C35")
+    assert bm.shape == "rect"
+    assert bm.dims == pytest.approx({"b": 0.45, "h": 1.0})
+
+    kl = parse_section("KL300x700", "C35")
+    assert kl.dims == pytest.approx({"b": 0.3, "h": 0.7})
+
+    kz = parse_section("KZ600x600", "C40")
+    assert kz.dims == pytest.approx({"b": 0.6, "h": 0.6})
+
+    existing = ["BM450x1000", "HN800x300x14x26", "HN1100x350x16x28"]
+    assert resolve_section_spec("hn800", existing) == "HN800x300x14x26"
+    assert resolve_section_spec("HN1100", existing) == "HN1100x350x16x28"
+    assert resolve_section_spec("bm450x1000", existing) == "BM450x1000"
+
+    default_hn1100 = resolve_section_spec("HN1100", ())
+    assert parse_section(default_hn1100, "Q355").dims["h"] == pytest.approx(1.1)
+    assert parse_section(resolve_section_spec("HN800", ()), "Q355").dims["h"] == pytest.approx(0.8)

@@ -164,6 +164,32 @@ class EditActionsMixin:
             return True
         return False
 
+    def apply_alignment_to_selection(
+        self,
+        *,
+        cardinal_point: int | None = None,
+        beta: float | None = None,
+        offset_local: tuple[float, float, float] | None = None,
+        member_ids: list[str] | None = None,
+    ) -> bool:
+        """Assign cardinal point, roll angle ``beta`` (deg), and/or offset to selected members."""
+        if self.edit_session is None:
+            return False
+        targets = member_ids if member_ids is not None else self._selected_member_ids()
+        if not targets:
+            self.log_message("No member selected for alignment assignment.")
+            return False
+        changed = self.edit_session.set_member_alignment(
+            targets,
+            cardinal_point=cardinal_point,
+            beta=beta,
+            offset_local=offset_local,
+        )
+        if changed > 0:
+            self._sync_after_model_edit(f"Updated alignment on {changed} member(s).")
+            return True
+        return False
+
     def apply_restraint_to_selected(
         self,
         restraint: tuple[bool, bool, bool, bool, bool, bool],
@@ -264,6 +290,15 @@ class EditActionsMixin:
             self.apply_section_to_selected(sec_text, role=role_val)
         except Exception as exc:
             self.log_message(f"Section assign error: {exc}")
+
+    def _on_apply_alignment_clicked(self) -> None:
+        cp_data = self.workbench_panel.edit_cardinal_combo.currentData()
+        cardinal_point = int(cp_data) if cp_data not in ("", None) else None
+        beta = float(self.workbench_panel.edit_beta_spin.value())
+        try:
+            self.apply_alignment_to_selection(cardinal_point=cardinal_point, beta=beta)
+        except Exception as exc:
+            self.log_message(f"Alignment assign error: {exc}")
 
     def _on_add_section_clicked(self) -> None:
         if self.edit_session is None:
@@ -390,6 +425,20 @@ class EditActionsMixin:
         if count > 0:
             self.clear_selection()
             self._sync_after_model_edit(f"Deleted {count} member(s).")
+        return count
+
+    def delete_selected_areas(self, *, area_ids: list[str] | None = None) -> int:
+        """Delete selected or explicit areas (walls/slabs)."""
+        if self.edit_session is None:
+            return 0
+        targets = area_ids if area_ids is not None else self._selected_area_ids()
+        if not targets:
+            self.log_message("No area selected to delete.")
+            return 0
+        count = self.edit_session.delete_areas(targets)
+        if count > 0:
+            self.clear_selection()
+            self._sync_after_model_edit(f"Deleted {count} area(s).")
         return count
 
     def delete_selected_nodes(self, *, node_ids: list[str] | None = None) -> int:

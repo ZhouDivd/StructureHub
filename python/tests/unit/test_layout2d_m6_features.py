@@ -475,3 +475,113 @@ def test_8_main_and_secondary_beams_flush_top_elevation() -> None:
     panel.align_beam_top_btn.click()
     assert next(m for m in sess.model.members if m.id == m_legacy2).cardinal_point == 8
     panel.close()
+
+
+def test_9_wall_delete_no_inferred_grids_and_modify_tools() -> None:
+    from PySide6.QtWidgets import QApplication
+
+    from structai.viewer.app import StructAIViewerWindow
+    from structai.viewer.layout2d import draw_column, draw_shear_wall
+
+    _app = QApplication.instance() or QApplication([])
+
+    model = make_blank_usm_model("layout2d_bugs_test")
+    sess = ModelEditSession(model)
+    panel = Layout2DPanel(ensure_session=lambda: sess)
+    panel.sync_from_model(sess.model, sess)
+    plane = panel._active_plane
+
+    # 1. Drawing beam/column/wall must NOT enable inferred grid lines on canvas or snap index
+    c1 = draw_column(sess, plane, (0.0, 0.0), section_spec="COL400x400")
+    b1 = draw_beam(sess, plane, (0.0, 0.0), (6.0, 0.0), section_spec="BEAM300x600")[0]
+    w1 = draw_shear_wall(sess, plane, (0.0, 4.0), (6.0, 4.0), thickness_m=0.25)
+    panel.sync_from_model(sess.model, sess, fit_view=True)
+
+    assert panel.canvas.show_inferred_grids is False
+    assert panel.canvas._snap_index._grid_xs == []
+    assert panel.canvas._snap_index._grid_ys == []
+
+    # 2. _pick_at_world prioritizes member over endpoint node & supports wall picking
+    assert panel.canvas._pick_at_world(0.0, 0.0) == ("member", c1)
+    assert panel.canvas._pick_at_world(0.0, 0.0, allowed_types={"member"}) == ("member", c1)
+    assert panel.canvas._pick_at_world(3.0, 4.0) == ("area", w1)
+
+    # Box select also selects shear walls
+    p_a = panel.canvas.world_to_screen(-1.0, 3.0)
+    p_b = panel.canvas.world_to_screen(7.0, 5.0)
+    hits = panel.canvas._box_select(p_a, p_b)
+    assert ("area", w1) in hits
+
+    # 3. Verb-first MOVE, COPY, MIRROR work on beams AND shear walls
+    panel.set_tool(DrawToolKind.MOVE)
+    panel._on_canvas_point_committed(3.0, 4.0)  # Pick wall w1 automatically
+    assert panel._selected_items == [("area", w1)]
+    panel._on_canvas_point_committed(0.0, 4.0)  # Base point
+    panel._on_canvas_point_committed(0.0, 5.0)  # Move +1m in Y
+    w1_obj = next(a for a in sess.model.areas if a.id == w1)
+    n_map = {n.id: n for n in sess.model.nodes}
+    assert {round(n_map[nid].xyz[1], 3) for nid in w1_obj.node_ids} == {5.0}
+
+    panel.set_tool(DrawToolKind.COPY)
+    panel.set_selected_items([("area", w1)])
+    panel._on_canvas_point_committed(0.0, 5.0)
+    panel._on_canvas_point_committed(0.0, 7.0)
+    assert len(sess.model.areas) == 2
+
+    panel.set_tool(DrawToolKind.MIRROR)
+    panel.set_selected_items([("area", w1)])
+    panel._on_canvas_point_committed(0.0, 0.0)
+    panel._on_canvas_point_committed(6.0, 0.0)
+    assert len(sess.model.areas) == 3
+
+    # 4. 2-click OFFSET offsets beam AND shear wall cleanly toward clicked side
+    panel.offset_spin.setValue(2.0)
+    panel.set_tool(DrawToolKind.OFFSET)
+    panel._on_canvas_member_action("offset", f"member:{b1}", 3.0, 0.0)  # Click 1: select beam
+    assert panel._pending_offset_target == ("member", b1)
+    panel._on_canvas_member_action("offset", "", 3.0, -2.0)  # Click 2: choose -Y side
+    assert panel._pending_offset_target is None
+    assert any(
+        m.id != b1 and abs(n_map_xy(sess, m)[0][1] - (-2.0)) < 0.05
+        for m in sess.model.members
+        if m.role == "beam"
+    )
+
+    panel.set_tool(DrawToolKind.OFFSET)
+    panel._on_canvas_member_action("offset", f"area:{w1}", 3.0, 5.0)  # Click 1: select wall
+    assert panel._pending_offset_target == ("area", w1)
+    panel._on_canvas_member_action("offset", "", 3.0, 9.0)  # Click 2: choose +Y side
+    assert len(sess.model.areas) == 4
+
+    # 5. EXTEND, TRIM & MATCH_PROP work through _on_canvas_member_action
+    b_vert = draw_beam(sess, plane, (3.0, 0.5), (3.0, 3.0), section_spec="BEAM250x500")[0]
+    panel.set_tool(DrawToolKind.EXTEND)
+    panel._on_canvas_member_action("extend", b_vert, 3.0, 0.6)
+    panel._on_canvas_member_action("extend", b1, 3.0, 0.0)
+    ext_mem = next(m for m in sess.model.members if m.id == b_vert)
+    n_map = {n.id: n for n in sess.model.nodes}
+    assert min(n_map[ext_mem.i_node].xyz[1], n_map[ext_mem.j_node].xyz[1]) == pytest.approx(0.0, abs=1e-4)
+
+    panel.set_tool(DrawToolKind.MATCH_PROP)
+    panel._on_canvas_member_action("match_prop", b1, 3.0, 0.0)
+    panel._on_canvas_member_action("match_prop", b_vert, 3.0, 1.5)
+    assert next(m for m in sess.model.members if m.id == b_vert).section_id == "BEAM300x600"
+
+    # 6. Deleting selected shear wall via workbench delete action removes wall & orphan nodes
+    panel.close()
+    win = StructAIViewerWindow(model=sess.model, headless_test=True)
+    try:
+        before_areas = len(win._model.areas)
+        win._on_layout2d_selection_committed([("area", w1)])
+        win._on_layout2d_delete_requested()
+        assert len(win._model.areas) == before_areas - 1
+        assert all(a.id != w1 for a in win._model.areas)
+        assert win.undo_edit()
+        assert len(win._model.areas) == before_areas
+    finally:
+        win.close()
+
+
+def n_map_xy(sess: ModelEditSession, mem: object) -> tuple[tuple[float, float], tuple[float, float]]:
+    nm = {n.id: n for n in sess.model.nodes}
+    return ((nm[mem.i_node].xyz[0], nm[mem.i_node].xyz[1]), (nm[mem.j_node].xyz[0], nm[mem.j_node].xyz[1]))

@@ -14,14 +14,12 @@ from structai.usm import (
     LineLoad,
     LoadPattern,
     Loads,
-    Material,
     Member,
     MemberForceResult,
     Meta,
     ModalResult,
     Node,
     ReactionResult,
-    Section,
     StoryDriftResult,
     UsmModel,
     UsmResults,
@@ -421,7 +419,9 @@ result_model = UsmModel(
     nodes=nodes,
     members=members,
     load_patterns=[LoadPattern(id="DEAD", type="dead", self_weight_factor=1.0)],
-    loads=LoadsContainer(point=[PointLoad(node_id="T0", pattern="DEAD", forces=(0.0, 0.0, -25.0, 0.0, 0.0, 0.0))]),
+    loads=LoadsContainer(
+        point=[PointLoad(node_id="T0", pattern="DEAD", forces=(0.0, 0.0, -25.0, 0.0, 0.0, 0.0))]
+    ),
 )
 assert validate_usm(result_model) == []
 """
@@ -449,7 +449,7 @@ def test_tools_module_has_zero_pyside6_imports() -> None:
 def test_registry_contains_16_tools_and_openai_schemas() -> None:
     reg: ToolRegistry = build_default_registry()
     specs = reg.list_specs()
-    assert len(specs) == 26
+    assert len(specs) == 32
     names = {s.name for s in specs}
     assert names == {
         "get_model_summary",
@@ -472,15 +472,21 @@ def test_registry_contains_16_tools_and_openai_schemas() -> None:
         "rhino_run_python",
         "rhino_export_usm",
         "underlay_list_layers",
+        "underlay_query_entities",
         "underlay_detect_grids",
         "underlay_detect_columns_walls",
         "layout2d_apply_detected_candidates",
+        "layout2d_draw_elements",
         "layout2d_infill_secondary_beams",
+        "yjk_status",
+        "yjk_export_ydb",
+        "yjk_run_and_pull",
+        "yjk_read_results",
         "web_search",
         "web_fetch",
     }
     openai_tools = reg.to_openai_tools()
-    assert len(openai_tools) == 26
+    assert len(openai_tools) == 32
     assert all(t["type"] == "function" and "name" in t["function"] for t in openai_tools)
 
 

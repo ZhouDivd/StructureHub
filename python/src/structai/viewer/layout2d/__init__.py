@@ -50,6 +50,7 @@ from structai.viewer.layout2d.topology_ops import (
     match_member_properties,
     mirror_members,
     move_2d_selection,
+    offset_area_2d,
     offset_member_2d,
     trim_or_extend_member_2d,
 )
@@ -151,6 +152,7 @@ __all__ = [
     "match_member_properties",
     "mirror_members",
     "move_2d_selection",
+    "offset_area_2d",
     "offset_member_2d",
     "parse_cad_coordinate",
     "parse_span_expression",

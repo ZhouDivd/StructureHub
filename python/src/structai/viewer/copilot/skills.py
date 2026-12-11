@@ -55,7 +55,8 @@ BUILTIN_SKILLS: tuple[EngineeringSkill, ...] = (
             "同时控制全跨挠度满足 `L/250` 限值（JGJ 7 / GB 50017）。\n"
             "4. **静定支座与热锁定检查**：核查边界约束是否为合理的静定/单向或双向滑动支座"
             "（如固定铰 + X/Y 向释放滑动铰），避免多点全固结导致温度荷载下产生虚假热锁定内力。\n"
-            "5. **视口联动与输出**：先用 Markdown 表格给出各组当前截面、控制工况、应力比/挠度超限情况及建议升档方案，"
+            "5. **视口联动与输出**：先用 Markdown 表格给出各组当前截面、控制工况、"
+            "应力比/挠度超限情况及建议升档方案，"
             "调用 `focus_viewport` 高亮最不利杆件；经用户确认后，再通过 `run_modeling_script` 批量更新截面"
             "（并在脚本内调用 `validate_usm`）及确认执行 `run_etabs_analysis`。"
         ),
@@ -82,11 +83,13 @@ BUILTIN_SKILLS: tuple[EngineeringSkill, ...] = (
             "1. **运行规范校核**：调用 `run_gb_code_check` 获取全局指标（周期比、层间位移角、扭转位移比、"
             "网架挠度）与构件级校核结果（强度/稳定应力比、长细比、轴压比）。\n"
             "2. **Markdown 表汇总**：使用清晰的 Markdown 表格列出所有 `FAIL` / `WARN` 项"
-            "（构件 ID / 楼层、角色、现截面、控制工况、主控指标与利用率），并调用 `query_members` 核对几何与分组。\n"
+            "（构件 ID / 楼层、角色、现截面、控制工况、主控指标与利用率），"
+            "并调用 `query_members` 核对几何与分组。\n"
             "3. **视口高亮定位**：调用 `focus_viewport`（如 `mode='utilization'` 并传入超限 `member_ids`）"
             "在三维视口中直观定位超限杆件。\n"
             "4. **最小吨位升档建议**：优先提出用钢量增量最小、同组协调的截面升档方案"
-            "（先输出对比表与预估增量，再按需调用 `edit_member_section` 实施修改并提示截面变更后需重算内力）。"
+            "（先输出对比表与预估增量，再按需调用 `edit_member_section` 实施修改"
+            "并提示截面变更后需重算内力）。"
         ),
     ),
     EngineeringSkill(
@@ -105,13 +108,16 @@ BUILTIN_SKILLS: tuple[EngineeringSkill, ...] = (
             "执行复杂参数化建模整块脚本编写规范：\n"
             "1. **严格单位制 `kN_m_C`**：所有坐标用 `m`、荷载用 `kN` / `kN/m` / `kN/m^2` / `kN*m`、"
             "材料模量与屈服强度用 `kPa`（优先使用 `gb_steel` / `gb_concrete` 与 `parse_section`）。\n"
-            "2. **CSI 局部轴与释放/约束**：每根 `Member` 必须通过 `compute_csi_axes(p_i, p_j)` 计算右手系局部轴；"
+            "2. **CSI 局部轴与释放/约束**：每根 `Member` 必须通过 `compute_csi_axes(p_i, p_j)` "
+            "计算右手系局部轴；"
             "桁架/网壳腹杆或纯二力杆合理设置 `role='truss'` 与端部铰接释放 `releases_i/j`；"
             "支座节点必须设置静定可行的 `restraint`（6-DOF `[U1, U2, U3, R1, R2, R3]`）。\n"
             "3. **脚本内自检闭环**：在 `run_modeling_script` 脚本末尾务必赋值 `result_model = ...`，"
-            "并在脚本内或紧随其后调用 `validate_usm(result_model)`（及有结果时调用 `run_code_checks(result_model)`），"
+            "并在脚本内或紧随其后调用 `validate_usm(result_model)`"
+            "（及有结果时调用 `run_code_checks(result_model)`），"
             "确认无拓扑/孤立节点/零长度杆件错误。\n"
-            "4. **视口刷新**：建模完成后调用 `focus_viewport` 展示生成后的模型并汇报节点数、构件数与荷载摘要。"
+            "4. **视口刷新**：建模完成后调用 `focus_viewport` 展示生成后的模型"
+            "并汇报节点数、构件数与荷载摘要。"
         ),
     ),
     EngineeringSkill(
@@ -135,6 +141,53 @@ BUILTIN_SKILLS: tuple[EngineeringSkill, ...] = (
             "   - **最大位移/挠度表**（控制工况与最大节点位移）；\n"
             "   - **Top-K 最不利构件表**（按轴力 `P`、剪力 `V2`、弯矩 `M3` 排序）。\n"
             "3. **结构化报告**：全部以清晰的 Markdown 表格呈现关键指标与潜在风险提示，不执行任何改模工具。"
+        ),
+    ),
+    EngineeringSkill(
+        skill_id="zonal_beam_layout_and_dxf",
+        name="分区调梁、批量次梁与底图建模",
+        level="L2",
+        description=(
+            "针对指定柱网/截面区域（如“600x25钢柱区域”），自动定位平面范围并批量修改主梁截面、"
+            "布置等分次梁及处理 DXF/PDF 底图直接成模（不依赖 Rhino 或既有 Area 单元）。"
+        ),
+        triggers=(
+            "区域",
+            "主梁",
+            "次梁",
+            "道次梁",
+            "等分",
+            "钢柱区",
+            "钢柱区域",
+            "批量布梁",
+            "底图建模",
+            "dxf",
+        ),
+        do_not_trigger=("什么是", "原理", "为什么"),
+        requires_tools=(
+            "get_model_summary",
+            "query_members",
+            "edit_member_section",
+            "layout2d_infill_secondary_beams",
+            "underlay_query_entities",
+        ),
+        side_effects=("修改既有主梁截面规格", "新增两铰次梁并在交叉处自动打断主梁"),
+        instructions=(
+            "执行分区主次梁调整或 DXF/PDF 底图直接建模：\n"
+            "1. **自动分区定位（禁止反问坐标）**：调用 `get_model_summary` 查看 "
+            "`story_zs_m`、`sections` 与 `section_bboxes_xy`；若用户提及柱截面（如 `600x25`），"
+            "再调 `query_members(section_contains='600x25', role='column')` 精确得到目标区格的 "
+            "`x_range` / `y_range` 与楼面标高 `story_z_m`。\n"
+            "2. **主梁截面批量切换**：分别用 `query_members(role='beam', orientation='X', "
+            "x_range=..., y_range=...)` 与 `orientation='Y'` 选出目标区 X/Y 向主梁，直接传入简写"
+            "（如 `HN1100`、`HN800`）调 `edit_member_section`（工具自动匹配或补全 GB 4 参数截面）。\n"
+            "3. **无 Area 也可直接布次梁**：即使 `areas == 0`，也直接调用 "
+            "`layout2d_infill_secondary_beams(x_range=..., y_range=..., "
+            "y_beam_count=..., section_spec=..., story_z_m=...)`，自动识别封闭柱跨并生成"
+            "顶平齐(`cardinal_point=8`)、两端铰接的次梁，不要向用户索要 `area_id` 或区格坐标。\n"
+            "4. **DXF/PDF 底图直建**：使用 `underlay_query_entities`、`underlay_detect_grids`、"
+            "`underlay_detect_columns_walls`、`layout2d_draw_elements` 及 `run_modeling_script` "
+            "直接成模；最后调用 `validate_usm` 校验并以 3~5 列精简表汇报改动明细。"
         ),
     ),
 )

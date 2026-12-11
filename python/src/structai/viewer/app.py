@@ -2,53 +2,30 @@
 
 from __future__ import annotations
 
-import inspect
-import math
 import os
 import sys
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import pyvista as pv
-from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QCloseEvent, QColor
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
-    QColorDialog,
-    QComboBox,
-    QDockWidget,
-    QDoubleSpinBox,
-    QFormLayout,
     QFrame,
-    QGroupBox,
-    QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QMainWindow,
     QMessageBox,
-    QPlainTextEdit,
-    QPushButton,
-    QScrollArea,
-    QSlider,
-    QSpinBox,
-    QStackedWidget,
     QStatusBar,
-    QTabWidget,
-    QToolBar,
-    QVBoxLayout,
     QWidget,
 )
 
-from structai.usm import UsmModel, UsmResults, load_usm
+from structai.usm import UsmModel, load_usm
 from structai.viewer.animation_actions import AnimationActionsMixin
 from structai.viewer.control_sync import (
     ControlSyncMixin,
     _call_with_supported_kwargs,
     _import_optional,
-    _model_with_results,
     _safe_available_cases,
     _safe_resolve_default_case,
     _safe_story_elevations,
@@ -59,7 +36,7 @@ from structai.viewer.export_actions import ExportActionsMixin
 from structai.viewer.ipc_actions import IpcActionsMixin
 from structai.viewer.layout_manager import LayoutActionsMixin, WorkspacePreset
 from structai.viewer.menus_docks import MenusDocksMixin
-from structai.viewer.session_store import SessionActionsMixin, ViewerSessionState
+from structai.viewer.session_store import SessionActionsMixin
 from structai.viewer.solve_actions import SolveActionsMixin
 from structai.viewer.state import (
     GOVERNING_CASE_KEY,
@@ -71,26 +48,17 @@ from structai.viewer.state import (
     SceneBuildResult,
     ViewerFilter,
     ViewerMode,
-    available_cases,
     compute_model_bounds,
-    extract_story_elevations,
     is_light_background,
-    model_characteristic_span,
     resolve_background_color,
-    resolve_default_case,
 )
 from structai.viewer.style_actions import StyleActionsMixin
 from structai.viewer.tasks import TaskController
 from structai.viewer.themes import (
-    _BG_PRESET_ITEMS,
     _DARK_ENGINEERING_QSS,
-    _LIGHT_ENGINEERING_QSS,
-    _MODE_LABELS,
-    _ROLE_OPTIONS,
-    _TOGGLE_SPECS,
 )
-from structai.viewer.viewport_interaction import ViewportInteractionMixin, _infer_actor_kind
-from structai.viewer.vtu_clip_actions import _VTU_SCALAR_LABELS, VtuClipActionsMixin
+from structai.viewer.viewport_interaction import ViewportInteractionMixin
+from structai.viewer.vtu_clip_actions import VtuClipActionsMixin
 
 
 class StructAIViewerWindow(
@@ -153,6 +121,8 @@ class StructAIViewerWindow(
 
         self._vtu_ctrl = VtuSessionController()
         self._orient_widget: Any | None = None
+        self._cached_build_scene: Any | None = None
+        self._cached_populate_plotter: Any | None = None
         self._camera_initialized: bool = False
         self._anim_frame: int = 0
         self._anim_frames: int = 24
@@ -176,6 +146,7 @@ class StructAIViewerWindow(
         self.pick_labels: dict[str, QLabel] = {}
 
         self.setWindowTitle("StructAI 3D Workbench")
+        self.setAcceptDrops(True)
         app_icon = _load_app_icon()
         if app_icon is not None:
             self.setWindowIcon(app_icon)
@@ -191,6 +162,9 @@ class StructAIViewerWindow(
         self._build_log_dock()
         self._wire_workbench_signals()
         self._init_copilot()
+        if hasattr(self, "workbench_panel"):
+            bg_hex = resolve_background_color(self._options.background_color)
+            self.workbench_panel.apply_theme(is_light_background(bg_hex))
         self.setStatusBar(QStatusBar(self))
         self._disable_wheel_on_inputs()
         if not self.restore_layout_state():
@@ -250,6 +224,7 @@ class StructAIViewerWindow(
             self._add_recent_file(self._model_path)
         if reset_edit_session or self.edit_session is None:
             self.edit_session = ModelEditSession(model)
+            self.edit_session.mark_saved()
         if reset_filter:
             self._filter = ViewerFilter()
             self._selected_object = None
@@ -290,19 +265,49 @@ class StructAIViewerWindow(
             f"Loaded USM model '{model.meta.project}' "
             f"({len(model.nodes)} nodes, {len(model.members)} members)."
         )
+        self._orient_widget = None
         self._camera_initialized = False
         return self.refresh_scene(reset_camera=True)
+
+    def new_model(self, project_name: str = "Untitled_Model") -> SceneBuildResult | None:
+        """Create and load a clean blank USM structural model."""
+        from structai.viewer.layout2d.panel import make_blank_usm_model
+
+        blank = make_blank_usm_model(project_name)
+        self._model_path = None
+        result = self.load_model(blank, path=None, reset_filter=True, reset_edit_session=True)
+        if hasattr(self, "layout2d_panel"):
+            self.layout2d_panel.load_custom_grids_for_usm(None)
+        self._update_window_title()
+        self.log_message(f"已新建空白结构模型 '{project_name}'。")
+        return result
+
+    def _on_new_model_action(self) -> None:
+        if not self._headless and self.edit_session is not None and self.edit_session.is_dirty:
+            answer = QMessageBox.question(
+                self,
+                "未保存的模型修改",
+                "当前模型有尚未保存的修改，是否放弃并新建空白模型？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        was_2d = hasattr(self, "doc_tabs") and self.doc_tabs.current_index() == 3
+        self.new_model()
+        if was_2d and hasattr(self, "doc_tabs"):
+            self.doc_tabs.set_current_index(3)
 
     def _update_window_title(self) -> None:
         if self._model is None:
             self.setWindowTitle("StructAI 3D Workbench")
             return
         project = self._model.meta.project or (self._model_path.name if self._model_path else "USM")
-        dirty_mark = " *" if (self.edit_session is not None and self.edit_session.dirty) else ""
+        dirty_mark = " *" if (self.edit_session is not None and self.edit_session.is_dirty) else ""
         self.setWindowTitle(f"StructAI 3D Workbench - {project}{dirty_mark}")
 
     def _try_autoload_sibling_results(self) -> bool:
-        """If the active USM has no results, auto-load a sibling ``*_results.usm`` or ``*_results.json`` when present."""
+        """Auto-load a sibling ``*_results.usm`` or ``*_results.json`` when results are absent."""
         if self._model is None or self._model.results is not None or self._model_path is None:
             return False
         src = Path(self._model_path)
@@ -485,6 +490,12 @@ class StructAIViewerWindow(
                 except Exception:
                     pass
 
+    def _apply_bg_theme(self, color: str) -> None:
+        super()._apply_bg_theme(color)
+        if hasattr(self, "workbench_panel"):
+            bg_hex = resolve_background_color(color)
+            self.workbench_panel.apply_theme(is_light_background(bg_hex))
+
     def set_background_color(self, color: str) -> None:
         """Switch viewport background color and adapt UI/VTK contrast theme without switching tabs."""
         bg_hex = resolve_background_color(color)
@@ -546,27 +557,34 @@ class StructAIViewerWindow(
         if self._model is None:
             self._scene = None
             self.plotter.clear()
+            self._orient_widget = None
             self._update_summary_card(None)
             self._update_legend_overlay()
             return None
 
         should_reset = (not self._camera_initialized) if reset_camera is None else bool(reset_camera)
-        scene_mod = _import_optional("structai.viewer.scene")
-        render_mod = _import_optional("structai.viewer.render")
-        scene: SceneBuildResult | None = None
+        if self._cached_build_scene is None:
+            scene_mod = _import_optional("structai.viewer.scene")
+            if scene_mod is not None and hasattr(scene_mod, "build_scene"):
+                self._cached_build_scene = scene_mod.build_scene
+        if self._cached_populate_plotter is None:
+            render_mod = _import_optional("structai.viewer.render")
+            if render_mod is not None and hasattr(render_mod, "populate_plotter"):
+                self._cached_populate_plotter = render_mod.populate_plotter
 
-        if scene_mod is not None and hasattr(scene_mod, "build_scene"):
+        scene: SceneBuildResult | None = None
+        if self._cached_build_scene is not None:
             scene = _call_with_supported_kwargs(
-                scene_mod.build_scene,
+                self._cached_build_scene,
                 self._model,
                 options=self._options,
                 flt=self._filter,
             )
 
         self._scene = scene
-        if scene is not None and render_mod is not None and hasattr(render_mod, "populate_plotter"):
+        if scene is not None and self._cached_populate_plotter is not None:
             _call_with_supported_kwargs(
-                render_mod.populate_plotter,
+                self._cached_populate_plotter,
                 self.plotter,
                 self._model,
                 scene,
@@ -719,8 +737,90 @@ class StructAIViewerWindow(
         if getattr(self, "_copilot_controller", None) is not None:
             self._copilot_controller.get_context_snapshot()
 
+    def _extract_drop_paths(self, event: Any) -> list[Path]:
+        mime = event.mimeData() if hasattr(event, "mimeData") else None
+        if mime is None or not mime.hasUrls():
+            return []
+        paths: list[Path] = []
+        for url in mime.urls():
+            local = url.toLocalFile() if hasattr(url, "toLocalFile") else ""
+            if local:
+                p = Path(local)
+                if p.suffix.lower() in {".usm", ".json", ".dxf", ".pdf", ".vtu"}:
+                    paths.append(p)
+        return paths
+
+    def _load_dropped_underlay(self, path: Path) -> None:
+        if hasattr(self, "doc_tabs"):
+            self.doc_tabs.set_current_index(3)
+        widget = getattr(getattr(self, "doc_tabs", None), "layout2d_widget", None)
+        if widget is None:
+            widget = getattr(self, "layout2d_panel", None)
+        if widget is None:
+            return
+        from structai.viewer.layout2d import load_underlay
+
+        doc = load_underlay(path)
+        if hasattr(widget, "set_underlay"):
+            widget.set_underlay(doc, fit_view=True)
+        if hasattr(widget, "underlay_drawer_btn"):
+            widget.underlay_drawer_btn.setChecked(True)
+        if hasattr(widget, "prompt_label"):
+            widget.prompt_label.setText(
+                f"已加载底图 {path.name}：{doc.segment_count} 条线段, {len(doc.layers)} 个图层"
+            )
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802 - Qt naming
+        if self._extract_drop_paths(event):
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802 - Qt naming
+        paths = self._extract_drop_paths(event)
+        if not paths:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        for path in paths:
+            ext = path.suffix.lower()
+            try:
+                if ext in {".usm", ".json"}:
+                    self.load_model(load_usm(path), path=path, reset_filter=True)
+                elif ext in {".dxf", ".pdf"}:
+                    self._load_dropped_underlay(path)
+                elif ext == ".vtu":
+                    scalar = (
+                        str(self.workbench_panel.vtu_scalar_combo.currentData() or "Mises_MPa")
+                        if hasattr(self, "workbench_panel")
+                        else "Mises_MPa"
+                    )
+                    self.load_vtu_file(path, scalar=scalar, reset_camera=True, switch_tab=True)
+            except Exception as exc:
+                self.log_message(f"拖放加载失败 ({path.name}): {exc}")
+
     def closeEvent(self, event: QCloseEvent) -> None:
         """Cancel background tasks, shut down timers/IPC/VTK, and never kill a live solver silently."""
+        if (
+            not self._headless
+            and self.edit_session is not None
+            and self.edit_session.is_dirty
+        ):
+            answer = QMessageBox.question(
+                self,
+                "未保存的模型修改",
+                "当前模型有尚未保存的修改，是否放弃修改并关闭？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+        if getattr(self, "_copilot_controller", None) is not None:
+            try:
+                self._copilot_controller.cancel()
+            except Exception:
+                pass
         stopped = self._tasks.shutdown(2000)
         if not stopped:
             label = self._tasks.current_label or "后台任务"
@@ -842,17 +942,24 @@ class _ViewerCopilotHost:
         return self._win._model_path
 
     def get_edit_session(self) -> ModelEditSession | None:
-        return self._win.edit_session
+        if self._win.edit_session is not None:
+            return self._win.edit_session
+        if self._win._model is not None or self.get_underlay() is not None:
+            return self._win._ensure_layout2d_edit_session()
+        return None
 
     def get_selection(self) -> list[tuple[str, str]]:
         return list(getattr(self._win, "_selected_objects", []))
 
     def get_display_state(self) -> dict[str, Any]:
         opts = self._win._options
+        comp = getattr(opts, "force_component", None)
         return {
             "mode": opts.mode.value,
             "case_name": opts.case_name,
-            "component": opts.component.value if hasattr(opts.component, "value") else str(opts.component),
+            "component": (
+                comp.value if hasattr(comp, "value") else (str(comp) if comp is not None else "")
+            ),
             "show_nodes": bool(opts.show_nodes),
         }
 
@@ -999,14 +1106,12 @@ def _apply_windows_app_user_model_id() -> None:
         pass
 
 
-def _load_app_icon() -> "QIcon | None":
+def _load_app_icon() -> QIcon | None:
     """Load the multi-resolution ``.ico`` (or fallback ``.png``) application icon."""
     assets_dir = Path(__file__).resolve().parent / "assets"
     for name in ("structai_icon.ico", "structai_icon.png"):
         icon_path = assets_dir / name
         if icon_path.is_file():
-            from PySide6.QtGui import QIcon
-
             return QIcon(str(icon_path))
     return None
 

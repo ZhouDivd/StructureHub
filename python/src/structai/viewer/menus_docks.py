@@ -39,7 +39,7 @@ from structai.viewer.layout_manager import WORKSPACE_LABELS, WorkspacePreset
 from structai.viewer.multi_viewport import MultiViewportGrid
 from structai.viewer.panels_p2 import ModelTreePanel, PlanElevationPanel, ResultsTablePanel
 from structai.viewer.pipeline_panel import PipelineTreePanel
-from structai.viewer.state import CameraPreset, ColorBy, ForceComponent
+from structai.viewer.state import CameraPreset
 from structai.viewer.themes import (
     _ROLE_OPTIONS,
     _TOGGLE_SPECS,
@@ -67,6 +67,12 @@ class MenusDocksMixin:
         view_menu = self.main_menu.addMenu("视图 / View")
         options_menu = self.main_menu.addMenu("选项 / Options")
         export_menu = self.main_menu.addMenu("导出 / Export")
+
+        self.action_new = QAction("新建模型 / New USM", self)
+        self.action_new.setShortcut("Ctrl+N")
+        self.action_new.triggered.connect(self._on_new_model_action)
+        file_menu.addAction(self.action_new)
+        self.addAction(self.action_new)
 
         self.action_open = QAction("打开 USM", self)
         self.action_open.setShortcut("Ctrl+O")
@@ -222,6 +228,7 @@ class MenusDocksMixin:
         export_popup.addAction(self.action_export_etabs)
         self.header_bar.export_menu_btn.setMenu(export_popup)
 
+        self.header_bar.new_btn.clicked.connect(self.action_new.trigger)
         self.header_bar.open_btn.clicked.connect(self.action_open.trigger)
         self.header_bar.save_btn.clicked.connect(self.action_save_usm.trigger)
         self.header_bar.undo_btn.clicked.connect(self.action_undo.trigger)
@@ -765,12 +772,18 @@ class MenusDocksMixin:
             self.refresh_scene(reset_camera=False)
 
     def _on_layout2d_delete_requested(self) -> None:
+        aids = self._selected_area_ids()
         mids = self._selected_member_ids()
         nids = self._selected_node_ids()
+        deleted_any = False
+        if aids:
+            deleted_any = bool(self.delete_selected_areas(area_ids=aids)) or deleted_any
         if mids:
-            self.delete_selected_members(member_ids=mids)
-        elif nids:
-            self.delete_selected_nodes(node_ids=nids)
+            deleted_any = bool(self.delete_selected_members(member_ids=mids)) or deleted_any
+        if not deleted_any and nids:
+            deleted_any = bool(self.delete_selected_nodes(node_ids=nids))
+        if deleted_any and hasattr(self, "layout2d_panel"):
+            self.layout2d_panel.set_selected_items([])
 
     def _on_layout2d_split_toggled(self, enabled: bool) -> None:
         if hasattr(self, "doc_tabs"):
@@ -819,6 +832,7 @@ class MenusDocksMixin:
         wp.clear_sel_btn.clicked.connect(self.clear_selection)
 
         wp.apply_section_btn.clicked.connect(self._on_apply_section_clicked)
+        wp.apply_alignment_btn.clicked.connect(self._on_apply_alignment_clicked)
         wp.add_section_btn.clicked.connect(self._on_add_section_clicked)
         wp.apply_restraint_btn.clicked.connect(self._on_apply_restraint_clicked)
         wp.apply_release_btn.clicked.connect(self._on_apply_release_clicked)

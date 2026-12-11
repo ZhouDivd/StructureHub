@@ -205,6 +205,8 @@ def _render_table(
 
     table_style = (
         f"border-collapse: collapse; "
+        f"table-layout: fixed; "
+        f"word-wrap: break-word; "
         f"margin: 6px 0; "
         f"border: 1px solid {palette.border}; "
         f"color: {palette.text};"
@@ -217,6 +219,7 @@ def _render_table(
             f"border: 1px solid {palette.border}; "
             f"text-align: {align}; "
             f"font-weight: 600; "
+            f"word-wrap: break-word; "
             f"padding: 5px 8px;"
         )
         th_parts.append(f'<th align="{align}" style="{th_style}">{_render_inline(cell, palette)}</th>')
@@ -233,6 +236,7 @@ def _render_table(
                 f"color: {palette.text}; "
                 f"border: 1px solid {palette.border}; "
                 f"text-align: {align}; "
+                f"word-wrap: break-word; "
                 f"padding: 5px 8px;"
             )
             td_parts.append(f'<td align="{align}" style="{td_style}">{_render_inline(cell, palette)}</td>')

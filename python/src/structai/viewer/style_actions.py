@@ -144,7 +144,9 @@ class StyleActionsMixin:
             if etype == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
                 dpr = float(obj.devicePixelRatioF()) if hasattr(obj, "devicePixelRatioF") else 1.0
                 pos = event.position()
-                evt = self._pick_at_display_pos(pos.x() * dpr, (float(obj.height()) - pos.y()) * dpr, multi=False)
+                evt = self._pick_at_display_pos(
+                    pos.x() * dpr, (float(obj.height()) - pos.y()) * dpr, multi=False
+                )
                 if evt is not None and evt.object_type == "member" and evt.object_id:
                     self.show_member_force_dialog(evt.object_id)
                 return True
@@ -219,6 +221,13 @@ class StyleActionsMixin:
             self.activity_rail.apply_icon_theme(light)
         if hasattr(self, "copilot_panel"):
             self.copilot_panel.apply_theme(light)
+        wb = getattr(self, "workbench_panel", None)
+        if wb is not None and hasattr(wb, "apply_theme"):
+            wb.apply_theme(light)
+        doc_tabs = getattr(self, "doc_tabs", None)
+        l2d = getattr(doc_tabs, "layout2d_widget", None) if doc_tabs is not None else None
+        if l2d is not None and hasattr(l2d, "apply_theme"):
+            l2d.apply_theme(light)
         if self._headless and hasattr(self, "viewport_placeholder"):
             vp_text = "#475569" if light else "#64748b"
             self.viewport_placeholder.setStyleSheet(
@@ -315,7 +324,8 @@ class StyleActionsMixin:
         if self._vtu_active_path is None:
             self.refresh_scene()
         self.log_message(
-            f"已应用图形首选项 (字号 {self._options.label_font_size}pt, 字体 {self._options.label_font_family}, 导出 {self._options.export_scale}x)."
+            f"已应用图形首选项 (字号 {self._options.label_font_size}pt, "
+            f"字体 {self._options.label_font_family}, 导出 {self._options.export_scale}x)."
         )
 
     def _on_reset_graphics_defaults(self) -> None:

@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 
 from structai.usm import UsmModel
 from structai.viewer.editor import RELEASE_PRESETS, RESTRAINT_PRESETS, Dof6
+from structai.viewer.themes import get_theme_tokens
 
 
 class BackgroundTaskWorker(QThread):
@@ -131,6 +132,7 @@ class ManualOpsPanel(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._light_theme: bool = False
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(4)
@@ -305,10 +307,32 @@ class ManualOpsPanel(QWidget):
         ):
             self.edit_role_combo.addItem(label, role_id)
         self.apply_section_btn = QPushButton("应用截面/角色", sec_acc)
+        self.edit_cardinal_combo = QComboBox(sec_acc)
+        for cp_val, cp_label in (
+            ("", "(保持原对齐)"),
+            (8, "8: 顶中心 (梁)"),
+            (10, "10: 形心 (柱/撑)"),
+            (7, "7: 左上"),
+            (9, "9: 右上"),
+            (2, "2: 底中心"),
+            (5, "5: 中中心"),
+        ):
+            self.edit_cardinal_combo.addItem(cp_label, cp_val)
+        self.edit_beta_spin = QDoubleSpinBox(sec_acc)
+        self.edit_beta_spin.setRange(-180.0, 180.0)
+        self.edit_beta_spin.setDecimals(1)
+        self.edit_beta_spin.setSingleStep(15.0)
+        self.edit_beta_spin.setValue(0.0)
+        self.edit_beta_spin.setSuffix("°")
+        self.apply_alignment_btn = QPushButton("应用对齐/转角", sec_acc)
+
         sec_form.addRow("截面:", sec_row)
         sec_form.addRow("角色:", self.edit_role_combo)
+        sec_form.addRow("对齐:", self.edit_cardinal_combo)
+        sec_form.addRow("转角 β:", self.edit_beta_spin)
         sec_acc.body_layout.addLayout(sec_form)
         sec_acc.body_layout.addWidget(self.apply_section_btn)
+        sec_acc.body_layout.addWidget(self.apply_alignment_btn)
         layout.addWidget(sec_acc)
 
         # 4. Node restraints (Collapsed by default)
@@ -667,6 +691,30 @@ class ManualOpsPanel(QWidget):
             for pat in ("DEAD", "LIVE", "WIND_X"):
                 self.load_pattern_combo.addItem(pat, pat)
 
+    @staticmethod
+    def _style_code_status_item(
+        item: QTableWidgetItem,
+        status: str,
+        tokens: dict[str, str],
+    ) -> None:
+        if status == "FAIL":
+            bg_key, fg_key = "status_err_bg", "status_err_fg"
+        elif status == "WARN":
+            bg_key, fg_key = "status_warn_bg", "status_warn_fg"
+        else:
+            bg_key, fg_key = "status_ok_bg", "status_ok_fg"
+        item.setBackground(QColor(tokens[bg_key]))
+        item.setForeground(QColor(tokens[fg_key]))
+
+    def apply_theme(self, light: bool) -> None:
+        """Update theme polarity and re-color status badges in ``code_table``."""
+        self._light_theme = bool(light)
+        tokens = get_theme_tokens(self._light_theme)
+        for r_idx in range(self.code_table.rowCount()):
+            st_item = self.code_table.item(r_idx, 3)
+            if st_item is not None:
+                self._style_code_status_item(st_item, st_item.text(), tokens)
+
     def populate_code_table(self, code_report: Any) -> None:
         """Populate ``code_table`` sorted descending by ``governing_ratio``."""
         rows: list[tuple[str, str, float, str]] = []
@@ -690,6 +738,7 @@ class ManualOpsPanel(QWidget):
             )
         rows.sort(key=lambda item: item[2], reverse=True)
 
+        tokens = get_theme_tokens(self._light_theme)
         self.code_table.setRowCount(len(rows))
         for r_idx, (mid, desc, ratio, status) in enumerate(rows):
             self.code_table.setItem(r_idx, 0, QTableWidgetItem(mid))
@@ -700,15 +749,7 @@ class ManualOpsPanel(QWidget):
 
             st_item = QTableWidgetItem(status)
             st_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            if status == "FAIL":
-                st_item.setBackground(QColor("#991b1b"))
-                st_item.setForeground(QColor("#ffffff"))
-            elif status == "WARN":
-                st_item.setBackground(QColor("#92400e"))
-                st_item.setForeground(QColor("#ffffff"))
-            else:
-                st_item.setBackground(QColor("#166534"))
-                st_item.setForeground(QColor("#ffffff"))
+            self._style_code_status_item(st_item, status, tokens)
             self.code_table.setItem(r_idx, 3, st_item)
 
     def _on_code_table_clicked(self, row: int, _col: int) -> None:

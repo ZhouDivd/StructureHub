@@ -547,6 +547,55 @@ _TOGGLE_SPECS: list[tuple[str, str]] = [
     ("show_value_labels", "数值标注"),
 ]
 
+def get_theme_tokens(light: bool = False) -> dict[str, str]:
+    """Return shared dark/light UI & canvas color tokens for viewer submodules."""
+    if light:
+        return {
+            "bg_window": "#f8fafc",
+            "bg_surface": "#ffffff",
+            "bg_elevated": "#f1f5f9",
+            "bg_canvas": "#f8fafc",
+            "border": "#cbd5e1",
+            "border_subtle": "#e2e8f0",
+            "text_primary": "#0f172a",
+            "text_secondary": "#334155",
+            "text_muted": "#64748b",
+            "accent": "#0284c7",
+            "accent_soft": "#e0f2fe",
+            "grid_minor": "#e2e8f0",
+            "grid_major": "#cbd5e1",
+            "axis_line": "#64748b",
+            "status_ok_bg": "#dcfce7",
+            "status_ok_fg": "#166534",
+            "status_warn_bg": "#fef3c7",
+            "status_warn_fg": "#92400e",
+            "status_err_bg": "#fee2e2",
+            "status_err_fg": "#991b1b",
+        }
+    return {
+        "bg_window": "#0f141c",
+        "bg_surface": "#131924",
+        "bg_elevated": "#1c2636",
+        "bg_canvas": "#0b111a",
+        "border": "#283548",
+        "border_subtle": "#1c2636",
+        "text_primary": "#e6edf3",
+        "text_secondary": "#cbd5e1",
+        "text_muted": "#94a3b8",
+        "accent": "#38bdf8",
+        "accent_soft": "#1e3a5f",
+        "grid_minor": "#152030",
+        "grid_major": "#22324a",
+        "axis_line": "#64748b",
+        "status_ok_bg": "#166534",
+        "status_ok_fg": "#ffffff",
+        "status_warn_bg": "#92400e",
+        "status_warn_fg": "#ffffff",
+        "status_err_bg": "#991b1b",
+        "status_err_fg": "#ffffff",
+    }
+
+
 __all__ = [
     "_BG_PRESET_ITEMS",
     "_DARK_ENGINEERING_QSS",
@@ -555,4 +604,5 @@ __all__ = [
     "_ROLE_OPTIONS",
     "_TOGGLE_SPECS",
     "_VTU_SCALAR_LABELS",
+    "get_theme_tokens",
 ]

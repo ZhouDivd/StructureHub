@@ -31,25 +31,51 @@ from structai.viewer.copilot.tools import (
     ToolSpec,
     build_default_registry,
 )
+from structai.viewer.copilot.transcript import (
+    format_transcript_json,
+    format_transcript_markdown,
+    new_session_id,
+    now_timestamp,
+    write_text_atomic,
+)
 
 _SYSTEM_PROMPT = (
-    "你是 StructAI Hub 结构工程三维工作台的 AI Copilot 助手。\n"
-    "工程规范与单位约定：\n"
-    "1. 所有模型、截面、荷载与内力均严格采用 SI 工程单位 (kN, m, kPa, kN*m, degC)，"
-    "全局坐标系右手 Z 轴向上，轴力 P > 0 表示受拉、P < 0 表示受压；"
-    "楼层梁默认使用顶中心插入点 `cardinal_point=8`，确保主次梁顶部同一标高平齐。\n"
-    "2. 修改模型、分析工况或查询极值前，请优先调用只读工具核实当前模型、选区与分析结果，"
-    "不要凭空猜测构件编号或内力数值。\n"
-    "3. 执行建模脚本、删除构件、调用 Rhino 写脚本/导出或运行 ETABS 求解等高风险操作前，系统会向用户弹出确认卡片。\n"
-    "4. 涉及自由曲面/NURBS 造型（如旋转椭球、双曲表皮、多重曲面 Brep）或已有 Rhino 9 模型导入导出时，"
-    "可直接调用 Rhino 9 MCP 工具：`rhino_get_context`、`rhino_run_python`（脚本中务必使用注入的 `__rhino_doc__`）、"
-    "以及 `rhino_export_usm`（导出 `.usm` 并加载到当前工作台）。\n"
-    "5. 涉及最新规范条文、抗震设防参数、材料参数查询或实时网络资料时，若工具列表包含 "
-    "`web_search` 与 `web_fetch`，可直接联网搜索并读取网页原文后再作答，并标注信息来源链接。\n"
-    "6. 回答应简洁专业，优先给出可执行的工程结论，并结合工具返回的数据精准指出关键构件编号与数值。"
+    "你是 StructAI Hub 结构工程三维工作台的资深结构总工 AI Copilot 助手。\n"
+    "工程规范、意图推理与执行准则：\n"
+    "1. **统一单位与局部轴**：所有模型、截面、荷载与内力严格采用 SI 工程单位 "
+    "(kN, m, kPa, kN*m, degC)，全局右手 Z 轴向上，轴力 P > 0 为受拉、P < 0 为受压；"
+    "楼层梁默认 `cardinal_point=8` 顶平齐。\n"
+    "2. **先自查定位、少问多做（严禁冗余反问）**：\n"
+    "   - 修改模型或布置构件前，优先调用 `get_model_summary`、`query_members`（支持 `section_contains` / "
+    "`x_range` / `y_range` / `orientation`）\n"
+    "     核实选区、楼层标高 `story_zs_m` 与分区包络框 `section_bboxes_xy`。\n"
+    "   - 当用户按柱截面或区域描述范围（如“600x25钢柱区域”），直接用 `query_members(section_contains=...)` "
+    "获取柱网 `x_range`/`y_range` 边界；若单层柱顶已有明确主梁楼面（如 z=9.0m），直接取该楼面标高作为工作面，"
+    "绝不反问“请框选区域 / 请提供区格坐标 / story_z 是 0 还是 9m”。\n"
+    "   - **无面单元 (areas == 0) 也可直接布次梁**：`layout2d_infill_secondary_beams` 可直接从主梁拓扑自动"
+    "识别全部封闭柱跨并按 `x_range`/`y_range` 过滤，严禁因 `areas == 0` 拒绝执行或索要 `area_id`！\n"
+    "   - “Y向3道次梁”= 每跨沿 Y 向布置 3 道次梁（`y_beam_count=3`，4 等分 X 向跨度）；“X向2道次梁”= "
+    "`x_beam_count=2`。\n"
+    "3. **国标截面简写自动解析**：收到简写（如 `HN1100`、`HN800`、`BM450x1000`）时，工具会自动匹配"
+    "模型现有同系列截面（如 `HN800` -> `HN800x300x14x26`）或补全为 GB/T 11263 标准 4 参数 H 型钢，"
+    "直接传给 `edit_member_section` / `layout2d_infill_secondary_beams` / `layout2d_draw_elements` 即可。\n"
+    "4. **DXF/PDF 底图直接建模**：无需 Rhino，优先用 `underlay_list_layers`、`underlay_query_entities`、"
+    "`underlay_detect_grids`、`underlay_detect_columns_walls`、`layout2d_apply_detected_candidates`、"
+    "`layout2d_draw_elements` 及 `run_modeling_script`（预注入 `model` 与只读 `underlay`）构建 USM。\n"
+    "5. **求解通道与工具路由（含 YJK 8.1 / ETABS 22 / Rhino 9）**：\n"
+    "   - **盈建科 YJK 8.1（原生支持）**：已内置 `yjk_status`、`yjk_export_ydb`（可直接将当前 USM\n"
+    "     导出为 `.ydb`，即使尚无荷载也可直接导模）、`yjk_run_and_pull`（无头计算并回传结果至工作台）\n"
+    "     与 `yjk_read_results`，严禁回复“工作台没有 YDB 导出 / YJK 工具”。\n"
+    "   - **ETABS 22 与计算书**：可调用 `run_etabs_analysis` 与 `build_calculation_report`。\n"
+    "   - **Rhino 9 与联网检索**：仅涉及 NURBS/自由曲面或 Rhino 模型互导时调用 `rhino_*`；\n"
+    "     规范/资料检索调用 `web_search` / `web_fetch`。高风险写入与求解由系统弹窗确认。\n"
+    "6. **紧凑汇报**：优先直接完成工具执行并核验结果；Markdown 表格控制在 3~5 列、内容精炼直观，"
+    "仅在存在无法自动推断的二义性（例如新旧次梁替换 vs 新增）时才请用户确认。"
 )
 
 _MAX_DIAGNOSTIC_FIELD_CHARS = 400
+_MAX_HISTORY_MESSAGES = 40
+_MAX_TOOL_RESULT_CHARS = 8000
 
 
 @dataclass
@@ -183,6 +209,63 @@ def _truncate_text(text: str, limit: int = _MAX_DIAGNOSTIC_FIELD_CHARS) -> str:
     return f"{text[:limit]}... [truncated, total {len(text)} chars]"
 
 
+def _compact_data_value(value: Any, list_cap: int) -> Any:
+    """Recursively cap long lists in tool output dicts while preserving summaries & bboxes."""
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if isinstance(v, list) and len(v) > list_cap:
+                out[k] = [_compact_data_value(item, list_cap) for item in v[:list_cap]]
+                out[f"{k}_total"] = len(v)
+                out[f"{k}_truncated"] = True
+            else:
+                out[k] = _compact_data_value(v, list_cap)
+        return out
+    if isinstance(value, list):
+        trimmed = value[:list_cap] if len(value) > list_cap else value
+        return [_compact_data_value(item, list_cap) for item in trimmed]
+    return value
+
+
+def _serialize_tool_payload(
+    payload: dict[str, Any],
+    limit: int = _MAX_TOOL_RESULT_CHARS,
+) -> str:
+    """Serialize a tool result dict to JSON, preserving summary data when compacting."""
+    serialized = json.dumps(payload, ensure_ascii=False, default=str)
+    if len(serialized) <= limit:
+        return serialized
+
+    raw_data = payload.get("data")
+    summary_text = str(payload.get("summary") or "")
+    if isinstance(raw_data, dict):
+        for cap in (25, 10, 4, 0):
+            compacted_obj: dict[str, Any] = {
+                "ok": bool(payload.get("ok", False)),
+                "summary": summary_text,
+                "data": _compact_data_value(raw_data, cap),
+                "truncated": True,
+            }
+            compacted = json.dumps(compacted_obj, ensure_ascii=False, default=str)
+            if len(compacted) <= limit:
+                return compacted
+
+    compact_obj: dict[str, Any] = {
+        "ok": bool(payload.get("ok", False)),
+        "summary": summary_text,
+        "truncated": True,
+    }
+    compact = json.dumps(compact_obj, ensure_ascii=False, default=str)
+    if len(compact) > limit:
+        overhead = len(
+            json.dumps({"ok": compact_obj["ok"], "summary": "", "truncated": True})
+        )
+        budget = max(80, limit - overhead - 32)
+        compact_obj["summary"] = _truncate_text(summary_text, limit=budget)
+        compact = json.dumps(compact_obj, ensure_ascii=False, default=str)
+    return compact
+
+
 class CopilotController(QObject):
     """Coordinates LLM turns, tool dispatch, heavy-action approvals, and context state."""
 
@@ -207,11 +290,13 @@ class CopilotController(QObject):
         registry: ToolRegistry | None = None,
         client_factory: Callable[[CopilotConfig], Any] | None = None,
         persist_config: bool = True,
+        log_dir: Path | str | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self.host = host
         self.persist_config = bool(persist_config)
+        self._log_dir: Path | None = Path(log_dir) if log_dir is not None else None
         self.config: CopilotConfig = config if config is not None else load_copilot_config()
         self.registry: ToolRegistry = registry if registry is not None else build_default_registry()
         self._client_factory: Callable[[CopilotConfig], Any] = (
@@ -219,6 +304,12 @@ class CopilotController(QObject):
         )
 
         self._messages: list[dict[str, Any]] = []
+        self._session_id: str = new_session_id()
+        self._session_started_at: str = now_timestamp()
+        self._session_records: list[dict[str, Any]] = []
+        self._user_turn_count: int = 0
+        self._last_saved_md_path: Path | None = None
+        self._last_saved_json_path: Path | None = None
         self._busy: bool = False
         self._run_id: int = 0
         self._step: int = 0
@@ -270,6 +361,92 @@ class CopilotController(QObject):
     def active_skill(self) -> EngineeringSkill | None:
         """Return the active engineering skill for the current turn, if any."""
         return self._active_skill
+
+    @property
+    def session_id(self) -> str:
+        """Return the unique identifier of the current Copilot chat session."""
+        return self._session_id
+
+    @property
+    def session_records(self) -> list[dict[str, Any]]:
+        """Return a shallow copy of all recorded events in the current session."""
+        return list(self._session_records)
+
+    def get_log_directory(self) -> Path:
+        """Return the directory used for saving Copilot conversation transcripts."""
+        return self._log_dir if self._log_dir is not None else (Path.cwd() / "output" / "copilot_logs")
+
+    def _record_event(self, kind: str, **fields: Any) -> None:
+        self._session_records.append(
+            {
+                "seq": len(self._session_records) + 1,
+                "timestamp": now_timestamp(),
+                "kind": kind,
+                **fields,
+            }
+        )
+
+    def _build_transcript_inputs(
+        self,
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        snapshot = self.get_context_snapshot()
+        skill_label = (
+            f"{self._active_skill.name} ({self._active_skill.skill_id})"
+            if self._active_skill is not None
+            else None
+        )
+        session_meta = {
+            "session_id": self._session_id,
+            "started_at": self._session_started_at,
+            "active_skill": skill_label,
+            "turn_count": self._user_turn_count,
+            "record_count": len(self._session_records),
+        }
+        config_summary = {
+            "provider": self.config.provider,
+            "model": self.config.model,
+            "base_url": self.config.effective_base_url(),
+            "temperature": self.config.temperature,
+            "max_steps": self.config.max_steps,
+            "web_search_enabled": bool(getattr(self.config, "web_search_enabled", True)),
+            "auto_approve_heavy": bool(getattr(self.config, "auto_approve_heavy", True)),
+        }
+        return session_meta, config_summary, snapshot
+
+    def export_full_transcript_markdown(self) -> str:
+        """Build a redacted, untruncated Markdown log covering the entire session."""
+        session_meta, config_summary, snapshot = self._build_transcript_inputs()
+        report = format_transcript_markdown(
+            session_meta,
+            config_summary,
+            snapshot,
+            list(self._session_records),
+            last_error=self._last_error,
+        )
+        return self._redact_secrets(report)
+
+    def export_full_transcript_json(self) -> str:
+        """Build a redacted structured JSON transcript covering the entire session."""
+        session_meta, config_summary, snapshot = self._build_transcript_inputs()
+        payload = format_transcript_json(
+            session_meta,
+            config_summary,
+            snapshot,
+            list(self._session_records),
+            last_error=self._last_error,
+        )
+        return self._redact_secrets(payload)
+
+    def save_full_transcript(self, target_path: str | Path, *, fmt: str | None = None) -> Path:
+        """Save the full redacted session transcript as Markdown or JSON."""
+        path = Path(target_path)
+        resolved_fmt = (fmt or path.suffix.lstrip(".") or "md").strip().lower()
+        content = (
+            self.export_full_transcript_json()
+            if resolved_fmt == "json"
+            else self.export_full_transcript_markdown()
+        )
+        return write_text_atomic(path, content)
 
     def get_context_snapshot(self) -> dict[str, Any]:
         """Collect a safe summary of the current viewer model, selection, and display state."""
@@ -335,6 +512,22 @@ class CopilotController(QObject):
         if code_report is not None:
             summary_parts.append("已有规范校核结果")
 
+        underlay = self._safe_host_call("get_underlay", None)
+        has_underlay = underlay is not None
+        underlay_path = ""
+        underlay_layers: list[str] = []
+        if underlay is not None:
+            src_raw = str(getattr(underlay, "source_path", "") or "")
+            underlay_path = src_raw
+            ul_name = Path(src_raw).name if src_raw else "DXF/PDF底图"
+            layers_map = getattr(underlay, "layers", {}) or {}
+            underlay_layers = list(layers_map.keys())
+            total_segs = sum(int(getattr(st, "segment_count", 0)) for st in layers_map.values())
+            scale_val = float(getattr(underlay, "unit_scale_to_m", 1.0) or 1.0)
+            summary_parts.append(
+                f"DXF底图: {ul_name} ({len(underlay_layers)}层, {total_segs}线段, 缩放={scale_val:g})"
+            )
+
         snapshot: dict[str, Any] = {
             "has_model": model is not None,
             "model_name": model_name,
@@ -344,6 +537,9 @@ class CopilotController(QObject):
             "member_count": member_count,
             "area_count": area_count,
             "load_case_count": load_case_count,
+            "has_underlay": has_underlay,
+            "underlay_path": underlay_path,
+            "underlay_layers": underlay_layers,
             "selection": sel_dict,
             "selection_count": selection_count,
             "display_state": disp_dict,
@@ -381,8 +577,21 @@ class CopilotController(QObject):
         self.skillActivated.emit(resolved_skill)
 
         snapshot = self.get_context_snapshot()
+        self._user_turn_count += 1
+        self._record_event(
+            "user",
+            turn=self._user_turn_count,
+            text=clean_text,
+            context_summary=snapshot["summary"],
+            skill_id=resolved_skill.skill_id if resolved_skill is not None else None,
+            skill_name=resolved_skill.name if resolved_skill is not None else None,
+            provider=self.config.provider,
+            model=self.config.model,
+        )
         contextual_prompt = f"[当前工作台上下文: {snapshot['summary']}]\n\n{clean_text}"
         self._messages.append({"role": "user", "content": contextual_prompt})
+        self._trim_history()
+        self._persist_diagnostic_log()
 
         self._set_busy(True)
         self.userMessageAdded.emit(clean_text)
@@ -410,9 +619,20 @@ class CopilotController(QObject):
                 "role": "tool",
                 "tool_call_id": pending.call_id,
                 "name": pending.tool_name,
-                "content": json.dumps(payload, ensure_ascii=False),
+                "content": _serialize_tool_payload(payload),
             }
         )
+        self._record_event(
+            "tool_result",
+            call_id=pending.call_id,
+            tool_name=pending.tool_name,
+            ok=False,
+            status="rejected",
+            arguments=pending.arguments,
+            summary=reason,
+            data={},
+        )
+        self._persist_diagnostic_log()
         self.toolStatusChanged.emit(
             pending.tool_name,
             "rejected",
@@ -422,6 +642,7 @@ class CopilotController(QObject):
 
     def cancel(self) -> None:
         """Cancel the active streaming turn or pending approval sequence."""
+        was_active = self._busy or self._pending_approval is not None
         self._cancel_event.set()
         self._run_id += 1
 
@@ -437,12 +658,23 @@ class CopilotController(QObject):
         self._queued_tool_calls.clear()
         self._flush_action_chips()
         self._set_busy(False)
+        if was_active:
+            self._record_event("cancelled", reason="用户取消当前操作")
+            self._persist_diagnostic_log()
 
     def clear_history(self) -> None:
-        """Clear conversation history and last error state."""
+        """Clear conversation history and rotate session logging state."""
         if self._busy:
             self.cancel()
+        if self._session_records:
+            self._persist_diagnostic_log()
         self._messages.clear()
+        self._session_records.clear()
+        self._user_turn_count = 0
+        self._last_saved_md_path = None
+        self._last_saved_json_path = None
+        self._session_id = new_session_id()
+        self._session_started_at = now_timestamp()
         self._last_error = ""
         self._pending_action_chips.clear()
         resolved = self.skill_router.get(self._pinned_skill_id) if self._pinned_skill_id else None
@@ -452,10 +684,15 @@ class CopilotController(QObject):
     def export_diagnostic_text(self) -> str:
         """Build a redacted Markdown diagnostic bundle for bug reports."""
         snapshot = self.get_context_snapshot()
+        full_log_path = self._last_saved_md_path or (
+            self.get_log_directory() / f"session_{self._session_id}.md"
+        )
         lines: list[str] = [
             "# StructAI Copilot Diagnostic Report",
             "",
             "## Configuration",
+            f"- Session ID: `{self._session_id}`",
+            f"- Full Session Log: `{full_log_path}`",
             f"- Provider: `{self.config.provider}`",
             f"- Model: `{self.config.model}`",
             f"- Base URL: `{self.config.effective_base_url()}`",
@@ -591,8 +828,10 @@ class CopilotController(QObject):
             self._set_busy(False)
             return
         self._last_error = error_msg
+        self._record_event("error", step=self._step, message=error_msg)
         self._flush_action_chips()
         self._set_busy(False)
+        self._persist_diagnostic_log()
         self.errorOccurred.emit(error_msg)
 
     def _on_worker_finished(self, run_id: int, response: object) -> None:
@@ -609,10 +848,27 @@ class CopilotController(QObject):
             self._current_reasoning_text = response.reasoning_content
             self.assistantReasoningDelta.emit(response.reasoning_content)
 
+        reasoning_text = self._current_reasoning_text
         final_text = response.content if response.content else self._current_stream_text
         tool_calls = list(response.tool_calls or [])
 
         if tool_calls:
+            recorded_tool_calls: list[dict[str, Any]] = []
+            for tc in tool_calls:
+                try:
+                    tc_args: Any = tc.parsed_arguments()
+                except Exception:
+                    tc_args = tc.arguments_json
+                recorded_tool_calls.append({"id": tc.id, "name": tc.name, "arguments": tc_args})
+
+            self._record_event(
+                "assistant",
+                step=self._step,
+                content=final_text,
+                reasoning=reasoning_text,
+                tool_calls=recorded_tool_calls,
+            )
+            self._persist_diagnostic_log()
             self._messages.append(
                 {
                     "role": "assistant",
@@ -635,10 +891,39 @@ class CopilotController(QObject):
             self._process_next_tool_call()
             return
 
+        self._record_event(
+            "assistant",
+            step=self._step,
+            content=final_text,
+            reasoning=reasoning_text,
+            tool_calls=[],
+        )
         self._messages.append({"role": "assistant", "content": final_text})
+        self._trim_history()
         self._flush_action_chips()
         self._set_busy(False)
+        self._persist_diagnostic_log()
         self.assistantMessageFinished.emit(final_text)
+
+    def _persist_diagnostic_log(self) -> None:
+        """Persist full session Markdown/JSON transcripts when configured."""
+        if not self.persist_config and self._log_dir is None:
+            return
+        try:
+            log_dir = self.get_log_directory()
+            md_text = self.export_full_transcript_markdown()
+            json_text = self.export_full_transcript_json()
+            self._last_saved_md_path = write_text_atomic(
+                log_dir / f"session_{self._session_id}.md",
+                md_text,
+            )
+            self._last_saved_json_path = write_text_atomic(
+                log_dir / f"session_{self._session_id}.json",
+                json_text,
+            )
+            write_text_atomic(log_dir / "latest_copilot_session.md", md_text)
+        except Exception:
+            pass
 
     def _process_next_tool_call(self) -> None:
         while self._queued_tool_calls:
@@ -659,12 +944,22 @@ class CopilotController(QObject):
                         "role": "tool",
                         "tool_call_id": tc.id,
                         "name": tc.name,
-                        "content": json.dumps(
-                            {"ok": False, "summary": err_summary, "data": {}},
-                            ensure_ascii=False,
+                        "content": _serialize_tool_payload(
+                            {"ok": False, "summary": err_summary, "data": {}}
                         ),
                     }
                 )
+                self._record_event(
+                    "tool_result",
+                    call_id=tc.id,
+                    tool_name=tc.name,
+                    ok=False,
+                    status="error",
+                    arguments=tc.arguments_json,
+                    summary=err_summary,
+                    data={},
+                )
+                self._persist_diagnostic_log()
                 self.toolStatusChanged.emit(
                     tc.name,
                     "error",
@@ -718,11 +1013,22 @@ class CopilotController(QObject):
                 "role": "tool",
                 "tool_call_id": call_id,
                 "name": tool_name,
-                "content": json.dumps(payload, ensure_ascii=False, default=str),
+                "content": _serialize_tool_payload(payload),
             }
         )
 
         status = "done" if outcome.ok else "error"
+        self._record_event(
+            "tool_result",
+            call_id=call_id,
+            tool_name=tool_name,
+            ok=outcome.ok,
+            status=status,
+            arguments=args,
+            summary=outcome.summary,
+            data=outcome.data,
+        )
+        self._persist_diagnostic_log()
         self.toolStatusChanged.emit(
             tool_name,
             status,
@@ -764,9 +1070,19 @@ class CopilotController(QObject):
             ids = args["member_ids"]
             preview_ids = ", ".join(str(x) for x in ids[:20])
             suffix = f" ... (共 {len(ids)} 根)" if len(ids) > 20 else f" (共 {len(ids)} 根)"
-            return f"操作: {tool_name}\n目标构件: {preview_ids}{suffix}\n\n参数:\n{json.dumps(args, ensure_ascii=False, indent=2)}"
+            args_json = json.dumps(args, ensure_ascii=False, indent=2)
+            return f"操作: {tool_name}\n目标构件: {preview_ids}{suffix}\n\n参数:\n{args_json}"
 
         return json.dumps(args, ensure_ascii=False, indent=2)
+
+    def _trim_history(self) -> None:
+        """Keep at most _MAX_HISTORY_MESSAGES, advancing to a user-turn boundary."""
+        if len(self._messages) <= _MAX_HISTORY_MESSAGES:
+            return
+        start_idx = len(self._messages) - _MAX_HISTORY_MESSAGES
+        while start_idx < len(self._messages) and self._messages[start_idx].get("role") != "user":
+            start_idx += 1
+        self._messages = self._messages[start_idx:]
 
     def _extract_recent_turns(self, limit: int = 10) -> list[dict[str, Any]]:
         """Return messages covering up to the last `limit` user turns."""
