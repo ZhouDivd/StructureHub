@@ -18,6 +18,7 @@ from structai.viewer.state import (
     SceneBuildResult,
     ViewerFilter,
     ViewerMode,
+    VisualStyle,
     available_cases,
     extract_grid_axes,
     extract_member_groups,
@@ -167,6 +168,18 @@ class ControlSyncMixin:
                 cb_idx = self.color_by_combo.findData(self._options.color_by.value)
                 if cb_idx >= 0:
                     self.color_by_combo.setCurrentIndex(cb_idx)
+
+            if hasattr(self, "visual_style_combo"):
+                vs_opt = getattr(self._options, "visual_style", VisualStyle.SHADED)
+                vs_val = (
+                    vs_opt.value
+                    if isinstance(vs_opt, VisualStyle)
+                    else str(vs_opt or VisualStyle.SHADED.value)
+                )
+                vs_idx = self.visual_style_combo.findData(vs_val)
+                if vs_idx >= 0:
+                    self.visual_style_combo.setCurrentIndex(vs_idx)
+                self.visual_style_combo.setVisible(self._options.mode == ViewerMode.MODEL)
 
             case_idx = self.case_combo.findData(self._options.case_name)
             if case_idx >= 0:

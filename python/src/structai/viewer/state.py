@@ -53,6 +53,15 @@ class ColorBy(str, Enum):
     DC_BAND = "dc_band"
 
 
+class VisualStyle(str, Enum):
+    """Revit-inspired architectural and structural visual styles."""
+
+    WIREFRAME = "wireframe"
+    HIDDEN_LINE = "hidden_line"
+    SHADED = "shaded"
+    REALISTIC = "realistic"
+
+
 class ViewerFilter(BaseModel):
     """Declarative visibility filter applied before building scene meshes."""
 
@@ -104,6 +113,11 @@ class DisplayOptions(BaseModel):
     clim_max: float = 1.0
     n_colors: int = Field(default=256, ge=2, le=256)
     animation_factor: float = Field(default=1.0, ge=-1.0, le=1.0)
+    visual_style: VisualStyle = VisualStyle.SHADED
+    enable_ssao: bool = True
+    detail_level: Literal["auto", "coarse", "fine"] = "auto"
+    show_member_edges: bool = True
+    extrude_areas: bool = True
 
 
 class PickEvent(BaseModel):
@@ -128,6 +142,8 @@ class SceneBuildResult:
 
     member_lines: Any | None = None
     member_solids: Any | None = None
+    member_solids_by_material: dict[str, Any] = field(default_factory=dict)
+    effective_detail_level: str = "fine"
     area_surface: Any | None = None
     ghost_lines: Any | None = None
     nodes_cloud: Any | None = None
@@ -687,6 +703,7 @@ __all__ = [
     "SceneBuildResult",
     "ViewerFilter",
     "ViewerMode",
+    "VisualStyle",
     "available_cases",
     "compute_model_bounds",
     "extract_member_groups",

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Any
+
 import numpy as np
 
 from structai.usm import UsmModel
@@ -9,6 +13,7 @@ from structai.viewer.diagrams import (
     FORCE_UNITS,
     build_force_diagrams,
     compute_member_utilization,
+    is_steel_member,
 )
 from structai.viewer.glyphs import (
     build_load_labels,
@@ -24,6 +29,7 @@ from structai.viewer.mesh_builders import (
     build_extruded_members_mesh,
     build_member_lines_mesh,
     hermite_deformed_curve,
+    split_extruded_mesh_by_material,
 )
 from structai.viewer.modal_utils import (
     _lookup_modal_displacements,
@@ -38,6 +44,7 @@ from structai.viewer.state import (
     SceneBuildResult,
     ViewerFilter,
     ViewerMode,
+    VisualStyle,
     compute_model_bounds,
     filter_areas,
     filter_members,
@@ -47,10 +54,109 @@ from structai.viewer.state import (
 )
 
 
+@dataclass(slots=True)
+class _CachedModelGeometry:
+    member_lines: Any | None
+    member_solids: Any | None
+    member_solids_by_material: dict[str, Any]
+    area_surface: Any | None
+
+
+class SceneGeometryCache:
+    """Bounded LRU cache of base model geometry datasets keyed by model and view params."""
+
+    def __init__(self, max_entries: int = 6) -> None:
+        self._max_entries = max(0, int(max_entries))
+        self._entries: OrderedDict[Any, _CachedModelGeometry] = OrderedDict()
+
+    @property
+    def max_entries(self) -> int:
+        return self._max_entries
+
+    def get(self, key: Any) -> _CachedModelGeometry | None:
+        if self._max_entries <= 0:
+            return None
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        self._entries.move_to_end(key)
+        return entry
+
+    def put(self, key: Any, value: _CachedModelGeometry) -> None:
+        if self._max_entries <= 0:
+            return
+        if key in self._entries:
+            self._entries.move_to_end(key)
+        self._entries[key] = value
+        while len(self._entries) > self._max_entries:
+            self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+_DEFAULT_GEOMETRY_CACHE = SceneGeometryCache(max_entries=6)
+
+
+def clear_scene_geometry_cache() -> None:
+    """Clear the default module-level ``SceneGeometryCache``."""
+    _DEFAULT_GEOMETRY_CACHE.clear()
+
+
+def _build_model_geometry_cache_key(
+    model: UsmModel,
+    flt: ViewerFilter | None,
+    effective_detail: str,
+    build_solids: bool,
+    build_areas: bool,
+    extrude_areas: bool,
+) -> tuple[Any, ...]:
+    model_fp = (
+        id(model),
+        len(model.nodes),
+        len(model.members),
+        len(model.areas),
+        len(model.sections),
+        len(model.materials),
+        tuple((m.id, m.section_id) for m in model.members[:3]),
+        tuple((m.id, m.section_id) for m in model.members[-3:]),
+        tuple(model.nodes[0].xyz) if model.nodes else (),
+        tuple(model.nodes[-1].xyz) if model.nodes else (),
+        tuple((a.id, round(a.thickness, 4)) for a in model.areas[:2]),
+    )
+    view_fp = (
+        flt.model_dump_json() if flt is not None else "",
+        effective_detail,
+        build_solids,
+        build_areas,
+        extrude_areas,
+    )
+    return (model_fp, view_fp)
+
+
+def _copy_dataset_with_member_scalar(
+    ds: Any | None,
+    scalar_arr: np.ndarray,
+    scalar_key: str,
+) -> Any | None:
+    if ds is None:
+        return None
+    copied = ds.copy(deep=False)
+    if scalar_key and "member_index" in copied.cell_data and len(scalar_arr) > 0:
+        mem_idx = np.asarray(copied.cell_data["member_index"], dtype=np.intp)
+        copied.cell_data[scalar_key] = scalar_arr[mem_idx]
+    return copied
+
+
 def build_scene(
     model: UsmModel,
     options: DisplayOptions | None = None,
     flt: ViewerFilter | None = None,
+    *,
+    geometry_cache: SceneGeometryCache | None = None,
 ) -> SceneBuildResult:
     """Assemble PyVista datasets and scalar metadata for the active viewer mode."""
     opts = options or DisplayOptions()
@@ -92,6 +198,8 @@ def build_scene(
 
     displaced_positions: dict[str, np.ndarray] | None = None
     use_extruded_contour = opts.show_extruded_sections and not opts.single_line_contours
+    cache_hit = False
+    active_cache = _DEFAULT_GEOMETRY_CACHE if geometry_cache is None else geometry_cache
 
     if opts.mode == ViewerMode.MODEL:
         color_by = getattr(opts, "color_by", None)
@@ -115,7 +223,12 @@ def build_scene(
                 ("> 1.00", "#dc2626"),
             ]
             codes: list[float] = []
+            has_non_steel = False
             for m in members:
+                if not is_steel_member(m, section_map, material_map):
+                    has_non_steel = True
+                    codes.append(5.0)
+                    continue
                 dc = compute_member_utilization(
                     model,
                     m,
@@ -133,6 +246,8 @@ def build_scene(
                     codes.append(3.0)
                 else:
                     codes.append(4.0)
+            if has_non_steel:
+                dc_bands.append(("混凝土 (不验算)", "#94a3b8"))
             scalar_arr = np.asarray(codes, dtype=np.float32)
             scalar_key = "category_code"
             result.scalar_name = scalar_key
@@ -186,22 +301,109 @@ def build_scene(
                 (lbl, palette[i % len(palette)]) for i, lbl in enumerate(unique_labels)
             ]
 
-        result.member_lines = build_member_lines_mesh(
-            members,
-            node_map,
-            scalar_per_member=scalar_arr,
-            scalar_name=scalar_key,
+        raw_style = getattr(opts, "visual_style", VisualStyle.SHADED)
+        if isinstance(raw_style, VisualStyle):
+            visual_style = raw_style
+        else:
+            try:
+                visual_style = VisualStyle(str(raw_style))
+            except ValueError:
+                visual_style = VisualStyle.SHADED
+
+        detail_level = str(getattr(opts, "detail_level", "auto") or "auto").strip().lower()
+        if detail_level not in ("auto", "coarse", "fine"):
+            detail_level = "auto"
+        effective_detail = (
+            "fine"
+            if (detail_level == "fine" or (detail_level == "auto" and len(members) < 4000))
+            else "coarse"
         )
-        if opts.show_extruded_sections:
-            result.member_solids = build_extruded_members_mesh(
+        result.effective_detail_level = effective_detail
+
+        build_areas = bool(opts.show_areas)
+        if visual_style == VisualStyle.WIREFRAME:
+            build_solids = False
+            extrude_areas = False
+        else:
+            build_solids = bool(opts.show_extruded_sections)
+            extrude_areas = bool(getattr(opts, "extrude_areas", True)) and len(areas) <= 8000
+
+        cache_key = _build_model_geometry_cache_key(
+            model,
+            flt,
+            effective_detail,
+            build_solids,
+            build_areas,
+            extrude_areas,
+        )
+        cached_geom = active_cache.get(cache_key)
+        if cached_geom is not None:
+            cache_hit = True
+            result.member_lines = _copy_dataset_with_member_scalar(
+                cached_geom.member_lines,
+                scalar_arr,
+                scalar_key,
+            )
+            result.member_solids = _copy_dataset_with_member_scalar(
+                cached_geom.member_solids,
+                scalar_arr,
+                scalar_key,
+            )
+            result.member_solids_by_material = {
+                mat_key: _copy_dataset_with_member_scalar(sub_ds, scalar_arr, scalar_key)
+                for mat_key, sub_ds in cached_geom.member_solids_by_material.items()
+            }
+            result.area_surface = (
+                cached_geom.area_surface.copy(deep=False)
+                if cached_geom.area_surface is not None
+                else None
+            )
+        else:
+            member_lines = build_member_lines_mesh(
                 members,
                 node_map,
-                section_map,
-                scalar_values=scalar_arr,
+                scalar_per_member=scalar_arr,
                 scalar_name=scalar_key,
             )
-        if opts.show_areas:
-            result.area_surface = build_areas_mesh(areas, node_map)
+            member_solids = None
+            member_solids_by_material: dict[str, Any] = {}
+            if build_solids:
+                member_solids = build_extruded_members_mesh(
+                    members,
+                    node_map,
+                    section_map,
+                    scalar_values=scalar_arr,
+                    scalar_name=scalar_key,
+                    material_map=material_map,
+                    detail_level=detail_level,
+                )
+                member_solids_by_material = split_extruded_mesh_by_material(member_solids)
+            area_surface = (
+                build_areas_mesh(areas, node_map, extrude_thickness=extrude_areas)
+                if build_areas
+                else None
+            )
+            active_cache.put(
+                cache_key,
+                _CachedModelGeometry(
+                    member_lines=(
+                        member_lines.copy(deep=False) if member_lines is not None else None
+                    ),
+                    member_solids=(
+                        member_solids.copy(deep=False) if member_solids is not None else None
+                    ),
+                    member_solids_by_material={
+                        k: v.copy(deep=False) for k, v in member_solids_by_material.items()
+                    },
+                    area_surface=(
+                        area_surface.copy(deep=False) if area_surface is not None else None
+                    ),
+                ),
+            )
+            result.member_lines = member_lines
+            result.member_solids = member_solids
+            result.member_solids_by_material = member_solids_by_material
+            result.area_surface = area_surface
 
     elif opts.mode == ViewerMode.DEFORMED:
         raw_disp = (
@@ -374,11 +576,14 @@ def build_scene(
                     section_map=section_map,
                     material_map=material_map,
                 )
+                if is_steel_member(m, section_map, material_map)
+                else np.nan
                 for m in members
             ],
             dtype=np.float32,
         )
-        max_dc = float(np.max(dc_ratios)) if len(dc_ratios) > 0 else 1.0
+        finite_dc = dc_ratios[np.isfinite(dc_ratios)]
+        max_dc = float(np.max(finite_dc)) if len(finite_dc) > 0 else 1.0
         result.scalar_name = "dc_ratio"
         result.scalar_title = "D/C Ratio"
         result.scalar_range = (0.0, max(1.0, max_dc))
@@ -437,6 +642,7 @@ def build_scene(
         "modal_index": opts.modal_index,
         "force_component": opts.force_component.value,
         "single_line_contours": opts.single_line_contours,
+        "cache_hit": cache_hit,
     }
     return result
 
@@ -445,10 +651,12 @@ __all__ = [
     "AREA_TYPE_CODES",
     "FORCE_UNITS",
     "ROLE_CODES",
+    "SceneGeometryCache",
     "build_areas_mesh",
     "build_extruded_members_mesh",
     "build_member_lines_mesh",
     "build_scene",
+    "clear_scene_geometry_cache",
     "compute_member_utilization",
     "compute_modal_factors",
     "hermite_deformed_curve",

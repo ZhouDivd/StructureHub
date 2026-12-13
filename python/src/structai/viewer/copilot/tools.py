@@ -128,6 +128,8 @@ _RESULTS_TOOLS = frozenset(
         "run_code_check",
         "build_calculation_report",
         "export_abaqus_node",
+        "abaqus_node_handoff",
+        "abaqus_node_run",
     }
 )
 _RESULTS_KEYWORDS = (
@@ -143,6 +145,8 @@ _RESULTS_KEYWORDS = (
     "报告",
     "abaqus",
     "节点",
+    "下传",
+    "细部",
     "有限元",
     "result",
     "report",
@@ -398,7 +402,8 @@ def _collect_member_ratios(
 
 
 def build_default_registry() -> ToolRegistry:
-    """Build and return the default registry of 32 allow-listed Copilot tools."""
+    """Build and return the default registry of 38 allow-listed Copilot tools."""
+    from structai.viewer.copilot.tools_abaqus import register_abaqus_tools
     from structai.viewer.copilot.tools_edit import register_edit_tools
     from structai.viewer.copilot.tools_external import register_external_tools
     from structai.viewer.copilot.tools_layout2d import register_layout2d_tools
@@ -411,6 +416,7 @@ def build_default_registry() -> ToolRegistry:
     register_external_tools(reg)
     register_layout2d_tools(reg)
     register_yjk_tools(reg)
+    register_abaqus_tools(reg)
     return reg
 
 

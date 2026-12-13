@@ -48,6 +48,7 @@ from structai.viewer.state import (
     SceneBuildResult,
     ViewerFilter,
     ViewerMode,
+    VisualStyle,
     compute_model_bounds,
     extract_grid_axes,
     extract_story_elevations,
@@ -130,6 +131,9 @@ class StructAIViewerWindow(
         self._cached_build_scene: Any | None = None
         self._cached_populate_plotter: Any | None = None
         self._camera_initialized: bool = False
+        self._interactive_lod_active: bool = False
+        self._lod_hidden_label_actors: list[Any] = []
+        self._lod_restore_timer: QTimer | None = None
         self._anim_frame: int = 0
         self._anim_frames: int = 24
         self._anim_playing: bool = False
@@ -167,6 +171,8 @@ class StructAIViewerWindow(
         self._build_inspector_dock()
         self._build_log_dock()
         self._wire_workbench_signals()
+        if not headless_test:
+            self._install_interactive_lod()
         self._init_copilot()
         if hasattr(self, "workbench_panel"):
             bg_hex = resolve_background_color(self._options.background_color)
@@ -225,6 +231,10 @@ class StructAIViewerWindow(
     ) -> SceneBuildResult | None:
         """Load a ``UsmModel`` into the viewer, sync UI controls, and rebuild scene."""
         self._model = model
+        if self._lod_restore_timer is not None and self._lod_restore_timer.isActive():
+            self._lod_restore_timer.stop()
+        self._interactive_lod_active = False
+        self._lod_hidden_label_actors = []
         self._leave_vtu_view_for_global_scene()
         self.stop_animation(refresh=False)
         if path is not None:
@@ -249,6 +259,7 @@ class StructAIViewerWindow(
         )
         if auto_wireframe:
             self._options.show_extruded_sections = False
+            self._options.visual_style = VisualStyle.WIREFRAME
             if hasattr(self, "extruded_action"):
                 self.extruded_action.blockSignals(True)
                 self.extruded_action.setChecked(False)
@@ -293,7 +304,7 @@ class StructAIViewerWindow(
         if auto_wireframe:
             self.log_message(
                 f"大模型（{len(model.members)} 根杆件）已自动启用线框优先模式以保障交互流畅度，"
-                "可在「显示 ▾」随时切回实体渲染。"
+                "可在 HUD「视觉样式」或「显示 ▾」随时切回实体渲染。"
             )
         self._orient_widget = None
         self._camera_initialized = False
@@ -485,6 +496,92 @@ class StructAIViewerWindow(
         self._sync_controls_from_options()
         return self.refresh_scene()
 
+    def set_visual_style(self, style: VisualStyle | str) -> SceneBuildResult | None:
+        """Switch the architectural visual style (wireframe / hidden_line / shaded / realistic)."""
+        self._ensure_global_tab_for_global_action()
+        resolved = VisualStyle(style)
+        self._options.visual_style = resolved
+        if resolved == VisualStyle.WIREFRAME:
+            self._options.show_extruded_sections = False
+        else:
+            self._options.show_extruded_sections = True
+        if self._options.mode != ViewerMode.MODEL:
+            self.stop_animation(refresh=False)
+            self._options.mode = ViewerMode.MODEL
+        self._sync_controls_from_options()
+        self._update_anim_bar_state()
+        return self.refresh_scene(reset_camera=False)
+
+    def _install_interactive_lod(self) -> None:
+        """Pause SSAO and dense 3D text labels during interactive camera orbiting."""
+        self._lod_restore_timer = QTimer(self)
+        self._lod_restore_timer.setSingleShot(True)
+        self._lod_restore_timer.setInterval(150)
+        self._lod_restore_timer.timeout.connect(self._on_interactive_lod_end)
+        iren = getattr(getattr(self, "plotter", None), "iren", None)
+        if iren is not None and hasattr(iren, "add_observer"):
+            iren.add_observer("StartInteractionEvent", self._on_interactive_lod_start)
+            iren.add_observer("EndInteractionEvent", self._schedule_interactive_lod_end)
+
+    def _on_interactive_lod_start(self, *_args: Any) -> None:
+        if self._lod_restore_timer is not None and self._lod_restore_timer.isActive():
+            self._lod_restore_timer.stop()
+        if self._interactive_lod_active:
+            return
+        self._interactive_lod_active = True
+        try:
+            if hasattr(self.plotter, "disable_ssao"):
+                self.plotter.disable_ssao()
+            if self._model is not None and len(self._model.members) >= 1000:
+                actors = getattr(getattr(self.plotter, "renderer", None), "actors", None) or {}
+                self._lod_hidden_label_actors = []
+                for name in ("value_labels-labels", "load_labels", "load_labels-labels"):
+                    act = actors.get(name)
+                    if act is not None and hasattr(act, "SetVisibility"):
+                        if not hasattr(act, "GetVisibility") or act.GetVisibility():
+                            act.SetVisibility(False)
+                            self._lod_hidden_label_actors.append(act)
+        except Exception:
+            pass
+
+    def _schedule_interactive_lod_end(self, *_args: Any) -> None:
+        if self._lod_restore_timer is not None:
+            self._lod_restore_timer.start()
+
+    def _on_interactive_lod_end(self) -> None:
+        if not self._interactive_lod_active:
+            return
+        self._interactive_lod_active = False
+        try:
+            for act in self._lod_hidden_label_actors:
+                if hasattr(act, "SetVisibility"):
+                    act.SetVisibility(True)
+            self._lod_hidden_label_actors.clear()
+            raw_style = getattr(self._options, "visual_style", VisualStyle.SHADED)
+            try:
+                style = raw_style if isinstance(raw_style, VisualStyle) else VisualStyle(raw_style)
+            except ValueError:
+                style = VisualStyle.SHADED
+            want_ssao = (
+                self._options.mode == ViewerMode.MODEL
+                and style in (VisualStyle.HIDDEN_LINE, VisualStyle.REALISTIC)
+                and bool(getattr(self._options, "enable_ssao", True))
+            )
+            if want_ssao:
+                stats = getattr(self._scene, "stats", None) if self._scene is not None else None
+                span_m = float((stats or {}).get("span_m", 20.0) or 20.0)
+                render_mod = _import_optional("structai.viewer.render")
+                if render_mod is not None and hasattr(render_mod, "_apply_ssao"):
+                    render_mod._apply_ssao(self.plotter, enable=True, span_m=span_m)
+                elif hasattr(self.plotter, "enable_ssao"):
+                    radius = max(0.35, min(2.5, span_m * 0.018))
+                    bias = max(0.01, min(0.08, radius * 0.04))
+                    self.plotter.enable_ssao(radius=radius, bias=bias)
+            if hasattr(self.plotter, "render"):
+                self.plotter.render()
+        except Exception:
+            pass
+
     def _apply_plotter_background(self, color: str) -> None:
         bg_hex = resolve_background_color(color)
         render_mod = _import_optional("structai.viewer.render")
@@ -592,6 +689,8 @@ class StructAIViewerWindow(
             self._update_legend_overlay()
             return None
 
+        self._interactive_lod_active = False
+        self._lod_hidden_label_actors.clear()
         should_reset = (not self._camera_initialized) if reset_camera is None else bool(reset_camera)
         if self._cached_build_scene is None:
             scene_mod = _import_optional("structai.viewer.scene")
@@ -880,6 +979,8 @@ class StructAIViewerWindow(
         self.save_layout_state()
         if self._anim_timer.isActive():
             self._anim_timer.stop()
+        if self._lod_restore_timer is not None and self._lod_restore_timer.isActive():
+            self._lod_restore_timer.stop()
         if self._ipc_timer is not None:
             self._ipc_timer.stop()
         if self._ipc_bridge is not None:
@@ -1051,6 +1152,36 @@ class _ViewerCopilotHost:
         self._win._sync_after_model_edit(label)
         if full_rebuild:
             self._win.refresh_scene(reset_camera=True)
+
+    def get_project_output_dir(self) -> Path:
+        return self._win.get_project_output_dir()
+
+    def trigger_abaqus_solve(
+        self,
+        *,
+        node_id: str = "",
+        case_name: str = "",
+        joint_type: str | None = None,
+        use_solid_elements: bool = False,
+        num_cpus: int = 2,
+    ) -> str:
+        if self._win._model is None:
+            raise RuntimeError("No USM model loaded.")
+        if self._win._tasks.is_busy:
+            return f"已有后台任务在运行 ({self._win._tasks.current_label})，请稍后重试。"
+        _call_with_supported_kwargs(
+            self._win._on_run_abaqus_clicked,
+            node_id=node_id,
+            case_name=case_name or None,
+            joint_type=joint_type,
+            use_solid_elements=use_solid_elements,
+            num_cpus=num_cpus,
+        )
+        return (
+            f"已提交 Abaqus 2025 细部节点有限元后台计算任务"
+            f"（目标节点: {node_id or '当前选区/自动'}, 工况: {case_name or '自动包络'}），"
+            "完成后将自动加载 VTU 结果。"
+        )
 
     def trigger_etabs_solve(self) -> str:
         if self._win._model is None:

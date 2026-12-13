@@ -570,6 +570,20 @@ class ViewportInteractionMixin:
             idx = picker.GetCellId()
             if idx is None or int(idx) < 0:
                 return None
+            if matched_name in ("member_concrete", "member_steel", "member_other"):
+                mat_key = matched_name.split("_", 1)[1]
+                batches = getattr(self._scene, "member_solids_by_material", None) or {}
+                batch_ds = batches.get(mat_key)
+                if batch_ds is not None and "member_index" in getattr(batch_ds, "cell_data", {}):
+                    arr = batch_ds.cell_data["member_index"]
+                    if 0 <= int(idx) < len(arr):
+                        mem_idx = int(arr[int(idx)])
+                        ms = getattr(self._scene, "member_solids", None)
+                        if ms is not None and "member_index" in getattr(ms, "cell_data", {}):
+                            ms_arr = np.asarray(ms.cell_data["member_index"])
+                            pos = int(np.argmax(ms_arr == mem_idx))
+                            if len(ms_arr) > 0 and int(ms_arr[pos]) == mem_idx:
+                                idx = pos
             world_pt = tuple(float(v) for v in picker.GetPickPosition())
             renderer.SetWorldPoint(world_pt[0], world_pt[1], world_pt[2], 1.0)
             renderer.WorldToDisplay()
@@ -583,7 +597,10 @@ class ViewportInteractionMixin:
 
         cell_hit: tuple[str, int, tuple[float, float, float], float] | None = None
         if allow_member:
-            cand = _try_pick_cell(("member_primary", "diagram_mesh"), tolerance=0.012)
+            cand = _try_pick_cell(
+                ("member_primary", "member_concrete", "member_steel", "member_other", "diagram_mesh"),
+                tolerance=0.012,
+            )
             if cand is not None:
                 if mask in {"column", "beam", "brace", "truss"}:
                     evt_chk = picking_mod.resolve_pick_from_cell(
@@ -973,9 +990,17 @@ class ViewportInteractionMixin:
                 act_pmm = menu.addAction("查看柱 PMM 曲线...")
                 act_pmm.triggered.connect(lambda _checked=False: self.show_column_pmm_dialog())
 
-            if has_node_or_member and hasattr(self, "_on_handoff_clicked"):
-                act_handoff = menu.addAction("送 Abaqus 算细部节点...")
-                act_handoff.triggered.connect(lambda _checked=False: self._on_handoff_clicked())
+            if has_node_or_member:
+                if hasattr(self, "_on_handoff_clicked"):
+                    act_handoff = menu.addAction("节点下传 (导出 Abaqus Handoff)")
+                    act_handoff.triggered.connect(
+                        lambda _checked=False: self._on_handoff_clicked()
+                    )
+                if hasattr(self, "_on_run_abaqus_clicked"):
+                    act_abaqus = menu.addAction("送 Abaqus 2025 算细部节点...")
+                    act_abaqus.triggered.connect(
+                        lambda _checked=False: self._on_run_abaqus_clicked()
+                    )
 
             menu.addSeparator()
 

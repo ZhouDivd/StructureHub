@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from structai.viewer.state import ColorBy, ForceComponent
-from structai.viewer.themes import _BG_PRESET_ITEMS, _MODE_LABELS
+from structai.viewer.themes import _BG_PRESET_ITEMS, _MODE_LABELS, _VISUAL_STYLE_LABELS
 
 
 def _make_role_dot_icon(color_hex: str, size: int = 10) -> QIcon:
@@ -187,6 +187,12 @@ class ViewportHudBar(QFrame):
             self.color_by_combo.addItem(cb_label, cb_enum.value)
         self.color_by_combo.setToolTip("着色方式")
         layout.addWidget(self.color_by_combo)
+
+        self.visual_style_combo = QComboBox(self)
+        for style_enum, style_label in _VISUAL_STYLE_LABELS:
+            self.visual_style_combo.addItem(style_label, style_enum.value)
+        self.visual_style_combo.setToolTip("视觉样式 (Revit 风格：线框 / 白模 / 着色 / 真实 PBR)")
+        layout.addWidget(self.visual_style_combo)
 
         self.case_combo = QComboBox(self)
         self.case_combo.setMinimumWidth(110)

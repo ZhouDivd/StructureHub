@@ -184,19 +184,83 @@ def csi_end_forces_on_joint(
     return f_kn * 1000.0, m_joint_knm * 1.0e6
 
 
-def _resolve_force_case(model: UsmModel, requested: str = "") -> str:
+_GOVERNING_ALIASES = frozenset({"", "__governing__", "governing"})
+_DEFAULT_CASE_PRIORITY = (
+    "ULS_1.3D_1.5L",
+    "ULS_1.3D_1.5W",
+    "WIND_X",
+    "EX",
+    "EY",
+    "SLS_1.0D_1.0L",
+    "LIVE",
+    "LL",
+    "DEAD",
+    "DL",
+)
+
+
+def _resolve_force_case(
+    model: UsmModel,
+    requested: str = "",
+    *,
+    node_id: str | None = None,
+) -> str:
     forces = model.results.member_forces if model.results is not None else {}
     if not forces:
         raise ValueError("Model does not contain any member_forces results for handoff.")
-    if requested:
-        if requested in forces:
-            return requested
+
+    clean = (requested or "").strip()
+    if clean.lower() not in _GOVERNING_ALIASES:
+        if clean in forces:
+            return clean
         raise ValueError(
-            f"Requested case '{requested}' not found in member_forces: {list(forces.keys())}"
+            f"Requested case '{clean}' not found in member_forces: {list(forces.keys())}"
         )
-    for cand in ("ULS_1.3D_1.5L", "ULS_1.3D_1.5W", "WIND_X", "SLS_1.0D_1.0L", "LIVE", "DEAD"):
-        if cand in forces:
+
+    if node_id is not None:
+        connected_ends: list[tuple[str, int]] = []
+        for m in model.members:
+            if m.i_node == node_id:
+                connected_ends.append((m.id, 0))
+            if m.j_node == node_id:
+                connected_ends.append((m.id, -1))
+
+        if connected_ends:
+            best_case: str | None = None
+            best_key: tuple[float, int] = (0.0, -1)
+            for cname, mf_map in forces.items():
+                if not mf_map:
+                    continue
+                total_demand = 0.0
+                has_member_force = False
+                for mid, idx in connected_ends:
+                    fr = mf_map.get(mid)
+                    if fr is None or not fr.p:
+                        continue
+                    has_member_force = True
+                    total_demand += (
+                        abs(fr.p[idx])
+                        + (abs(fr.v2[idx]) if fr.v2 else 0.0)
+                        + (abs(fr.v3[idx]) if fr.v3 else 0.0)
+                        + 0.5 * ((abs(fr.m2[idx]) if fr.m2 else 0.0) + (abs(fr.m3[idx]) if fr.m3 else 0.0))
+                    )
+                if not has_member_force or total_demand <= 0.0:
+                    continue
+                upper = cname.upper()
+                tier = 2 if upper.startswith("ULS") else (1 if upper.startswith("YJK_C") else 0)
+                key = (total_demand, tier)
+                if best_case is None or key > best_key:
+                    best_key = key
+                    best_case = cname
+            if best_case is not None:
+                return best_case
+
+    for cand in _DEFAULT_CASE_PRIORITY:
+        if forces.get(cand):
             return cand
+    for cname, mf_map in forces.items():
+        if mf_map:
+            return cname
     return next(iter(forces))
 
 
@@ -442,6 +506,68 @@ def select_critical_joint(
     return max(candidates, key=lambda nid: (score[nid], degree.get(nid, 0)))
 
 
+def resolve_target_node_from_selection(
+    model: UsmModel,
+    selected: list[tuple[str, str]],
+    last_pick: tuple[str, str] | None = None,
+    case_name: str = "",
+) -> str:
+    """Resolve the target joint node ID from selection, last pick, or critical joint."""
+    node_map: dict[str, Node] = {n.id: n for n in model.nodes}
+    member_map: dict[str, Member] = {m.id: m for m in model.members}
+    degree: dict[str, int] = {}
+    for m in model.members:
+        degree[m.i_node] = degree.get(m.i_node, 0) + 1
+        degree[m.j_node] = degree.get(m.j_node, 0) + 1
+
+    for obj_type, obj_id in selected:
+        if obj_type == "node" and obj_id in node_map:
+            return obj_id
+
+    if last_pick is not None and last_pick[0] == "node" and last_pick[1] in node_map:
+        return last_pick[1]
+
+    selected_mids = [
+        obj_id for obj_type, obj_id in selected if obj_type == "member" and obj_id in member_map
+    ]
+    if (
+        not selected_mids
+        and last_pick is not None
+        and last_pick[0] == "member"
+        and last_pick[1] in member_map
+    ):
+        selected_mids = [last_pick[1]]
+
+    if len(selected_mids) >= 2:
+        shared_counts: dict[str, int] = {}
+        for mid in selected_mids:
+            mem = member_map[mid]
+            for nid in {mem.i_node, mem.j_node}:
+                if nid in node_map:
+                    shared_counts[nid] = shared_counts.get(nid, 0) + 1
+        shared_nodes = [nid for nid, cnt in shared_counts.items() if cnt >= 2]
+        if shared_nodes:
+            return max(
+                shared_nodes,
+                key=lambda nid: (degree.get(nid, 0), node_map[nid].xyz[2]),
+            )
+
+    if selected_mids:
+        first_mem = member_map[selected_mids[0]]
+        ends = [nid for nid in (first_mem.i_node, first_mem.j_node) if nid in node_map]
+        if ends:
+            if len(ends) == 2 and first_mem.role == "column":
+                z0 = node_map[ends[0]].xyz[2]
+                z1 = node_map[ends[1]].xyz[2]
+                if abs(z0 - z1) > 1e-6:
+                    top_nid = ends[0] if z0 > z1 else ends[1]
+                    if degree.get(top_nid, 0) >= 2:
+                        return top_nid
+            return max(ends, key=lambda nid: (degree.get(nid, 0), node_map[nid].xyz[2]))
+
+    return select_critical_joint(model, case_name)
+
+
 def extract_joint_handoff(
     model: UsmModel,
     node_id: str,
@@ -457,7 +583,7 @@ def extract_joint_handoff(
         raise ValueError(f"Node '{node_id}' does not exist in USM model.")
     target_node = node_map[node_id]
 
-    resolved_case = _resolve_force_case(model, case_name)
+    resolved_case = _resolve_force_case(model, case_name, node_id=node_id)
     mf_case = model.results.member_forces.get(resolved_case, {}) if model.results else {}
 
     connected: list[tuple[Member, Literal["i", "j"]]] = []
@@ -722,6 +848,7 @@ __all__ = [
     "csi_end_forces_on_joint",
     "extract_joint_handoff",
     "load_handoff_spec",
+    "resolve_target_node_from_selection",
     "save_handoff_spec",
     "select_critical_joint",
 ]

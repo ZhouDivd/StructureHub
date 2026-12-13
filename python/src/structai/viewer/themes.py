@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from structai.viewer.state import ViewerMode
+from structai.viewer.state import ViewerMode, VisualStyle
 
 _DARK_ENGINEERING_QSS = """
 QMainWindow, QWidget {
@@ -509,7 +509,28 @@ _BG_PRESET_ITEMS: list[tuple[str, str]] = [
     ("青灰", "#1e293b"),
     ("纯黑", "#000000"),
     ("CAD蓝", "#1a2332"),
+    ("Revit 建筑灰白", "#eef2f6"),
 ]
+
+_VISUAL_STYLE_LABELS: tuple[tuple[VisualStyle, str], ...] = (
+    (VisualStyle.WIREFRAME, "线框"),
+    (VisualStyle.HIDDEN_LINE, "白模 (隐藏线)"),
+    (VisualStyle.SHADED, "着色 (Revit)"),
+    (VisualStyle.REALISTIC, "真实 (PBR)"),
+)
+
+ARCHITECTURAL_PALETTE: dict[str, str] = {
+    "concrete": "#c5cad0",
+    "steel": "#5e7791",
+    "other": "#6f889e",
+    "slab": "#d8dde3",
+    "wall": "#b5bcc4",
+    "white_clay": "#f3f4f6",
+    "white_slab": "#e5e7eb",
+    "edge_dark": "#334155",
+    "edge_soft": "#475569",
+    "edge_slab": "#64748b",
+}
 
 _MODE_LABELS: list[tuple[ViewerMode, str]] = [
     (ViewerMode.MODEL, "模型"),
@@ -597,12 +618,14 @@ def get_theme_tokens(light: bool = False) -> dict[str, str]:
 
 
 __all__ = [
+    "ARCHITECTURAL_PALETTE",
     "_BG_PRESET_ITEMS",
     "_DARK_ENGINEERING_QSS",
     "_LIGHT_ENGINEERING_QSS",
     "_MODE_LABELS",
     "_ROLE_OPTIONS",
     "_TOGGLE_SPECS",
+    "_VISUAL_STYLE_LABELS",
     "_VTU_SCALAR_LABELS",
     "get_theme_tokens",
 ]

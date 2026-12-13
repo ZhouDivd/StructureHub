@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from structai.usm import UsmModel
 from structai.usm.naming import area_section_label
+from structai.viewer.diagrams import is_steel_member
 from structai.viewer.scene import compute_member_utilization
 from structai.viewer.state import (
     GOVERNING_CASE_KEY,
@@ -739,12 +740,17 @@ class ResultsTablePanel(QWidget):
                         mag = math.sqrt(d.u1 * d.u1 + d.u2 * d.u2 + d.u3 * d.u3) * 1000.0
                         disp_mm = max(disp_mm, mag)
 
-                dc = compute_member_utilization(
-                    model,
-                    mem,
-                    case_name,
-                    section_map=section_map,
-                    material_map=material_map,
+                steel = is_steel_member(mem, section_map, material_map)
+                dc = (
+                    compute_member_utilization(
+                        model,
+                        mem,
+                        case_name,
+                        section_map=section_map,
+                        material_map=material_map,
+                    )
+                    if steel
+                    else -1.0
                 )
 
                 id_item = QTableWidgetItem(mem.id)
@@ -759,10 +765,12 @@ class ResultsTablePanel(QWidget):
                     (5, v2_max, f"{v2_max:.2f}"),
                     (6, m3_max, f"{m3_max:.2f}"),
                     (7, disp_mm, f"{disp_mm:.2f}"),
-                    (8, dc, f"{dc:.3f}"),
+                    (8, dc, f"{dc:.3f}" if steel else "-"),
                 ):
                     num_item = _NumericTableItem(fmt)
                     num_item.setData(Qt.ItemDataRole.UserRole, float(val))
+                    if col == 8 and not steel:
+                        num_item.setToolTip("混凝土构件不验算钢结构应力比")
                     num_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                     self.table.setItem(row_idx, col, num_item)
 

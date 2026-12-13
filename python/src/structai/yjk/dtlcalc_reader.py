@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import re
 import sqlite3
 from pathlib import Path
@@ -249,7 +250,7 @@ def _parse_float_group(text: str) -> list[float]:
     return values
 
 
-def _parse_beam_force(raw_val: str) -> MemberForceResult | None:
+def _parse_beam_force(raw_val: str, length_m: float = 1.0) -> MemberForceResult | None:
     parts = [part.strip() for part in raw_val.strip().split(";")]
     while len(parts) > 6 and not parts[-1]:
         parts.pop()
@@ -260,7 +261,7 @@ def _parse_beam_force(raw_val: str) -> MemberForceResult | None:
     if n == 0:
         return None
     padded = [(g + [0.0] * (n - len(g)))[:n] for g in groups]
-    stations = [i / (n - 1) for i in range(n)] if n >= 2 else [0.0]
+    stations = [round(length_m * i / (n - 1), 6) for i in range(n)] if n >= 2 else [0.0]
     return MemberForceResult(
         stations=stations,
         p=padded[4],
@@ -272,7 +273,7 @@ def _parse_beam_force(raw_val: str) -> MemberForceResult | None:
     )
 
 
-def _parse_col_force(raw_val: str) -> MemberForceResult | None:
+def _parse_col_force(raw_val: str, length_m: float = 1.0) -> MemberForceResult | None:
     parts = [part.strip() for part in raw_val.strip().split(";")]
     while len(parts) > 2 and not parts[-1]:
         parts.pop()
@@ -285,7 +286,7 @@ def _parse_col_force(raw_val: str) -> MemberForceResult | None:
     b = (bot + [0.0] * 6)[:6]
     t = (top + [0.0] * 6)[:6]
     return MemberForceResult(
-        stations=[0.0, 1.0],
+        stations=[0.0, round(length_m, 6)],
         p=[b[4], t[4]],
         v2=[b[3], t[3]],
         v3=[b[2], t[2]],
@@ -482,6 +483,16 @@ def attach_dtlcalc_results(
     if not calc_path.is_file():
         raise FileNotFoundError(f"dtlCalc database not found: {calc_path}")
 
+    node_xyz = {n.id: n.xyz for n in model.nodes}
+    member_lengths: dict[str, float] = {}
+    for mem in model.members:
+        p_i = node_xyz.get(mem.i_node)
+        p_j = node_xyz.get(mem.j_node)
+        if p_i is not None and p_j is not None:
+            length = math.dist(p_i, p_j)
+            if length > 1e-6:
+                member_lengths[mem.id] = length
+
     warnings: list[str] = []
     available_cases: list[str] = []
     imported_cases: list[str] = []
@@ -537,7 +548,7 @@ def attach_dtlcalc_results(
                     raw_val = val_text if val_text else val_adj_text
                     if not raw_val:
                         continue
-                    mf = _parse_beam_force(raw_val)
+                    mf = _parse_beam_force(raw_val, length_m=member_lengths.get(usm_mid, 1.0))
                     if mf is None:
                         continue
                     case_name = case_entry[0]
@@ -565,7 +576,7 @@ def attach_dtlcalc_results(
                     raw_val = val_text if val_text else val_adj_text
                     if not raw_val:
                         continue
-                    mf = _parse_col_force(raw_val)
+                    mf = _parse_col_force(raw_val, length_m=member_lengths.get(usm_mid, 1.0))
                     if mf is None:
                         continue
                     case_name = case_entry[0]

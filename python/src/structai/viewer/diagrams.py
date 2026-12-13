@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pyvista as pv
 
@@ -239,6 +241,24 @@ def _section_depths(sec: Section) -> tuple[float, float]:
     return h, b
 
 
+def is_steel_member(
+    member: Member,
+    section_map: dict[str, Section],
+    material_map: dict[str, Material],
+) -> bool:
+    """Return True only when ``member`` resolves to a steel structural material."""
+    sec = _resolve_section(member, section_map)
+    if sec is None:
+        return False
+    mat = material_map.get(sec.material_id)
+    if mat is not None:
+        return mat.type == "steel"
+    mat_id = (sec.material_id or "").strip().upper()
+    if re.match(r"^C\d{2,3}$", mat_id):
+        return False
+    return sec.shape in ("i_section", "box", "pipe", "tapered")
+
+
 def _material_strength_kpa(material: Material | None) -> float:
     if material is None:
         return 345.0e3
@@ -261,6 +281,8 @@ def _elastic_dc_for_case(
     section_map: dict[str, Section],
     material_map: dict[str, Material],
 ) -> float:
+    if not is_steel_member(member, section_map, material_map):
+        return 0.0
     if model.results is None or not case_name:
         return 0.0
     case_forces = model.results.member_forces.get(case_name)
@@ -307,16 +329,18 @@ def compute_member_governing_utilization(
     section_map: dict[str, Section] | None = None,
     material_map: dict[str, Material] | None = None,
 ) -> tuple[float, str]:
-    """Return ``(max_dc, governing_case)`` across native design and all combinations/cases."""
+    """Return ``(max_dc, governing_case)`` across native design and combinations (steel only)."""
     if model.results is None:
+        return 0.0, ""
+
+    sec_lookup = section_map if section_map is not None else {s.id: s for s in model.sections}
+    mat_lookup = material_map if material_map is not None else {m.id: m for m in model.materials}
+    if not is_steel_member(member, sec_lookup, mat_lookup):
         return 0.0, ""
 
     native_steel = model.results.steel_design.get(member.id)
     if native_steel is not None and native_steel.pmm_ratio > 0.0:
         return float(max(0.0, native_steel.pmm_ratio)), native_steel.pmm_combo
-
-    sec_lookup = section_map if section_map is not None else {s.id: s for s in model.sections}
-    mat_lookup = material_map if material_map is not None else {m.id: m for m in model.materials}
 
     all_cases = list(model.results.member_forces.keys())
     combo_cases = [c.id for c in model.combinations if c.id in model.results.member_forces]
@@ -342,12 +366,14 @@ def compute_member_utilization(
     section_map: dict[str, Section] | None = None,
     material_map: dict[str, Material] | None = None,
 ) -> float:
-    """Return D/C ratio for ``case_name`` (or worst-case envelope when ``GOVERNING_CASE_KEY``)."""
+    """Return D/C ratio for ``case_name`` (or worst-case envelope); ``0.0`` for concrete."""
     if model.results is None:
         return 0.0
 
     sec_lookup = section_map if section_map is not None else {s.id: s for s in model.sections}
     mat_lookup = material_map if material_map is not None else {m.id: m for m in model.materials}
+    if not is_steel_member(member, sec_lookup, mat_lookup):
+        return 0.0
 
     if not case_name or case_name == GOVERNING_CASE_KEY:
         dc, _ = compute_member_governing_utilization(
@@ -427,7 +453,7 @@ def compute_rc_member_rebar_cm2(
         native_rc = model.results.concrete_design.get(member.id) if model.results is not None else None
         if native_rc is not None and native_rc.as_col_cm2 > 0.0:
             total_cm2 = float(native_rc.as_col_cm2)
-            # Split total longitudinal rebar into B-edge & H-edge single-side areas (accounting for shared corners)
+            # Split total longitudinal rebar into B-edge & H-edge single-side areas
             m3_peak = float(np.max(np.abs(m3_vals)))
             m2_peak = float(np.max(np.abs(m2_vals)))
             w_sum = m3_peak + m2_peak
@@ -500,4 +526,5 @@ __all__ = [
     "compute_member_governing_utilization",
     "compute_member_utilization",
     "compute_rc_member_rebar_cm2",
+    "is_steel_member",
 ]

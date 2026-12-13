@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from typing import Any
+
 import numpy as np
 import pyvista as pv
 
@@ -15,11 +18,19 @@ ROLE_CODES: dict[str, int] = {
     "other": 4,
 }
 
+MATERIAL_CODES: dict[str, int] = {
+    "concrete": 0,
+    "steel": 1,
+    "other": 2,
+}
+
 AREA_TYPE_CODES: dict[str, int] = {
     "slab": 0,
     "wall": 1,
     "membrane": 2,
 }
+
+_CONCRETE_GRADE_RE = re.compile(r"^C\d+")
 
 _BOX_QUAD_TEMPLATE = np.array(
     [
@@ -45,6 +56,19 @@ _PIPE_SIDE_QUADS = np.array(
     dtype=np.int64,
 )
 _PIPE_SHAPE_NAMES = frozenset({"pipe", "circle", "chs", "round", "rod", "tube"})
+
+_I_QUAD_TEMPLATE = np.array(
+    [
+        *([k, (k + 1) % 12, 12 + (k + 1) % 12, 12 + k] for k in range(12)),
+        [0, 11, 10, 1],
+        [2, 9, 8, 3],
+        [4, 7, 6, 5],
+        [12, 13, 22, 23],
+        [14, 15, 20, 21],
+        [16, 17, 18, 19],
+    ],
+    dtype=np.int64,
+)
 
 
 def hermite_deformed_curve(
@@ -84,12 +108,45 @@ def hermite_deformed_curve(
     return (1.0 - t) * p1_arr + t * p2_arr + float(scale) * u
 
 
-def _resolve_section_hb_ends(
+def _resolve_material_group(
+    sec: Section | None,
+    material_map: dict[str, Any] | None,
+) -> str:
+    """Classify a section into ``'steel'``, ``'concrete'``, or ``'other'``."""
+    if sec is None:
+        return "other"
+
+    if material_map is not None:
+        mat = material_map.get(sec.material_id)
+        if mat is not None:
+            mtype = str(getattr(mat, "type", "") or "").strip().lower()
+            if mtype in ("steel", "concrete"):
+                return mtype
+            return "other"
+
+    mat_id = str(getattr(sec, "material_id", "") or "").strip().upper()
+    shape = str(getattr(sec, "shape", "") or "").strip().lower()
+    if _CONCRETE_GRADE_RE.match(mat_id):
+        return "concrete"
+    if mat_id.startswith(("Q", "HN", "HW", "HM", "BOX")) or "STEEL" in mat_id:
+        return "steel"
+    if shape in ("i_section", "pipe", "box") or shape in _PIPE_SHAPE_NAMES:
+        return "steel"
+    if shape == "tapered":
+        dims = sec.dims or {}
+        return "steel" if ("tw" in dims or "tf" in dims or "bf" in dims) else "concrete"
+    if shape == "rect":
+        return "concrete"
+    return "other"
+
+
+def _resolve_section_info(
     section_id: str,
     section_map: dict[str, Section],
-    cache: dict[str, tuple[float, float, float, float]],
-) -> tuple[float, float, float, float]:
-    """Return ``(h_i, b_i, h_j, b_j)`` in meters for prismatic or tapered sections."""
+    material_map: dict[str, Any] | None,
+    cache: dict[str, tuple[str, float, float, float, float, float, float, str]],
+) -> tuple[str, float, float, float, float, float, float, str]:
+    """Return ``(shape, h_i, b_i, h_j, b_j, tw, tf, mat_group)`` cached per ``section_id``."""
     cached = cache.get(section_id)
     if cached is not None:
         return cached
@@ -99,7 +156,7 @@ def _resolve_section_hb_ends(
         try:
             sec = parse_section(section_id, "DEFAULT")
         except ValueError:
-            default = (0.35, 0.35, 0.35, 0.35)
+            default = ("rect", 0.35, 0.35, 0.35, 0.35, 0.01, 0.015, "other")
             cache[section_id] = default
             return default
 
@@ -110,21 +167,32 @@ def _resolve_section_hb_ends(
         h_j = max(float(dims.get("h_j", h_i)), 0.02)
         b_i = max(float(dims.get("bf_i", dims.get("b_i", dims.get("bf", dims.get("b", 0.25))))), 0.02)
         b_j = max(float(dims.get("bf_j", dims.get("b_j", b_i))), 0.02)
-        ends = (h_i, b_i, h_j, b_j)
-    elif shape == "pipe":
+        tw = max(float(dims.get("tw", 0.01)), 0.002)
+        tf = max(float(dims.get("tf", 0.015)), 0.002)
+    elif shape in _PIPE_SHAPE_NAMES:
         od = max(float(dims.get("od", dims.get("d", 0.35))), 0.02)
-        ends = (od, od, od, od)
+        h_i = h_j = b_i = b_j = od
+        tw = max(float(dims.get("tw", 0.01)), 0.002)
+        tf = tw
     elif shape == "i_section":
         h = max(float(dims.get("h", 0.35)), 0.02)
         b = max(float(dims.get("bf", dims.get("b", 0.25))), 0.02)
-        ends = (h, b, h, b)
+        h_i = h_j = h
+        b_i = b_j = b
+        tw = min(max(float(dims.get("tw", 0.01)), 0.002), 0.8 * b)
+        tf = min(max(float(dims.get("tf", 0.015)), 0.002), 0.45 * h)
     else:
         h = max(float(dims.get("h", dims.get("t3", 0.35))), 0.02)
         b = max(float(dims.get("b", dims.get("t2", 0.35))), 0.02)
-        ends = (h, b, h, b)
+        h_i = h_j = h
+        b_i = b_j = b
+        tw = max(float(dims.get("tw", 0.01)), 0.002)
+        tf = max(float(dims.get("tf", 0.015)), 0.002)
 
-    cache[section_id] = ends
-    return ends
+    mat_group = _resolve_material_group(sec, material_map)
+    info = (shape, h_i, b_i, h_j, b_j, tw, tf, mat_group)
+    cache[section_id] = info
+    return info
 
 
 def build_extruded_members_mesh(
@@ -134,8 +202,12 @@ def build_extruded_members_mesh(
     displaced_positions: dict[str, np.ndarray] | None = None,
     scalar_values: np.ndarray | None = None,
     scalar_name: str = "role_code",
+    *,
+    material_map: dict[str, Any] | None = None,
+    detail_level: str = "auto",
+    fine_member_threshold: int = 4000,
 ) -> pv.PolyData | None:
-    """Build a single vectorized extruded box mesh for all frame members."""
+    """Build a vectorized extruded solid mesh for all frame members."""
     valid_indices: list[int] = []
     valid_members: list[Member] = []
     for idx, mem in enumerate(members):
@@ -147,6 +219,14 @@ def build_extruded_members_mesh(
         return None
 
     m_count = len(valid_members)
+    detail = (detail_level or "auto").strip().lower()
+    if detail == "fine":
+        effective_detail = "fine"
+    elif detail == "coarse":
+        effective_detail = "coarse"
+    else:
+        effective_detail = "fine" if m_count < fine_member_threshold else "coarse"
+
     if displaced_positions is None:
         p_i = np.asarray([node_map[m.i_node].xyz for m in valid_members], dtype=np.float32)
         p_j = np.asarray([node_map[m.j_node].xyz for m in valid_members], dtype=np.float32)
@@ -163,15 +243,16 @@ def build_extruded_members_mesh(
     e1_list: list[tuple[float, float, float]] = []
     e2_list: list[tuple[float, float, float]] = []
     e3_list: list[tuple[float, float, float]] = []
-    hb_cache: dict[str, tuple[float, float, float, float]] = {}
+    sec_cache: dict[str, tuple[str, float, float, float, float, float, float, str]] = {}
     hi_vals = np.empty(m_count, dtype=np.float32)
     bi_vals = np.empty(m_count, dtype=np.float32)
     hj_vals = np.empty(m_count, dtype=np.float32)
     bj_vals = np.empty(m_count, dtype=np.float32)
-    cardinal_pts = np.empty(m_count, dtype=np.int32)
-    off_local = np.empty((m_count, 3), dtype=np.float32)
-    role_codes = np.empty(m_count, dtype=np.float32)
+    tw_vals = np.empty(m_count, dtype=np.float32)
+    tf_vals = np.empty(m_count, dtype=np.float32)
+    mat_codes = np.empty(m_count, dtype=np.int32)
     is_pipe_flags = np.zeros(m_count, dtype=bool)
+    is_i_flags = np.zeros(m_count, dtype=bool)
 
     for k, mem in enumerate(valid_members):
         axes = mem.local_axes
@@ -180,22 +261,33 @@ def build_extruded_members_mesh(
         e1_list.append(axes.e1)
         e2_list.append(axes.e2)
         e3_list.append(axes.e3)
-        hi_v, bi_v, hj_v, bj_v = _resolve_section_hb_ends(mem.section_id, section_map, hb_cache)
+        shape, hi_v, bi_v, hj_v, bj_v, tw_v, tf_v, mat_group = _resolve_section_info(
+            mem.section_id,
+            section_map,
+            material_map,
+            sec_cache,
+        )
         hi_vals[k] = hi_v
         bi_vals[k] = bi_v
         hj_vals[k] = hj_v
         bj_vals[k] = bj_v
-        sec_obj = section_map.get(mem.section_id)
-        if sec_obj is None:
-            try:
-                sec_obj = parse_section(mem.section_id, "DEFAULT")
-            except ValueError:
-                sec_obj = None
-        if sec_obj is not None and sec_obj.shape.strip().lower() in _PIPE_SHAPE_NAMES:
+        tw_vals[k] = tw_v
+        tf_vals[k] = tf_v
+        mat_codes[k] = MATERIAL_CODES.get(mat_group, 2)
+        if shape in _PIPE_SHAPE_NAMES:
             is_pipe_flags[k] = True
-        cardinal_pts[k] = int(getattr(mem, "cardinal_point", 10))
-        off_local[k] = np.asarray(getattr(mem, "offset_local", (0.0, 0.0, 0.0)), dtype=np.float32)
-        role_codes[k] = float(ROLE_CODES.get(mem.role.lower(), 4))
+        elif shape == "i_section":
+            is_i_flags[k] = True
+
+    cardinal_pts = np.asarray([int(getattr(m, "cardinal_point", 10)) for m in valid_members], dtype=np.int32)
+    off_local = np.asarray(
+        [getattr(m, "offset_local", (0.0, 0.0, 0.0)) for m in valid_members],
+        dtype=np.float32,
+    )
+    role_codes = np.asarray(
+        [float(ROLE_CODES.get(m.role.lower(), 4)) for m in valid_members],
+        dtype=np.float32,
+    )
 
     e1 = np.asarray(e1_list, dtype=np.float32)
     e2 = np.asarray(e2_list, dtype=np.float32)
@@ -277,10 +369,12 @@ def build_extruded_members_mesh(
     face_parts: list[np.ndarray] = []
     cell_member_parts: list[np.ndarray] = []
     cell_role_parts: list[np.ndarray] = []
+    cell_mat_parts: list[np.ndarray] = []
     cell_scalar_parts: list[np.ndarray] = []
     vert_offset = 0
 
-    box_pos = np.flatnonzero(~is_pipe_flags)
+    is_i_fine = is_i_flags if effective_detail == "fine" else np.zeros(m_count, dtype=bool)
+    box_pos = np.flatnonzero(~is_pipe_flags & ~is_i_fine)
     if len(box_pos) > 0:
         nb = len(box_pos)
         hhi_b = (0.5 * hi_vals[box_pos])[:, None] * e2[box_pos]
@@ -308,9 +402,51 @@ def build_extruded_members_mesh(
         face_parts.append(b_faces)
         cell_member_parts.append(np.repeat(idx_arr[box_pos], 6))
         cell_role_parts.append(np.repeat(role_codes[box_pos], 6))
+        cell_mat_parts.append(np.repeat(mat_codes[box_pos], 6))
         if vals_arr is not None:
             cell_scalar_parts.append(np.repeat(vals_arr[box_pos], 6))
         vert_offset += nb * 8
+
+    i_pos = np.flatnonzero(is_i_fine)
+    if len(i_pos) > 0:
+        ni = len(i_pos)
+        e2_i = e2[i_pos]
+        e3_i = e3[i_pos]
+        h2 = (0.5 * hi_vals[i_pos])[:, None] * e2_i
+        b2 = (0.5 * bi_vals[i_pos])[:, None] * e3_i
+        hy_in = np.maximum(0.002, 0.5 * hi_vals[i_pos] - tf_vals[i_pos])[:, None] * e2_i
+        hw = np.maximum(0.001, np.minimum(0.5 * tw_vals[i_pos], 0.45 * bi_vals[i_pos]))[:, None] * e3_i
+
+        off_i = np.empty((ni, 12, 3), dtype=np.float32)
+        off_i[:, 0, :] = -h2 - b2
+        off_i[:, 1, :] = -hy_in - b2
+        off_i[:, 2, :] = -hy_in - hw
+        off_i[:, 3, :] = hy_in - hw
+        off_i[:, 4, :] = hy_in - b2
+        off_i[:, 5, :] = h2 - b2
+        off_i[:, 6, :] = h2 + b2
+        off_i[:, 7, :] = hy_in + b2
+        off_i[:, 8, :] = hy_in + hw
+        off_i[:, 9, :] = -hy_in + hw
+        off_i[:, 10, :] = -hy_in + b2
+        off_i[:, 11, :] = -h2 + b2
+
+        i_pts = np.empty((ni, 24, 3), dtype=np.float32)
+        i_pts[:, :12, :] = p_i[i_pos][:, None, :] + off_i
+        i_pts[:, 12:, :] = p_j[i_pos][:, None, :] + off_i
+
+        i_offsets = vert_offset + (np.arange(ni, dtype=np.int64) * 24)[:, None, None]
+        i_quads = (i_offsets + _I_QUAD_TEMPLATE[None, :, :]).reshape(-1, 4)
+        i_faces = np.column_stack([np.full(18 * ni, 4, dtype=np.int64), i_quads]).ravel()
+
+        pts_parts.append(i_pts.reshape(-1, 3))
+        face_parts.append(i_faces)
+        cell_member_parts.append(np.repeat(idx_arr[i_pos], 18))
+        cell_role_parts.append(np.repeat(role_codes[i_pos], 18))
+        cell_mat_parts.append(np.repeat(mat_codes[i_pos], 18))
+        if vals_arr is not None:
+            cell_scalar_parts.append(np.repeat(vals_arr[i_pos], 18))
+        vert_offset += ni * 24
 
     pipe_pos = np.flatnonzero(is_pipe_flags)
     if len(pipe_pos) > 0:
@@ -325,7 +461,9 @@ def build_extruded_members_mesh(
 
         p_base = vert_offset + (np.arange(np_cnt, dtype=np.int64) * (2 * _PIPE_SEGMENTS))
         side_quads = (p_base[:, None, None] + _PIPE_SIDE_QUADS[None, :, :]).reshape(-1, 4)
-        side_faces = np.column_stack([np.full(_PIPE_SEGMENTS * np_cnt, 4, dtype=np.int64), side_quads]).ravel()
+        side_faces = np.column_stack(
+            [np.full(_PIPE_SEGMENTS * np_cnt, 4, dtype=np.int64), side_quads]
+        ).ravel()
 
         cap_i_tmpl = np.arange(_PIPE_SEGMENTS - 1, -1, -1, dtype=np.int64)[None, :]
         cap_j_tmpl = np.arange(_PIPE_SEGMENTS, 2 * _PIPE_SEGMENTS, dtype=np.int64)[None, :]
@@ -354,6 +492,13 @@ def build_extruded_members_mesh(
                 role_codes[pipe_pos],
             ]
         )
+        cell_mat_parts.extend(
+            [
+                np.repeat(mat_codes[pipe_pos], _PIPE_SEGMENTS),
+                mat_codes[pipe_pos],
+                mat_codes[pipe_pos],
+            ]
+        )
         if vals_arr is not None:
             cell_scalar_parts.extend(
                 [
@@ -366,10 +511,93 @@ def build_extruded_members_mesh(
     mesh = pv.PolyData(np.vstack(pts_parts), np.concatenate(face_parts))
     mesh.cell_data["member_index"] = np.concatenate(cell_member_parts)
     mesh.cell_data["role_code"] = np.concatenate(cell_role_parts)
+    mesh.cell_data["material_code"] = np.concatenate(cell_mat_parts)
     if vals_arr is not None and cell_scalar_parts:
         mesh.cell_data[scalar_name] = np.concatenate(cell_scalar_parts)
 
     return mesh
+
+
+def split_extruded_mesh_by_material(mesh: pv.PolyData | None) -> dict[str, pv.PolyData]:
+    """Split an extruded member ``PolyData`` into per-material sub-meshes using pure NumPy."""
+    if mesh is None or mesh.n_cells == 0 or "material_code" not in mesh.cell_data:
+        return {}
+
+    mat_codes = np.asarray(mesh.cell_data["material_code"])
+    n_cells = mesh.n_cells
+    if len(mat_codes) != n_cells:
+        return {}
+
+    polys = mesh.GetPolys()
+    if polys is None or polys.GetNumberOfCells() != n_cells:
+        return {}
+
+    offs = np.asarray(polys.GetOffsetsArray(), dtype=np.int64)
+    conn = np.asarray(polys.GetConnectivityArray(), dtype=np.int64)
+    if len(offs) != n_cells + 1:
+        return {}
+
+    sizes = np.diff(offs)
+    cell_starts = offs[:-1]
+    points = np.asarray(mesh.points)
+    n_pts = len(points)
+    cell_keys = list(mesh.cell_data.keys())
+    point_keys = list(mesh.point_data.keys())
+
+    result: dict[str, pv.PolyData] = {}
+    for mat_name, mat_code in MATERIAL_CODES.items():
+        mask = mat_codes == mat_code
+        match_count = int(np.count_nonzero(mask))
+        if match_count == 0:
+            continue
+        if match_count == n_cells:
+            result[mat_name] = mesh.copy(deep=False)
+            continue
+
+        counts = sizes[mask]
+        starts = cell_starts[mask]
+        total = int(counts.sum())
+        if int(counts.min()) == int(counts.max()):
+            k = int(counts[0])
+            idx_2d = starts[:, None] + np.arange(k, dtype=np.int64)[None, :]
+            sub_conn = conn[idx_2d].ravel()
+            used_mask = np.zeros(n_pts, dtype=bool)
+            used_mask[sub_conn] = True
+            remap = np.empty(n_pts, dtype=np.int64)
+            remap[used_mask] = np.arange(int(np.count_nonzero(used_mask)), dtype=np.int64)
+            sub_pts = points[used_mask]
+            remapped_2d = remap[sub_conn].reshape(match_count, k)
+            sub_faces = np.column_stack(
+                [np.full(match_count, k, dtype=np.int64), remapped_2d]
+            ).ravel()
+        else:
+            cum = np.cumsum(counts)
+            group_starts = np.empty(match_count, dtype=np.int64)
+            group_starts[0] = 0
+            group_starts[1:] = cum[:-1]
+            conn_idx = np.arange(total, dtype=np.int64) + np.repeat(starts - group_starts, counts)
+            sub_conn = conn[conn_idx]
+            used_mask = np.zeros(n_pts, dtype=bool)
+            used_mask[sub_conn] = True
+            remap = np.empty(n_pts, dtype=np.int64)
+            remap[used_mask] = np.arange(int(np.count_nonzero(used_mask)), dtype=np.int64)
+            sub_pts = points[used_mask]
+
+            prefix_pos = group_starts + np.arange(match_count, dtype=np.int64)
+            sub_faces = np.empty(total + match_count, dtype=np.int64)
+            is_prefix = np.zeros(total + match_count, dtype=bool)
+            is_prefix[prefix_pos] = True
+            sub_faces[is_prefix] = counts
+            sub_faces[~is_prefix] = remap[sub_conn]
+
+        sub_mesh = pv.PolyData(sub_pts, sub_faces)
+        for key in cell_keys:
+            sub_mesh.cell_data[key] = np.asarray(mesh.cell_data[key])[mask]
+        for key in point_keys:
+            sub_mesh.point_data[key] = np.asarray(mesh.point_data[key])[used_mask]
+        result[mat_name] = sub_mesh
+
+    return result
 
 
 def build_member_lines_mesh(
@@ -507,8 +735,10 @@ def build_areas_mesh(
     displaced_positions: dict[str, np.ndarray] | None = None,
     scalar_per_node: dict[str, float] | None = None,
     scalar_name: str = "disp_mm",
+    *,
+    extrude_thickness: bool = False,
 ) -> pv.PolyData | None:
-    """Build polygon surface mesh for shell ``Area`` elements."""
+    """Build polygon surface or extruded solid mesh for shell ``Area`` elements."""
     if not areas:
         return None
 
@@ -519,29 +749,86 @@ def build_areas_mesh(
     area_indices: list[int] = []
     area_type_codes: list[int] = []
 
-    for idx, area in enumerate(areas):
-        if len(area.node_ids) < 3 or any(nid not in node_map for nid in area.node_ids):
-            continue
-        poly_ids: list[int] = []
-        for nid in area.node_ids:
-            pt_idx = used_nodes.get(nid)
-            if pt_idx is None:
-                pt_idx = len(pts_list)
-                used_nodes[nid] = pt_idx
-                pos = (
+    if extrude_thickness and scalar_per_node is None:
+        for idx, area in enumerate(areas):
+            if len(area.node_ids) < 3 or any(nid not in node_map for nid in area.node_ids):
+                continue
+            pts = np.asarray(
+                [
                     displaced_positions.get(nid, node_map[nid].xyz)
                     if displaced_positions
                     else node_map[nid].xyz
-                )
-                pts_list.append(np.asarray(pos, dtype=np.float32))
-                if scalar_per_node is not None:
-                    scalar_list.append(float(scalar_per_node.get(nid, 0.0)))
-            poly_ids.append(pt_idx)
+                    for nid in area.node_ids
+                ],
+                dtype=np.float32,
+            )
+            n_verts = len(pts)
+            thickness = max(float(getattr(area, "thickness", 0.0) or 0.0), 0.02)
+            atype = (area.type or "").lower()
+            tcode = AREA_TYPE_CODES.get(atype, 0)
 
-        face_tokens.append(len(poly_ids))
-        face_tokens.extend(poly_ids)
-        area_indices.append(idx)
-        area_type_codes.append(AREA_TYPE_CODES.get(area.type.lower(), 0))
+            if atype == "wall":
+                rel = pts.astype(np.float64) - pts[0].astype(np.float64)
+                nxt = np.roll(rel, -1, axis=0)
+                normal = np.sum(np.cross(rel, nxt), axis=0)
+                norm_len = float(np.linalg.norm(normal))
+                if norm_len < 1e-9:
+                    base = len(pts_list)
+                    pts_list.extend(pts)
+                    face_tokens.append(n_verts)
+                    face_tokens.extend(range(base, base + n_verts))
+                    area_indices.append(idx)
+                    area_type_codes.append(tcode)
+                    continue
+                n_hat = (normal / norm_len).astype(np.float32)
+                top_pts = pts + np.float32(0.5 * thickness) * n_hat
+                bot_pts = pts - np.float32(0.5 * thickness) * n_hat
+            else:
+                top_pts = pts
+                bot_pts = pts.copy()
+                bot_pts[:, 2] -= np.float32(thickness)
+
+            base = len(pts_list)
+            pts_list.extend(top_pts)
+            pts_list.extend(bot_pts)
+
+            face_tokens.append(n_verts)
+            face_tokens.extend(range(base, base + n_verts))
+            face_tokens.append(n_verts)
+            face_tokens.extend(range(base + 2 * n_verts - 1, base + n_verts - 1, -1))
+            for k in range(n_verts):
+                k_next = (k + 1) % n_verts
+                face_tokens.extend(
+                    (4, base + k, base + k_next, base + n_verts + k_next, base + n_verts + k)
+                )
+
+            face_count = 2 + n_verts
+            area_indices.extend([idx] * face_count)
+            area_type_codes.extend([tcode] * face_count)
+    else:
+        for idx, area in enumerate(areas):
+            if len(area.node_ids) < 3 or any(nid not in node_map for nid in area.node_ids):
+                continue
+            poly_ids: list[int] = []
+            for nid in area.node_ids:
+                pt_idx = used_nodes.get(nid)
+                if pt_idx is None:
+                    pt_idx = len(pts_list)
+                    used_nodes[nid] = pt_idx
+                    pos = (
+                        displaced_positions.get(nid, node_map[nid].xyz)
+                        if displaced_positions
+                        else node_map[nid].xyz
+                    )
+                    pts_list.append(np.asarray(pos, dtype=np.float32))
+                    if scalar_per_node is not None:
+                        scalar_list.append(float(scalar_per_node.get(nid, 0.0)))
+                poly_ids.append(pt_idx)
+
+            face_tokens.append(len(poly_ids))
+            face_tokens.extend(poly_ids)
+            area_indices.append(idx)
+            area_type_codes.append(AREA_TYPE_CODES.get(area.type.lower(), 0))
 
     if not area_indices:
         return None
@@ -556,9 +843,11 @@ def build_areas_mesh(
 
 __all__ = [
     "AREA_TYPE_CODES",
+    "MATERIAL_CODES",
     "ROLE_CODES",
     "build_areas_mesh",
     "build_extruded_members_mesh",
     "build_member_lines_mesh",
     "hermite_deformed_curve",
+    "split_extruded_mesh_by_material",
 ]

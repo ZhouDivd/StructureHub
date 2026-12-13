@@ -157,6 +157,11 @@ def _as_float(val: Any, default: float = 0.0) -> float:
         return default
 
 
+def _is_yjk_inherit_sentinel(value: float) -> bool:
+    """Return True when a numeric YDB cell uses YJK's ``9999`` inherit-floor-default marker."""
+    return value >= 9000.0
+
+
 def _parse_csv_tokens(raw: Any) -> list[str]:
     if raw is None:
         return []
@@ -618,16 +623,50 @@ def import_ydb_model(
                 supported_jt_ids.add(_as_int(row.get("id")))
 
         std_flr_conc_grade: dict[int, str] = {}
+        std_flr_slab_thick_mm: dict[int, float] = {}
+        std_flr_dead_kpa: dict[int, float] = {}
+        std_flr_live_kpa: dict[int, float] = {}
+
+        for row in fetch_rows_dict(conn, "tblStdFlr", ("ID", "Dead", "Live", "Para")):
+            sf_id = _as_int(row.get("id"))
+            if sf_id <= 0:
+                continue
+            dead_std = _as_float(row.get("dead"), 9999.0)
+            if not _is_yjk_inherit_sentinel(dead_std):
+                std_flr_dead_kpa[sf_id] = dead_std
+            live_std = _as_float(row.get("live"), 9999.0)
+            if not _is_yjk_inherit_sentinel(live_std):
+                std_flr_live_kpa[sf_id] = live_std
+            para_toks = _parse_csv_tokens(row.get("para"))
+            if len(para_toks) > 1:
+                slab_para = _as_float(para_toks[1], 0.0)
+                if 0.0 < slab_para < 9000.0:
+                    std_flr_slab_thick_mm[sf_id] = slab_para
+
         for row in fetch_rows_dict(
             conn,
             "tblStdFlrPara",
             ("StdFlrID", "Kind", "ParaVal"),
-            where_sql="Kind IN (0, 2, 3, 4)",
+            where_sql="Kind IN (0, 1, 2, 3, 4, 24, 25)",
         ):
-            if _as_int(row.get("kind"), -1) == 0:
+            sf_id = _as_int(row.get("stdflrid"))
+            kind = _as_int(row.get("kind"), -1)
+            if kind == 0:
                 grade = _parse_concrete_grade(row.get("paraval"))
                 if grade is not None:
-                    std_flr_conc_grade[_as_int(row.get("stdflrid"))] = grade
+                    std_flr_conc_grade[sf_id] = grade
+            elif kind == 1:
+                thick_val = _as_float(row.get("paraval"), 0.0)
+                if 0.0 < thick_val < 9000.0:
+                    std_flr_slab_thick_mm[sf_id] = thick_val
+            elif kind == 24:
+                dead_val = _as_float(row.get("paraval"), 9999.0)
+                if not _is_yjk_inherit_sentinel(dead_val):
+                    std_flr_dead_kpa[sf_id] = dead_val
+            elif kind == 25:
+                live_val = _as_float(row.get("paraval"), 9999.0)
+                if not _is_yjk_inherit_sentinel(live_val):
+                    std_flr_live_kpa[sf_id] = live_val
 
         joints: dict[int, _YdbJoint] = {}
         for row in fetch_rows_dict(
@@ -1086,7 +1125,13 @@ def import_ydb_model(
             slab_grade = hntdj_by_seg.get(slab_id) or flr_conc_grade or "C35"
             _ensure_material(slab_grade, "concrete")
             raw_thick = _as_float(row.get("thickness"), 120.0)
-            thick_m = max(0.04, (raw_thick if raw_thick > 0.0 else 120.0) * _MM_TO_M)
+            if _is_yjk_inherit_sentinel(raw_thick):
+                resolved_thick_mm = std_flr_slab_thick_mm.get(flr.std_flr_id, 120.0)
+            elif raw_thick > 0.0:
+                resolved_thick_mm = raw_thick
+            else:
+                resolved_thick_mm = 120.0
+            thick_m = max(0.04, resolved_thick_mm * _MM_TO_M)
             thick_mm = int(round(thick_m * 1000.0))
             slab_sec_id = slab_section_by_key.get((thick_mm, slab_grade))
             if slab_sec_id is None:
@@ -1120,11 +1165,15 @@ def import_ydb_model(
             report.slab_count += 1
 
             dead_val = _as_float(row.get("dead"))
+            if _is_yjk_inherit_sentinel(dead_val):
+                dead_val = std_flr_dead_kpa.get(flr.std_flr_id, 0.0)
             if abs(dead_val) > 1.0e-9:
                 area_loads.append(
                     AreaLoad(area_id=aid, pattern="DEAD", direction="gravity", value=dead_val)
                 )
             live_val = _as_float(row.get("live"))
+            if _is_yjk_inherit_sentinel(live_val):
+                live_val = std_flr_live_kpa.get(flr.std_flr_id, 0.0)
             if abs(live_val) > 1.0e-9:
                 area_loads.append(
                     AreaLoad(area_id=aid, pattern="LIVE", direction="gravity", value=live_val)

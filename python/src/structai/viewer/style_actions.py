@@ -16,7 +16,12 @@ from PySide6.QtWidgets import (
 )
 
 from structai.viewer.control_sync import _import_optional
-from structai.viewer.state import DisplayOptions, is_light_background, resolve_background_color
+from structai.viewer.state import (
+    DisplayOptions,
+    VisualStyle,
+    is_light_background,
+    resolve_background_color,
+)
 from structai.viewer.themes import _DARK_ENGINEERING_QSS, _LIGHT_ENGINEERING_QSS
 
 
@@ -363,6 +368,19 @@ class StyleActionsMixin:
         self._options.export_scale = max(1, int(wp.export_scale_combo.currentData() or 2))
         if self._vtu_active_path is None:
             self.refresh_scene()
+
+    def _on_visual_style_combo_changed(self) -> None:
+        if self._updating_controls:
+            return
+        combo = getattr(self, "visual_style_combo", None)
+        if combo is None:
+            return
+        raw = str(combo.currentData() or "")
+        if raw and hasattr(self, "set_visual_style"):
+            try:
+                self.set_visual_style(VisualStyle(raw))
+            except ValueError:
+                pass
 
 
 __all__ = ["StyleActionsMixin"]

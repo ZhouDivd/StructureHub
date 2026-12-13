@@ -437,19 +437,20 @@ assert validate_usm(result_model) == []
 # 4. Copilot 16 allow-listed tools
 # ----------------------------------------------------------------------
 def test_tools_module_has_zero_pyside6_imports() -> None:
-    tools_path = Path(__file__).resolve().parents[2] / "src" / "structai" / "viewer" / "copilot" / "tools.py"
-    tree = ast.parse(tools_path.read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            assert all(not alias.name.startswith("PySide6") for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            assert not (node.module or "").startswith("PySide6")
+    copilot_dir = Path(__file__).resolve().parents[2] / "src" / "structai" / "viewer" / "copilot"
+    for tools_path in sorted(copilot_dir.glob("tools*.py")):
+        tree = ast.parse(tools_path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                assert all(not alias.name.startswith("PySide6") for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                assert not (node.module or "").startswith("PySide6")
 
 
 def test_registry_contains_16_tools_and_openai_schemas() -> None:
     reg: ToolRegistry = build_default_registry()
     specs = reg.list_specs()
-    assert len(specs) == 36
+    assert len(specs) == 38
     names = {s.name for s in specs}
     assert names == {
         "get_model_summary",
@@ -486,11 +487,13 @@ def test_registry_contains_16_tools_and_openai_schemas() -> None:
         "yjk_import_ydb",
         "yjk_run_and_pull",
         "yjk_read_results",
+        "abaqus_node_handoff",
+        "abaqus_node_run",
         "web_search",
         "web_fetch",
     }
     openai_tools = reg.to_openai_tools()
-    assert len(openai_tools) == 36
+    assert len(openai_tools) == 38
     assert all(t["type"] == "function" and "name" in t["function"] for t in openai_tools)
 
 

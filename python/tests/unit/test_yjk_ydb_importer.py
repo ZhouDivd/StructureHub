@@ -463,3 +463,35 @@ def test_import_ydb_m2_materials_subbeam_ecc_holes_combos_and_rc_design(tmp_path
     bm_des = model.results.concrete_design["B_F2_1"]
     assert bm_des.as_top_cm2 == pytest.approx(11.0)
     assert bm_des.as_bot_cm2 == pytest.approx(6.0)
+
+
+def test_import_ydb_resolves_9999_slab_thickness_and_loads_from_stdflr(tmp_path: Path) -> None:
+    """Slab rows with Thickness/dead/live == 9999 must inherit standard floor defaults."""
+    model_ydb, _ = _build_synthetic_dtl_project(tmp_path)
+    cm = sqlite3.connect(str(model_ydb))
+    cm.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS tblStdFlrPara (
+            StdFlrID INTEGER, Kind INTEGER, ParaVal VARIANT
+        );
+        """
+    )
+    cm.execute("INSERT INTO tblStdFlrPara VALUES (10, 1, 160)")
+    cm.execute("INSERT INTO tblStdFlrPara VALUES (10, 24, 2.5)")
+    cm.execute("INSERT INTO tblStdFlrPara VALUES (10, 25, 4.0)")
+    cm.execute("UPDATE tblSlab SET Thickness=9999, dead=9999.0, live=9999.0 WHERE ID=501")
+    cm.commit()
+    cm.close()
+
+    model, _report = import_yjk_project_to_usm(model_ydb)
+    assert validate_usm(model) == []
+    assert all(a.thickness != pytest.approx(9.999) for a in model.areas)
+    assert all("9999" not in (a.section_id or "") for a in model.areas)
+    slab = next(a for a in model.areas if a.id.startswith("S_"))
+    assert slab.thickness == pytest.approx(0.16)
+    assert slab.section_id == "SLAB_160"
+    assert all(al.value < 100.0 for al in model.loads.area)
+    dead_load = next(al for al in model.loads.area if al.area_id == slab.id and al.pattern == "DEAD")
+    live_load = next(al for al in model.loads.area if al.area_id == slab.id and al.pattern == "LIVE")
+    assert dead_load.value == pytest.approx(2.5)
+    assert live_load.value == pytest.approx(4.0)

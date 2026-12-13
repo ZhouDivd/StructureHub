@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from typing import Any
 
 import numpy as np
 from PySide6.QtCore import Qt
@@ -20,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from structai.usm import Member, UsmModel
-from structai.viewer.diagrams import compute_member_utilization
+from structai.viewer.diagrams import compute_member_utilization, is_steel_member
 from structai.viewer.state import available_cases
 
 
@@ -84,7 +83,15 @@ class MemberForceDialog(QDialog):
         # Station values table
         self.table = QTableWidget(0, 7, self)
         self.table.setHorizontalHeaderLabels(
-            ["位置 x (m)", "轴力 P (kN)", "剪力 V2 (kN)", "剪力 V3 (kN)", "扭矩 T (kN·m)", "弯矩 M2 (kN·m)", "弯矩 M3 (kN·m)"]
+            [
+                "位置 x (m)",
+                "轴力 P (kN)",
+                "剪力 V2 (kN)",
+                "剪力 V3 (kN)",
+                "扭矩 T (kN·m)",
+                "弯矩 M2 (kN·m)",
+                "弯矩 M3 (kN·m)",
+            ]
         )
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setStretchLastSection(True)
@@ -116,15 +123,19 @@ class MemberForceDialog(QDialog):
         role = self._member.role if self._member is not None else "-"
 
         dc_str = "-"
-        if self._member is not None and case_name:
+        if self._member is not None:
             sec_map = {s.id: s for s in self._model.sections}
             mat_map = {m.id: m for m in self._model.materials}
-            dc = compute_member_utilization(
-                self._model, self._member, case_name, section_map=sec_map, material_map=mat_map
-            )
-            dc_str = f"{dc:.3f}"
+            if not is_steel_member(self._member, sec_map, mat_map):
+                dc_str = "不适用 (混凝土构件)"
+            elif case_name:
+                dc = compute_member_utilization(
+                    self._model, self._member, case_name, section_map=sec_map, material_map=mat_map
+                )
+                dc_str = f"{dc:.3f}"
         self.info_label.setText(
-            f"构件: {self._member_id} | 角色: {role} | 截面: {sec_id} | 长度: {length_m:.3f} m | 应力比 D/C: {dc_str}"
+            f"构件: {self._member_id} | 角色: {role} | 截面: {sec_id} | "
+            f"长度: {length_m:.3f} m | 应力比 D/C: {dc_str}"
         )
 
         mforce = (

@@ -14,8 +14,20 @@ from typing import Any
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+from structai.abaqus.handoff import (
+    assert_handoff_solvable,
+    equilibrium_exemption,
+    extract_joint_handoff,
+    resolve_target_node_from_selection,
+    save_handoff_spec,
+)
+from structai.abaqus.runner import (
+    AbaqusJointRunner,
+    find_abaqus_executable,
+    sanitize_ascii_job_name,
+)
 from structai.project_paths import (
     get_configured_project_root,
     resolve_project_dir,
@@ -225,46 +237,103 @@ class SolveActionsMixin:
 
         self._launch_background_task("YJK 8.1 analysis", _task, _done, _failed)
 
-    def _on_handoff_clicked(self) -> None:
-        if self._model is None:
-            return
-        from structai.abaqus import extract_joint_handoff, save_handoff_spec, select_critical_joint
+    def _report_abaqus_error(self, title: str, exc_or_msg: Exception | str) -> None:
+        msg = str(exc_or_msg)
+        self.log_message(f"{title}: {msg}")
+        self.statusBar().showMessage(f"{title}: {msg}")
+        if not getattr(self, "_headless", False):
+            QMessageBox.warning(self, title, msg)
 
-        target_node = (
-            self._last_pick.object_id
-            if (self._last_pick is not None and self._last_pick.object_type == "node")
-            else select_critical_joint(self._model, self._options.case_name)
+    def _resolve_abaqus_target_node(self, explicit_node_id: str = "", case_name: str = "") -> str:
+        clean_id = explicit_node_id.strip()
+        if clean_id:
+            return clean_id
+        last_pick_obj = getattr(self, "_last_pick", None)
+        last_pick = (
+            (last_pick_obj.object_type, last_pick_obj.object_id)
+            if last_pick_obj is not None
+            else None
         )
-        spec = extract_joint_handoff(self._model, target_node, self._options.case_name)
-        out_dir = self.get_project_output_dir() / "abaqus"
-        handoff_path = save_handoff_spec(spec, out_dir / f"handoff_{spec.node_id}.json")
+        return resolve_target_node_from_selection(
+            self._model,
+            list(getattr(self, "_selected_objects", [])),
+            last_pick=last_pick,
+            case_name=case_name,
+        )
+
+    def _on_handoff_clicked(
+        self,
+        _checked: bool = False,
+        *,
+        node_id: str = "",
+        case_name: str | None = None,
+    ) -> tuple[Any, Path] | None:
+        if self._model is None:
+            return None
+        try:
+            req_case = self._options.case_name if case_name is None else case_name
+            target_node = self._resolve_abaqus_target_node(node_id, req_case)
+            spec = extract_joint_handoff(self._model, target_node, req_case)
+            out_dir = self.get_project_output_dir() / "abaqus"
+            safe_node = sanitize_ascii_job_name(spec.node_id)
+            handoff_path = save_handoff_spec(spec, out_dir / f"handoff_{safe_node}.json")
+        except Exception as exc:
+            self._report_abaqus_error("Abaqus 节点下传失败", exc)
+            return None
+
         self._last_handoff_path = handoff_path
         self.focus_object("node", spec.node_id)
+        exemption = equilibrium_exemption(spec.equilibrium)
+        if exemption:
+            eq_desc = f"exempt={exemption}, residual={spec.equilibrium.residual_force_ratio:.2%}"
+        else:
+            eq_status = "OK" if spec.equilibrium.is_balanced else "EXCEEDED"
+            eq_desc = f"equilibrium={eq_status}, residual={spec.equilibrium.residual_force_ratio:.2%}"
         self.log_message(
-            f"Joint handoff '{spec.node_id}' ({spec.joint_type.value}) "
-            f"residual={spec.equilibrium.residual_force_ratio:.2e} -> {handoff_path}"
+            f"Joint handoff '{spec.node_id}' ({spec.joint_type.value}, "
+            f"case={spec.case_name}, {eq_desc}) -> {handoff_path}"
         )
+        return spec, handoff_path
 
-    def _on_run_abaqus_clicked(self) -> None:
+    def _on_run_abaqus_clicked(
+        self,
+        _checked: bool = False,
+        *,
+        node_id: str = "",
+        case_name: str | None = None,
+        joint_type: str | None = None,
+        use_solid_elements: bool = False,
+        num_cpus: int = 2,
+    ) -> None:
         if self._model is None:
-            return
-        from structai.abaqus import (
-            AbaqusJointRunner,
-            extract_joint_handoff,
-            select_critical_joint,
-        )
+            return None
+        try:
+            req_case = self._options.case_name if case_name is None else case_name
+            target_node = self._resolve_abaqus_target_node(node_id, req_case)
+            spec = extract_joint_handoff(
+                self._model,
+                target_node,
+                req_case,
+                joint_type=joint_type,
+            )
+            if use_solid_elements:
+                spec.geometry_params_mm["use_solid_elements"] = 1.0
+            assert_handoff_solvable(spec)
+            find_abaqus_executable()
+        except Exception as exc:
+            self._report_abaqus_error("Abaqus 2025 求解未启动", exc)
+            return None
 
-        target_node = (
-            self._last_pick.object_id
-            if (self._last_pick is not None and self._last_pick.object_type == "node")
-            else select_critical_joint(self._model, self._options.case_name)
-        )
-        spec = extract_joint_handoff(self._model, target_node, self._options.case_name)
-        out_dir = self.get_project_output_dir() / "abaqus" / f"{spec.node_id}_{spec.case_name}"
+        safe_job = sanitize_ascii_job_name(f"{spec.node_id}_{spec.case_name}")
+        out_dir = self.get_project_output_dir() / "abaqus" / safe_job
 
         def _task(token: Any) -> Any:
             token.raise_if_cancelled()
-            result = AbaqusJointRunner(keep_odb=True).run(spec, out_dir)
+            result = AbaqusJointRunner(keep_odb=True, num_cpus=num_cpus).run(
+                spec,
+                out_dir,
+                job_name=safe_job,
+            )
             token.raise_if_cancelled()
             return result
 
@@ -277,7 +346,7 @@ class SolveActionsMixin:
             )
 
         def _failed(error: str) -> None:
-            self.log_message(f"Abaqus 2025 solve failed: {error}")
+            self._report_abaqus_error("Abaqus 2025 求解失败", error)
 
         self._launch_background_task(f"Abaqus 2025 solve ({spec.node_id})", _task, _done, _failed)
 

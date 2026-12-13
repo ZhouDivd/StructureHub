@@ -28,11 +28,13 @@ from structai.viewer.state import (
     DisplayOptions,
     SceneBuildResult,
     ViewerMode,
+    VisualStyle,
     compute_model_bounds,
     is_light_background,
     model_characteristic_span,
     resolve_background_color,
 )
+from structai.viewer.themes import ARCHITECTURAL_PALETTE
 
 try:
     from structai.viewer.scene import build_scene
@@ -161,6 +163,117 @@ def _normalize_clim(
     return (lo, hi)
 
 
+_REALISTIC_MATERIAL_KWARGS: dict[str, dict[str, Any]] = {
+    "concrete": {
+        "color": ARCHITECTURAL_PALETTE["concrete"],
+        "pbr": True,
+        "smooth_shading": False,
+        "metallic": 0.0,
+        "roughness": 0.90,
+        "edge_color": ARCHITECTURAL_PALETTE["edge_soft"],
+    },
+    "steel": {
+        "color": ARCHITECTURAL_PALETTE["steel"],
+        "pbr": True,
+        "smooth_shading": False,
+        "metallic": 0.38,
+        "roughness": 0.42,
+        "edge_color": ARCHITECTURAL_PALETTE["edge_dark"],
+    },
+    "other": {
+        "color": ARCHITECTURAL_PALETTE["other"],
+        "pbr": True,
+        "smooth_shading": False,
+        "metallic": 0.20,
+        "roughness": 0.58,
+        "edge_color": ARCHITECTURAL_PALETTE["edge_soft"],
+    },
+}
+
+_SHADED_MATERIAL_KWARGS: dict[str, dict[str, Any]] = {
+    "concrete": {
+        "color": ARCHITECTURAL_PALETTE["concrete"],
+        "ambient": 0.28,
+        "diffuse": 0.82,
+        "specular": 0.08,
+        "edge_color": ARCHITECTURAL_PALETTE["edge_soft"],
+    },
+    "steel": {
+        "color": ARCHITECTURAL_PALETTE["steel"],
+        "ambient": 0.25,
+        "diffuse": 0.76,
+        "specular": 0.35,
+        "specular_power": 25,
+        "edge_color": ARCHITECTURAL_PALETTE["edge_dark"],
+    },
+    "other": {
+        "color": ARCHITECTURAL_PALETTE["other"],
+        "ambient": 0.26,
+        "diffuse": 0.80,
+        "specular": 0.18,
+        "edge_color": ARCHITECTURAL_PALETTE["edge_soft"],
+    },
+}
+
+
+def _configure_lighting(plotter: Any, *, architectural: bool) -> None:
+    """Configure three-point camera lighting for architectural styles or restore headlight."""
+    if not (hasattr(plotter, "remove_all_lights") and hasattr(plotter, "add_light")):
+        return
+    try:
+        import pyvista as pv
+
+        if architectural:
+            plotter.remove_all_lights()
+            lights = (
+                ((1.2, 1.0, 1.5), 1.05, "#fffaf0"),
+                ((-1.5, 0.4, 0.8), 0.65, "#dce8ff"),
+                ((0.0, -1.2, 0.6), 0.40, "#ffffff"),
+            )
+            for pos, intensity, color in lights:
+                plotter.add_light(
+                    pv.Light(
+                        position=pos,
+                        intensity=intensity,
+                        color=color,
+                        light_type="camera light",
+                    )
+                )
+            plotter._structai_arch_lights = True
+        elif getattr(plotter, "_structai_arch_lights", False):
+            plotter.remove_all_lights()
+            plotter.add_light(pv.Light(light_type="headlight", intensity=0.95))
+            plotter._structai_arch_lights = False
+    except Exception:
+        pass
+
+
+def _apply_ssao(plotter: Any, *, enable: bool, span_m: float) -> None:
+    """Enable or disable Screen Space Ambient Occlusion scaled to model span."""
+    if enable and hasattr(plotter, "enable_ssao"):
+        radius = max(0.35, min(2.5, span_m * 0.018))
+        bias = max(0.01, min(0.08, radius * 0.04))
+        try:
+            plotter.enable_ssao(radius=radius, bias=bias)
+        except Exception:
+            pass
+    elif hasattr(plotter, "disable_ssao"):
+        try:
+            plotter.disable_ssao()
+        except Exception:
+            pass
+
+
+def _mark_static_mapper(actor: Any) -> None:
+    """Enable VTK StaticOn on an actor's mapper for faster interactive camera orbits."""
+    try:
+        mapper = getattr(actor, "mapper", None)
+        if mapper is not None and hasattr(mapper, "StaticOn"):
+            mapper.StaticOn()
+    except Exception:
+        pass
+
+
 def populate_plotter(
     plotter: Any,
     model: UsmModel,
@@ -168,6 +281,7 @@ def populate_plotter(
     options: DisplayOptions,
     *,
     reset_camera: bool = True,
+    interactive_lod: bool = False,
 ) -> dict[str, Any]:
     """Populate a PyVista plotter with all datasets from ``scene`` and return actors.
 
@@ -187,6 +301,32 @@ def populate_plotter(
         bg_hex,
         gradient=bool(getattr(options, "gradient_background", True)),
     )
+
+    raw_style = getattr(options, "visual_style", VisualStyle.SHADED)
+    try:
+        visual_style = (
+            raw_style if isinstance(raw_style, VisualStyle) else VisualStyle(raw_style)
+        )
+    except ValueError:
+        visual_style = VisualStyle.SHADED
+
+    is_model_mode = options.mode == ViewerMode.MODEL
+    color_by = getattr(options, "color_by", None)
+    color_by_val = getattr(color_by, "value", str(color_by or "role"))
+    use_arch_style = is_model_mode and visual_style in (
+        VisualStyle.HIDDEN_LINE,
+        VisualStyle.SHADED,
+        VisualStyle.REALISTIC,
+    )
+    _configure_lighting(plotter, architectural=use_arch_style)
+    span_m = float((getattr(scene, "stats", None) or {}).get("span_m", 20.0) or 20.0)
+    ssao_enabled = (
+        use_arch_style
+        and bool(getattr(options, "enable_ssao", True))
+        and visual_style in (VisualStyle.HIDDEN_LINE, VisualStyle.REALISTIC)
+        and not interactive_lod
+    )
+    _apply_ssao(plotter, enable=ssao_enabled, span_m=span_m)
 
     actors: dict[str, Any] = {}
     scalar_name = scene.scalar_name or ""
@@ -218,6 +358,8 @@ def populate_plotter(
         surface_kwargs = {"cmap": cmap}
         if not is_categorical:
             surface_kwargs["n_colors"] = max(2, min(256, int(getattr(options, "n_colors", 256))))
+        if scalar_name == "dc_ratio":
+            surface_kwargs["nan_color"] = "#cbd5e1" if light_bg else "#64748b"
     is_contour_mode = options.mode in (
         ViewerMode.DEFORMED,
         ViewerMode.MODAL,
@@ -237,7 +379,48 @@ def populate_plotter(
         )
 
     if _is_nonempty_dataset(scene.area_surface):
-        if scalar_name and _has_scalar(scene.area_surface, scalar_name):
+        if use_arch_style:
+            area_op = 1.0 if options.area_opacity >= 0.45 else options.area_opacity
+            area_edge = ARCHITECTURAL_PALETTE["edge_slab"]
+            if visual_style == VisualStyle.HIDDEN_LINE:
+                area_kwargs: dict[str, Any] = {
+                    "color": ARCHITECTURAL_PALETTE["white_slab"],
+                    "edge_color": area_edge,
+                    "opacity": area_op,
+                    "show_edges": True,
+                }
+            elif visual_style == VisualStyle.REALISTIC:
+                show_area_edges = bool(getattr(options, "show_member_edges", True)) and (
+                    len(scene.area_ids_rendered) <= 4000
+                )
+                area_kwargs = {
+                    "color": ARCHITECTURAL_PALETTE["slab"],
+                    "edge_color": area_edge,
+                    "opacity": area_op,
+                    "pbr": True,
+                    "smooth_shading": False,
+                    "metallic": 0.0,
+                    "roughness": 0.92,
+                    "show_edges": show_area_edges,
+                }
+            else:
+                show_area_edges = bool(getattr(options, "show_member_edges", True)) and (
+                    len(scene.area_ids_rendered) <= 4000
+                )
+                area_kwargs = {
+                    "color": ARCHITECTURAL_PALETTE["slab"],
+                    "edge_color": area_edge,
+                    "opacity": area_op,
+                    "show_edges": show_area_edges,
+                }
+            actors["area"] = plotter.add_mesh(
+                scene.area_surface,
+                pickable=True,
+                name="area_surface",
+                **area_kwargs,
+            )
+            _mark_static_mapper(actors["area"])
+        elif scalar_name and _has_scalar(scene.area_surface, scalar_name):
             area_op = min(options.area_opacity, 0.28) if is_single_line else options.area_opacity
             actors["area"] = plotter.add_mesh(
                 scene.area_surface,
@@ -272,15 +455,73 @@ def populate_plotter(
                 name="area_surface",
             )
 
-    primary_member_ds = (
+    show_edges = (
+        bool(getattr(options, "show_member_edges", True))
+        and len(scene.member_ids_rendered) < 6000
+    )
+    nonempty_batches = [
+        (mat_key, ds)
+        for mat_key, ds in (getattr(scene, "member_solids_by_material", None) or {}).items()
+        if _is_nonempty_dataset(ds)
+    ]
+    if (
+        use_arch_style
+        and visual_style == VisualStyle.HIDDEN_LINE
+        and _is_nonempty_dataset(scene.member_solids)
+    ):
+        actors["member"] = plotter.add_mesh(
+            scene.member_solids,
+            color=ARCHITECTURAL_PALETTE["white_clay"],
+            show_edges=True,
+            edge_color=ARCHITECTURAL_PALETTE["edge_dark"],
+            line_width=0.9,
+            ambient=0.30,
+            diffuse=0.82,
+            specular=0.06,
+            pickable=True,
+            name="member_primary",
+        )
+        _mark_static_mapper(actors["member"])
+    elif (
+        use_arch_style
+        and visual_style in (VisualStyle.SHADED, VisualStyle.REALISTIC)
+        and color_by_val == "role"
+        and nonempty_batches
+    ):
+        style_map = (
+            _REALISTIC_MATERIAL_KWARGS
+            if visual_style == VisualStyle.REALISTIC
+            else _SHADED_MATERIAL_KWARGS
+        )
+        batch_actors: list[Any] = []
+        for mat_key, ds in nonempty_batches:
+            mat_kwargs = style_map.get(mat_key, style_map["other"])
+            act = plotter.add_mesh(
+                ds,
+                show_edges=show_edges,
+                line_width=1.0,
+                pickable=True,
+                name=f"member_{mat_key}",
+                **mat_kwargs,
+            )
+            _mark_static_mapper(act)
+            actors[f"member_{mat_key}"] = act
+            batch_actors.append(act)
+        if batch_actors:
+            actors["member"] = batch_actors[0]
+            actors["member_batches"] = batch_actors
+    elif _is_nonempty_dataset(primary_member_ds := (
         scene.member_solids
         if _is_nonempty_dataset(scene.member_solids)
         else (scene.member_lines if _is_nonempty_dataset(scene.member_lines) else None)
-    )
-    if primary_member_ds is not None:
+    )):
         is_solid = primary_member_ds is scene.member_solids
         lw = 1.0 if is_solid else float(options.line_width)
         if _has_scalar(primary_member_ds, scalar_name):
+            extra_kwargs: dict[str, Any] = {}
+            if use_arch_style:
+                extra_kwargs["show_edges"] = is_solid and show_edges
+                extra_kwargs["edge_color"] = ARCHITECTURAL_PALETTE["edge_soft"]
             actors["member"] = plotter.add_mesh(
                 primary_member_ds,
                 scalars=scalar_name,
@@ -290,17 +531,20 @@ def populate_plotter(
                 pickable=True,
                 name="member_primary",
                 **surface_kwargs,
+                **extra_kwargs,
             )
         else:
             actors["member"] = plotter.add_mesh(
                 primary_member_ds,
                 color="#334155" if light_bg else "#94a3b8",
                 line_width=lw,
-                show_edges=is_solid,
+                show_edges=(is_solid and show_edges) if use_arch_style else is_solid,
                 edge_color="#64748b" if light_bg else "#334155",
                 pickable=True,
                 name="member_primary",
             )
+        if use_arch_style:
+            _mark_static_mapper(actors["member"])
 
     if _is_nonempty_dataset(scene.diagram_mesh):
         diag_scalar = scalar_name if _has_scalar(scene.diagram_mesh, scalar_name) else ""
@@ -406,15 +650,16 @@ def populate_plotter(
                 name="nodes_cloud",
             )
 
-    if getattr(options, "show_value_labels", True):
-        _add_member_value_labels(plotter, model, scene, options, light_bg=light_bg)
+    if not interactive_lod:
+        if getattr(options, "show_value_labels", True):
+            _add_member_value_labels(plotter, model, scene, options, light_bg=light_bg)
 
-    if (
-        getattr(options, "show_loads", False)
-        and getattr(scene, "load_label_positions", None) is not None
-        and len(getattr(scene, "load_label_texts", ())) > 0
-    ):
-        _add_load_value_labels(plotter, scene, options, light_bg=light_bg)
+        if (
+            getattr(options, "show_loads", False)
+            and getattr(scene, "load_label_positions", None) is not None
+            and len(getattr(scene, "load_label_texts", ())) > 0
+        ):
+            _add_load_value_labels(plotter, scene, options, light_bg=light_bg)
 
     plotter.add_axes()
     if reset_camera:
@@ -452,6 +697,7 @@ def _add_member_value_labels(
         from structai.viewer.diagrams import (
             compute_member_utilization,
             compute_rc_member_rebar_cm2,
+            is_steel_member,
         )
 
         section_map = {s.id: s for s in model.sections}
@@ -467,7 +713,7 @@ def _add_member_value_labels(
             if rc_info is not None:
                 rank = float(rc_info.get("uc", rc_info.get("as_top_cm2", 0.0)))
                 candidates.append((rank, mid, str(rc_info["label"])))
-            else:
+            elif is_steel_member(mem, section_map, material_map):
                 dc = compute_member_utilization(
                     model, mem, case_used, section_map=section_map, material_map=material_map
                 )

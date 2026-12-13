@@ -25,7 +25,12 @@ from structai.usm import (
     gb_steel,
     parse_section,
 )
-from structai.viewer.diagrams import FORCE_UNITS, build_force_diagrams, compute_member_utilization
+from structai.viewer.diagrams import (
+    FORCE_UNITS,
+    build_force_diagrams,
+    compute_member_utilization,
+    is_steel_member,
+)
 from structai.viewer.glyphs import (
     build_loads_glyphs,
     build_local_axes_glyphs,
@@ -33,7 +38,7 @@ from structai.viewer.glyphs import (
     build_supports_glyphs,
 )
 from structai.viewer.scene import build_scene, hermite_deformed_curve
-from structai.viewer.state import DisplayOptions, ForceComponent, ViewerFilter, ViewerMode
+from structai.viewer.state import ColorBy, DisplayOptions, ForceComponent, ViewerFilter, ViewerMode
 
 
 def _make_two_story_frame() -> UsmModel:
@@ -229,8 +234,8 @@ def test_build_scene_all_five_modes() -> None:
     assert res_model.scalar_title == "Section Role"
     assert res_model.scalar_title.isascii()
     assert res_model.member_lines is not None and res_model.member_lines.n_cells == 16
-    assert res_model.member_solids is not None and res_model.member_solids.n_cells == 16 * 6
-    assert res_model.area_surface is not None and res_model.area_surface.n_cells == 2
+    assert res_model.member_solids is not None and res_model.member_solids.n_cells == 8 * 6 + 8 * 18
+    assert res_model.area_surface is not None and res_model.area_surface.n_cells == 2 * 6
     assert res_model.nodes_cloud is not None and res_model.nodes_cloud.n_points == 12
     assert res_model.supports_glyphs is not None and "node_index" in res_model.supports_glyphs.cell_data
     assert res_model.loads_glyphs is not None and "load_mag" in res_model.loads_glyphs.cell_data
@@ -275,12 +280,32 @@ def test_build_scene_all_five_modes() -> None:
     assert res_modal_3.member_lines is not None and "mode_amp" in res_modal_3.member_lines.point_data
 
     # 5. UTILIZATION mode: default single-line and opt-in extruded sections
+    # Concrete members do not run steel stress-ratio (D/C) checks; steel beams do.
     res_util = build_scene(model, DisplayOptions(mode=ViewerMode.UTILIZATION, case_name="WIND_X"))
     assert res_util.scalar_title == "D/C Ratio"
     assert res_util.scalar_title.isascii()
     assert res_util.member_solids is None
     assert res_util.member_lines is not None and "dc_ratio" in res_util.member_lines.cell_data
-    assert compute_member_utilization(model, model.members[0], "WIND_X") > 0.0
+    col_member = next(m for m in model.members if m.role == "column")
+    steel_beam = next(m for m in model.members if m.role == "beam")
+    assert compute_member_utilization(model, col_member, "WIND_X") == 0.0
+    assert compute_member_utilization(model, steel_beam, "WIND_X") > 0.0
+
+    sec_map = {s.id: s for s in model.sections}
+    mat_map = {m.id: m for m in model.materials}
+    assert is_steel_member(col_member, sec_map, mat_map) is False
+    assert is_steel_member(steel_beam, sec_map, mat_map) is True
+    dc_arr = res_util.member_lines.cell_data["dc_ratio"]
+    col_idx = res_util.member_ids_rendered.index(col_member.id)
+    beam_idx = res_util.member_ids_rendered.index(steel_beam.id)
+    assert np.isnan(dc_arr[col_idx])
+    assert np.isfinite(dc_arr[beam_idx]) and dc_arr[beam_idx] > 0.0
+
+    res_dc_band = build_scene(
+        model,
+        DisplayOptions(mode=ViewerMode.MODEL, color_by=ColorBy.DC_BAND, case_name="WIND_X"),
+    )
+    assert any("混凝土" in lbl for lbl, _ in res_dc_band.categorical_entries)
 
     res_util_extruded = build_scene(
         model,

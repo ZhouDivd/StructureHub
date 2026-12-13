@@ -53,6 +53,11 @@ from structai.viewer.viewport_hud import (
 from structai.viewer.workbench import ManualOpsPanel
 
 _RAIL_PAGE_ORDER: tuple[str, ...] = ("pipeline", "filter", "edit", "vtu", "solve", "style")
+_ARCH_DISPLAY_TOGGLES: tuple[tuple[str, str], ...] = (
+    ("enable_ssao", "环境光遮蔽 (SSAO)"),
+    ("show_member_edges", "显示构件轮廓线"),
+    ("extrude_areas", "楼板/墙实体厚度"),
+)
 
 
 class MenusDocksMixin:
@@ -184,7 +189,7 @@ class MenusDocksMixin:
 
         view_menu.addSeparator()
 
-        for attr, label in _TOGGLE_SPECS:
+        for attr, label in (*_TOGGLE_SPECS, *_ARCH_DISPLAY_TOGGLES):
             act = QAction(label, self)
             act.setCheckable(True)
             act.setChecked(bool(getattr(self._options, attr)))
@@ -407,6 +412,7 @@ class MenusDocksMixin:
         self.viewport_hud = ViewportHudBar(container)
         self.mode_combo = self.viewport_hud.mode_combo
         self.color_by_combo = self.viewport_hud.color_by_combo
+        self.visual_style_combo = self.viewport_hud.visual_style_combo
         self.case_combo = self.viewport_hud.case_combo
         self.component_label = self.viewport_hud.component_label
         self.component_combo = self.viewport_hud.component_combo
@@ -421,6 +427,7 @@ class MenusDocksMixin:
 
         self.mode_combo.currentIndexChanged.connect(self._on_mode_combo_changed)
         self.color_by_combo.currentIndexChanged.connect(self._on_color_by_combo_changed)
+        self.visual_style_combo.currentIndexChanged.connect(self._on_visual_style_combo_changed)
         self.case_combo.currentIndexChanged.connect(self._on_case_combo_changed)
         self.component_combo.currentIndexChanged.connect(self._on_component_combo_changed)
         self.auto_scale_check.toggled.connect(self._on_scale_controls_changed)
@@ -438,7 +445,7 @@ class MenusDocksMixin:
             btn = self.viewport_hud.camera_buttons[key]
             btn.clicked.connect(lambda _checked=False, p=preset: self.set_camera(p))
 
-        for attr, _label in _TOGGLE_SPECS:
+        for attr, _label in (*_TOGGLE_SPECS, *_ARCH_DISPLAY_TOGGLES):
             act = self.toggle_actions.get(attr)
             if act is not None:
                 self.viewport_hud.display_menu.addAction(act)
