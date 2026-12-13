@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import numpy as np
 import pyvista as pv
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtWidgets import QApplication, QFrame
+from PySide6.QtWidgets import QApplication, QFrame, QMenu, QWidget
 
+from structai.usm.naming import area_section_label
 from structai.viewer.state import (
     CameraPreset,
     PickEvent,
@@ -29,6 +31,31 @@ def _infer_actor_kind(actor_name: str) -> str:
     return actor_name
 
 
+def _point_in_polygon_2d(px: float, py: float, poly: list[tuple[float, float]]) -> bool:
+    """Ray-casting 2D point-in-polygon test."""
+    n = len(poly)
+    if n < 3:
+        return False
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if (yi > py) != (yj > py):
+            denom = yj - yi
+            if abs(denom) > 1e-12:
+                x_hit = xi + (py - yi) * (xj - xi) / denom
+                if px < x_hit:
+                    inside = not inside
+        j = i
+    return inside
+
+
+def _role_str(val: Any) -> str:
+    raw = getattr(val, "value", val)
+    return str(raw or "").strip().lower()
+
+
 def _import_optional(module_name: str) -> Any | None:
     try:
         return __import__(module_name, fromlist=["*"])
@@ -38,6 +65,23 @@ def _import_optional(module_name: str) -> Any | None:
 
 class ViewportInteractionMixin:
     """CAD/ETABS mouse handling, picking, box select, multi-select highlights, and view presets."""
+
+    _VALID_PICK_MASKS = frozenset(
+        {"all", "node", "member", "area", "column", "beam", "brace", "truss", "slab", "wall"}
+    )
+    _point_in_polygon_2d = staticmethod(_point_in_polygon_2d)
+
+    def set_pick_mask(self, mask: str) -> None:
+        """Set active viewport pick/box-select mask filter."""
+        normalized = str(mask or "").strip().lower()
+        resolved = normalized if normalized in self._VALID_PICK_MASKS else "all"
+        self._pick_mask = resolved
+        if hasattr(self, "log_message"):
+            self.log_message(f"Pick mask set to '{resolved}'.")
+
+    def get_pick_mask(self) -> str:
+        """Return active viewport pick/box-select mask filter."""
+        return str(getattr(self, "_pick_mask", "all")).lower()
 
     # ------------------------------------------------------------------
     # Camera / Split Viewport / Plan & Elevation Cuts
@@ -92,6 +136,9 @@ class ViewportInteractionMixin:
             self.plotter.render()
         except Exception:
             pass
+        self._active_story_name = story_name
+        if hasattr(self, "viewport_hud"):
+            self.viewport_hud.set_active_story(story_name)
         if hasattr(self, "pipeline_panel"):
             self.pipeline_panel.set_slice_status(f"{story_name} 平面")
         self.log_message(f"Plan view: {story_name} (Z={z_elev:.2f} ± {tol:.2f} m).")
@@ -133,6 +180,9 @@ class ViewportInteractionMixin:
             self.plotter.render()
         except Exception:
             pass
+        self._active_story_name = None
+        if hasattr(self, "viewport_hud"):
+            self.viewport_hud.set_active_story(None)
         if hasattr(self, "pipeline_panel"):
             self.pipeline_panel.set_slice_status(f"{axis}={coord:.1f}m 立面")
         self.log_message(f"Elevation view: {axis}={coord:.2f} ± {tol:.2f} m.")
@@ -148,6 +198,9 @@ class ViewportInteractionMixin:
         except Exception:
             pass
         self.refresh_scene(reset_camera=True)
+        self._active_story_name = None
+        if hasattr(self, "viewport_hud"):
+            self.viewport_hud.set_active_story(None)
         if hasattr(self, "pipeline_panel"):
             self.pipeline_panel.set_slice_status("全模型 3D")
         self.log_message("Restored full 3D ISO view.")
@@ -196,18 +249,32 @@ class ViewportInteractionMixin:
         etype = event.type()
         pos = event.position()
 
-        # Right button -> Rotate 3D viewport
+        # Right button -> Rotate 3D viewport (or context menu on click without drag)
         if etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.RightButton:
             self._right_rotating = True
+            self._right_press_pos = pos
+            self._right_moved = False
             self._forward_vtk_rotate_event(widget, event, "press")
             return True
-        if etype == QEvent.Type.MouseMove and self._right_rotating:
+        if etype == QEvent.Type.MouseMove and getattr(self, "_right_rotating", False):
+            press = getattr(self, "_right_press_pos", None)
+            if press is not None and math.hypot(pos.x() - press.x(), pos.y() - press.y()) > 4.0:
+                self._right_moved = True
             self._forward_vtk_rotate_event(widget, event, "move")
             return True
         if etype == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.RightButton:
-            if self._right_rotating:
+            if getattr(self, "_right_rotating", False):
                 self._right_rotating = False
                 self._forward_vtk_rotate_event(widget, event, "release")
+                if (
+                    not getattr(self, "_right_moved", False)
+                    and not getattr(self, "_headless", False)
+                ):
+                    self._show_viewport_context_menu(
+                        event.globalPosition().toPoint(),
+                        widget,
+                        pos,
+                    )
                 return True
             return False
 
@@ -387,29 +454,70 @@ class ViewportInteractionMixin:
         def _in_rect(pt: tuple[float, float, float]) -> bool:
             return xmin <= pt[0] <= xmax and ymin <= pt[1] <= ymax and 0.0 <= pt[2] <= 1.0
 
+        mask = str(getattr(self, "_pick_mask", "all")).lower()
         hits: list[tuple[str, str]] = []
-        if self._options.show_nodes:
+        if mask in {"all", "node"} and getattr(self._options, "show_nodes", False):
             for nid, pt in node_screen.items():
                 if _in_rect(pt):
                     hits.append(("node", nid))
 
-        rendered_mids = set(self._scene.member_ids_rendered)
-        for m in self._model.members:
-            if m.id not in rendered_mids:
-                continue
-            p1 = node_screen.get(m.i_node)
-            p2 = node_screen.get(m.j_node)
-            if p1 is None or p2 is None:
-                continue
-            in1, in2 = _in_rect(p1), _in_rect(p2)
-            if crossing:
-                if in1 or in2 or self._seg_intersects_rect(
-                    p1[0], p1[1], p2[0], p2[1], xmin, ymin, xmax, ymax
-                ):
-                    hits.append(("member", m.id))
-            else:
-                if in1 and in2:
-                    hits.append(("member", m.id))
+        if mask in {"all", "member", "column", "beam", "brace", "truss"}:
+            rendered_mids = set(getattr(self._scene, "member_ids_rendered", ()))
+            for m in self._model.members:
+                if m.id not in rendered_mids:
+                    continue
+                if mask in {"column", "beam", "brace", "truss"}:
+                    if _role_str(getattr(m, "role", "")) != mask:
+                        continue
+                p1 = node_screen.get(m.i_node)
+                p2 = node_screen.get(m.j_node)
+                if p1 is None or p2 is None:
+                    continue
+                in1, in2 = _in_rect(p1), _in_rect(p2)
+                if crossing:
+                    if in1 or in2 or self._seg_intersects_rect(
+                        p1[0], p1[1], p2[0], p2[1], xmin, ymin, xmax, ymax
+                    ):
+                        hits.append(("member", m.id))
+                else:
+                    if in1 and in2:
+                        hits.append(("member", m.id))
+
+        if mask in {"all", "area", "slab", "wall"}:
+            rendered_aids = set(getattr(self._scene, "area_ids_rendered", ()))
+            cx, cy = 0.5 * (xmin + xmax), 0.5 * (ymin + ymax)
+            for a in self._model.areas:
+                if a.id not in rendered_aids:
+                    continue
+                atype = _role_str(getattr(a, "type", "slab")) or "slab"
+                if mask in {"slab", "wall"} and atype != mask:
+                    continue
+                poly = [node_screen[nid] for nid in a.node_ids if nid in node_screen]
+                if len(poly) < 3:
+                    continue
+                if crossing:
+                    poly_2d = [(p[0], p[1]) for p in poly]
+                    n_pts = len(poly)
+                    edge_hit = any(
+                        self._seg_intersects_rect(
+                            poly[k][0],
+                            poly[k][1],
+                            poly[(k + 1) % n_pts][0],
+                            poly[(k + 1) % n_pts][1],
+                            xmin,
+                            ymin,
+                            xmax,
+                            ymax,
+                        )
+                        for k in range(n_pts)
+                    )
+                    if any(_in_rect(p) for p in poly) or edge_hit or _point_in_polygon_2d(
+                        cx, cy, poly_2d
+                    ):
+                        hits.append(("area", a.id))
+                else:
+                    if all(_in_rect(p) for p in poly):
+                        hits.append(("area", a.id))
 
         if hits:
             result = self.set_selection(hits, append=multi)
@@ -468,14 +576,59 @@ class ViewportInteractionMixin:
             hit_z = float(renderer.GetDisplayPoint()[2])
             return kind, int(idx), world_pt, hit_z
 
-        cell_hit = _try_pick_cell(("member_primary", "diagram_mesh"), tolerance=0.012)
-        if cell_hit is None:
-            cell_hit = _try_pick_cell(("area_surface",), tolerance=0.008)
+        mask = str(getattr(self, "_pick_mask", "all")).lower()
+        allow_node = mask in {"all", "node"}
+        allow_member = mask in {"all", "member", "column", "beam", "brace", "truss"}
+        allow_area = mask in {"all", "area", "slab", "wall"}
 
-        # Screen-pixel node pick: works both when show_nodes=True (11px) and default show_nodes=False (8.5px near joints/supports)
+        cell_hit: tuple[str, int, tuple[float, float, float], float] | None = None
+        if allow_member:
+            cand = _try_pick_cell(("member_primary", "diagram_mesh"), tolerance=0.012)
+            if cand is not None:
+                if mask in {"column", "beam", "brace", "truss"}:
+                    evt_chk = picking_mod.resolve_pick_from_cell(
+                        self._model,
+                        self._scene,
+                        cand[0],
+                        cand[1],
+                        world_point=cand[2],
+                        case_name=self._options.case_name,
+                    )
+                    mem = next(
+                        (m for m in self._model.members if m.id == evt_chk.object_id),
+                        None,
+                    )
+                    if mem is not None and _role_str(getattr(mem, "role", "")) == mask:
+                        cell_hit = cand
+                else:
+                    cell_hit = cand
+        if cell_hit is None and allow_area:
+            cand = _try_pick_cell(("area_surface",), tolerance=0.008)
+            if cand is not None:
+                if mask in {"slab", "wall"}:
+                    evt_chk = picking_mod.resolve_pick_from_cell(
+                        self._model,
+                        self._scene,
+                        cand[0],
+                        cand[1],
+                        world_point=cand[2],
+                        case_name=self._options.case_name,
+                    )
+                    area = next(
+                        (a for a in self._model.areas if a.id == evt_chk.object_id),
+                        None,
+                    )
+                    atype = (_role_str(getattr(area, "type", "slab")) or "slab") if area else ""
+                    if area is not None and atype == mask:
+                        cell_hit = cand
+                else:
+                    cell_hit = cand
+
+        # Screen-pixel node pick: works with show_nodes=True (11.5px) or False (8.5px)
         show_nodes = bool(getattr(self._options, "show_nodes", False))
         interactor_w = getattr(self.plotter, "interactor", None)
-        dpr = float(interactor_w.devicePixelRatioF()) if interactor_w is not None and hasattr(interactor_w, "devicePixelRatioF") else 1.0
+        has_dpr = interactor_w is not None and hasattr(interactor_w, "devicePixelRatioF")
+        dpr = float(interactor_w.devicePixelRatioF()) if has_dpr else 1.0
         node_px_tol = (11.5 if show_nodes else 8.5) * max(1.0, dpr)
 
         best_node_idx: int | None = None
@@ -483,30 +636,31 @@ class ViewportInteractionMixin:
         best_node_xyz: tuple[float, float, float] | None = None
         best_node_z = 1.0
 
-        node_ids_rendered = self._scene.node_ids_rendered
-        node_map = {n.id: n for n in self._model.nodes}
-        for idx, nid in enumerate(node_ids_rendered):
-            node = node_map.get(nid)
-            if node is None:
-                continue
-            nx, ny, nz = float(node.xyz[0]), float(node.xyz[1]), float(node.xyz[2])
-            renderer.SetWorldPoint(nx, ny, nz, 1.0)
-            renderer.WorldToDisplay()
-            dp = renderer.GetDisplayPoint()
-            sx, sy, sz = float(dp[0]), float(dp[1]), float(dp[2])
-            if not (0.0 <= sz <= 1.0):
-                continue
-            dist = float(np.hypot(sx - float(x), sy - float(y)))
-            if dist <= best_node_dist:
-                if (
-                    best_node_idx is None
-                    or dist < best_node_dist - 1.5
-                    or sz < best_node_z
-                ):
-                    best_node_idx = idx
-                    best_node_dist = dist
-                    best_node_xyz = (nx, ny, nz)
-                    best_node_z = sz
+        if allow_node:
+            node_ids_rendered = self._scene.node_ids_rendered
+            node_map = {n.id: n for n in self._model.nodes}
+            for idx, nid in enumerate(node_ids_rendered):
+                node = node_map.get(nid)
+                if node is None:
+                    continue
+                nx, ny, nz = float(node.xyz[0]), float(node.xyz[1]), float(node.xyz[2])
+                renderer.SetWorldPoint(nx, ny, nz, 1.0)
+                renderer.WorldToDisplay()
+                dp = renderer.GetDisplayPoint()
+                sx, sy, sz = float(dp[0]), float(dp[1]), float(dp[2])
+                if not (0.0 <= sz <= 1.0):
+                    continue
+                dist = float(np.hypot(sx - float(x), sy - float(y)))
+                if dist <= best_node_dist:
+                    if (
+                        best_node_idx is None
+                        or dist < best_node_dist - 1.5
+                        or sz < best_node_z
+                    ):
+                        best_node_idx = idx
+                        best_node_dist = dist
+                        best_node_xyz = (nx, ny, nz)
+                        best_node_z = sz
 
         use_node = False
         if best_node_idx is not None and best_node_xyz is not None:
@@ -596,6 +750,262 @@ class ViewportInteractionMixin:
         except Exception:
             pass
         self.statusBar().showMessage("已清空选择 / Selection cleared")
+        if hasattr(self, "_sync_selection_filter_bar"):
+            self._sync_selection_filter_bar()
+
+    def get_selection_breakdown(self) -> dict[str, Any]:
+        """Return role counts and section breakdown for currently selected objects."""
+        sel = list(getattr(self, "_selected_objects", []) or [])
+        counts: dict[str, int] = {
+            "column": 0,
+            "beam": 0,
+            "brace": 0,
+            "slab": 0,
+            "wall": 0,
+            "node": 0,
+            "other": 0,
+        }
+        sections: dict[str, int] = {}
+        model = getattr(self, "_model", None)
+        member_map = {m.id: m for m in model.members} if model is not None else {}
+        area_map = {a.id: a for a in model.areas} if model is not None else {}
+
+        for otype, oid in sel:
+            if otype == "node":
+                counts["node"] += 1
+            elif otype == "member":
+                mem = member_map.get(oid)
+                if mem is not None:
+                    role = _role_str(getattr(mem, "role", ""))
+                    bucket = role if role in {"column", "beam", "brace"} else "other"
+                    counts[bucket] += 1
+                    sec = str(getattr(mem, "section_id", "") or "").strip()
+                    if sec:
+                        sections[sec] = sections.get(sec, 0) + 1
+                else:
+                    counts["other"] += 1
+            elif otype == "area":
+                area = area_map.get(oid)
+                if area is not None:
+                    atype = _role_str(getattr(area, "type", "slab")) or "slab"
+                    bucket = atype if atype in {"slab", "wall"} else "other"
+                    counts[bucket] += 1
+                    sec = area_section_label(area)
+                    if sec:
+                        sections[sec] = sections.get(sec, 0) + 1
+                else:
+                    counts["other"] += 1
+            else:
+                counts["other"] += 1
+
+        return {"total": len(sel), "counts": counts, "sections": sections}
+
+    def filter_selection(
+        self,
+        *,
+        roles: set[str] | None = None,
+        section_id: str | None = None,
+    ) -> list[tuple[str, str]]:
+        """Narrow current selection by role bucket(s) and/or section label."""
+        sel = list(getattr(self, "_selected_objects", []) or [])
+        norm_roles = {str(r).strip().lower() for r in roles if str(r).strip()} if roles is not None else None
+        target_sec = section_id.strip() if section_id is not None else None
+
+        model = getattr(self, "_model", None)
+        member_map = {m.id: m for m in model.members} if model is not None else {}
+        area_map = {a.id: a for a in model.areas} if model is not None else {}
+
+        filtered: list[tuple[str, str]] = []
+        for otype, oid in sel:
+            raw_role = ""
+            item_role = "other"
+            item_sec = ""
+            if otype == "node":
+                item_role = "node"
+            elif otype == "member":
+                mem = member_map.get(oid)
+                if mem is not None:
+                    raw_role = _role_str(getattr(mem, "role", ""))
+                    item_role = raw_role if raw_role in {"column", "beam", "brace"} else "other"
+                    item_sec = str(getattr(mem, "section_id", "") or "").strip()
+            elif otype == "area":
+                area = area_map.get(oid)
+                if area is not None:
+                    atype = _role_str(getattr(area, "type", "slab")) or "slab"
+                    raw_role = atype
+                    item_role = atype if atype in {"slab", "wall"} else "other"
+                    item_sec = area_section_label(area)
+
+            if norm_roles is not None and item_role not in norm_roles and raw_role not in norm_roles:
+                continue
+            if target_sec and item_sec != target_sec:
+                continue
+            filtered.append((otype, oid))
+
+        return self.set_selection(filtered, append=False)
+
+    def select_same_section(self) -> list[tuple[str, str]]:
+        """Select all members and areas sharing section ID(s) with the current selection."""
+        model = getattr(self, "_model", None)
+        sel = list(getattr(self, "_selected_objects", []) or [])
+        if model is None or not sel:
+            if hasattr(self, "log_message"):
+                self.log_message("请先选中构件后再按同截面全选。")
+            return []
+
+        member_map = {m.id: m for m in model.members}
+        area_map = {a.id: a for a in model.areas}
+        target_secs: set[str] = set()
+        for otype, oid in sel:
+            if otype == "member":
+                mem = member_map.get(oid)
+                if mem is not None:
+                    sec = str(getattr(mem, "section_id", "") or "").strip()
+                    if sec:
+                        target_secs.add(sec)
+            elif otype == "area":
+                area = area_map.get(oid)
+                if area is not None:
+                    sec = area_section_label(area)
+                    if sec:
+                        target_secs.add(sec)
+
+        if not target_secs:
+            if hasattr(self, "log_message"):
+                self.log_message("请先选中构件后再按同截面全选。")
+            return []
+
+        matches: list[tuple[str, str]] = []
+        for m in model.members:
+            if str(getattr(m, "section_id", "") or "").strip() in target_secs:
+                matches.append(("member", m.id))
+        for a in model.areas:
+            if area_section_label(a) in target_secs:
+                matches.append(("area", a.id))
+
+        result = self.set_selection(matches, append=False) if matches else []
+        if hasattr(self, "log_message"):
+            secs_txt = ", ".join(sorted(target_secs))
+            self.log_message(f"按同截面全选：共选中 {len(result)} 个构件 ({secs_txt})。")
+        return result
+
+    def _open_edit_section_drawer(self) -> None:
+        if hasattr(self, "activity_rail") and hasattr(self.activity_rail, "set_active_page"):
+            self.activity_rail.set_active_page("edit", True)
+        if hasattr(self, "_on_rail_page_toggled"):
+            self._on_rail_page_toggled("edit", True)
+
+    def _show_viewport_context_menu(
+        self,
+        global_pos: Any,
+        widget: Any = None,
+        local_pos: Any = None,
+    ) -> QMenu | None:
+        """Build and optionally execute the 3D viewport right-click context menu."""
+        target_w = (
+            widget
+            if widget is not None
+            else getattr(getattr(self, "plotter", None), "interactor", None)
+        )
+        if (
+            not getattr(self, "_selected_objects", [])
+            and local_pos is not None
+            and target_w is not None
+            and not getattr(self, "_headless", False)
+        ):
+            try:
+                dpr = float(target_w.devicePixelRatioF()) if hasattr(target_w, "devicePixelRatioF") else 1.0
+                h_qt = float(target_w.height()) if hasattr(target_w, "height") else 0.0
+                lx = float(local_pos.x()) if hasattr(local_pos, "x") else float(local_pos[0])
+                ly = float(local_pos.y()) if hasattr(local_pos, "y") else float(local_pos[1])
+                self._pick_at_display_pos(lx * dpr, (h_qt - ly) * dpr, multi=False)
+            except Exception:
+                pass
+
+        parent_w = self if isinstance(self, QWidget) else None
+        menu = QMenu(parent_w)
+        sel = list(getattr(self, "_selected_objects", []) or [])
+
+        if sel:
+            mids = [oid for otype, oid in sel if otype == "member"]
+            aids = [oid for otype, oid in sel if otype == "area"]
+            has_area = bool(aids)
+            has_member = bool(mids)
+            has_node_or_member = any(otype in ("node", "member") for otype, _ in sel)
+
+            if hasattr(self, "isolate_selected"):
+                act_iso = menu.addAction("隔离选中 (Isolate)")
+                act_iso.triggered.connect(lambda _checked=False: self.isolate_selected())
+            if hasattr(self, "hide_selected"):
+                act_hide = menu.addAction("隐藏选中 (Hide)")
+                act_hide.triggered.connect(lambda _checked=False: self.hide_selected())
+            act_same = menu.addAction("选中同截面构件")
+            act_same.triggered.connect(lambda _checked=False: self.select_same_section())
+            act_edit = menu.addAction("替换截面 / 指派...")
+            act_edit.triggered.connect(lambda _checked=False: self._open_edit_section_drawer())
+
+            if hasattr(self, "_on_tree_assign_load_requested"):
+                act_load = menu.addAction("施加荷载 (面/线/节点)...")
+                load_kind = "area" if has_area else "member"
+                act_load.triggered.connect(
+                    lambda _checked=False, k=load_kind, m=mids, a=aids: (
+                        self._on_tree_assign_load_requested(k, m, a)
+                    )
+                )
+
+            menu.addSeparator()
+
+            if has_member and hasattr(self, "show_member_force_dialog"):
+                act_force = menu.addAction("查看内力图 (M/V/P)...")
+                act_force.triggered.connect(lambda _checked=False: self.show_member_force_dialog())
+
+            model = getattr(self, "_model", None)
+            mid_set = set(mids)
+            has_column = bool(
+                model is not None
+                and mid_set
+                and any(
+                    m.id in mid_set and _role_str(getattr(m, "role", "")) == "column"
+                    for m in model.members
+                )
+            )
+            if has_column and hasattr(self, "show_column_pmm_dialog"):
+                act_pmm = menu.addAction("查看柱 PMM 曲线...")
+                act_pmm.triggered.connect(lambda _checked=False: self.show_column_pmm_dialog())
+
+            if has_node_or_member and hasattr(self, "_on_handoff_clicked"):
+                act_handoff = menu.addAction("送 Abaqus 算细部节点...")
+                act_handoff.triggered.connect(lambda _checked=False: self._on_handoff_clicked())
+
+            menu.addSeparator()
+
+        if hasattr(self, "show_all_objects"):
+            act_all = menu.addAction("显示全部构件")
+            act_all.triggered.connect(lambda _checked=False: self.show_all_objects())
+
+        opts = getattr(self, "_options", None)
+        act_loads = menu.addAction("显示荷载箭头与数值")
+        act_loads.setCheckable(True)
+        act_loads.setChecked(bool(getattr(opts, "show_loads", False)))
+
+        def _toggle_show_loads(_checked: bool = False) -> None:
+            toggles = getattr(self, "toggle_actions", {}) or {}
+            if "show_loads" in toggles:
+                toggles["show_loads"].trigger()
+            elif opts is not None:
+                opts.show_loads = not bool(getattr(opts, "show_loads", False))
+                if hasattr(self, "refresh_scene"):
+                    self.refresh_scene()
+
+        act_loads.triggered.connect(_toggle_show_loads)
+
+        if hasattr(self, "reset_3d_view"):
+            act_reset = menu.addAction("恢复 3D 全楼视图")
+            act_reset.triggered.connect(lambda _checked=False: self.reset_3d_view())
+
+        if not getattr(self, "_headless", False) and global_pos is not None:
+            menu.exec(global_pos)
+        return menu
 
     def set_selection(
         self,
@@ -653,6 +1063,8 @@ class ViewportInteractionMixin:
             self.statusBar().showMessage(summary)
 
         self._render_selection_highlights()
+        if hasattr(self, "_sync_selection_filter_bar"):
+            self._sync_selection_filter_bar()
         return list(self._selected_objects)
 
     def _build_highlight_mesh_for(

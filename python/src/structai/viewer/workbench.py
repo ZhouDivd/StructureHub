@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QSize, Qt, QThread, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -20,8 +20,10 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -32,6 +34,36 @@ from PySide6.QtWidgets import (
 from structai.usm import UsmModel
 from structai.viewer.editor import RELEASE_PRESETS, RESTRAINT_PRESETS, Dof6
 from structai.viewer.themes import get_theme_tokens
+
+
+class _CompactDoubleSpinBox(QDoubleSpinBox):
+    """QDoubleSpinBox that shrinks cleanly inside narrow side drawers."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMinimumWidth(0)
+        sp = self.sizePolicy()
+        sp.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+        self.setSizePolicy(sp)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        sh = super().minimumSizeHint()
+        return QSize(min(sh.width(), 44), sh.height())
+
+
+class _CompactSpinBox(QSpinBox):
+    """QSpinBox that shrinks cleanly inside narrow side drawers."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMinimumWidth(0)
+        sp = self.sizePolicy()
+        sp.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+        self.setSizePolicy(sp)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        sh = super().minimumSizeHint()
+        return QSize(min(sh.width(), 44), sh.height())
 
 
 class BackgroundTaskWorker(QThread):
@@ -163,12 +195,27 @@ class ManualOpsPanel(QWidget):
         """Prevent inner combos/spins/buttons from forcing horizontal overflow inside the side drawer."""
         for combo in page.findChildren(QComboBox):
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            combo.setMinimumContentsLength(8)
+            combo.setMinimumContentsLength(6)
             combo.setMinimumWidth(0)
-        for cls in (QPushButton, QDoubleSpinBox, QSpinBox, QLineEdit):
+            sp = combo.sizePolicy()
+            sp.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+            combo.setSizePolicy(sp)
+        for cls in (QDoubleSpinBox, QSpinBox, QLineEdit):
             for widget in page.findChildren(cls):
-                if widget.objectName() != "sectionHeaderBtn":
-                    widget.setMinimumWidth(0)
+                widget.setMinimumWidth(0)
+                sp = widget.sizePolicy()
+                sp.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+                widget.setSizePolicy(sp)
+        for btn in page.findChildren(QPushButton):
+            if btn.objectName() != "sectionHeaderBtn":
+                btn.setMinimumWidth(0)
+                sp = btn.sizePolicy()
+                if sp.horizontalPolicy() == QSizePolicy.Policy.Minimum:
+                    sp.setHorizontalPolicy(QSizePolicy.Policy.Preferred)
+                    btn.setSizePolicy(sp)
+            btn.updateGeometry()
+        for form in page.findChildren(QFormLayout):
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
     # ------------------------------------------------------------------
     # Tab 1: Manual Edit (Accordion Sections + Sticky Action Bar)
@@ -186,7 +233,7 @@ class ManualOpsPanel(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         panel = QWidget(scroll)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setContentsMargins(2, 2, 6, 2)
         layout.setSpacing(6)
 
         # 1. Selection & Visibility (Expanded by default)
@@ -231,14 +278,15 @@ class ManualOpsPanel(QWidget):
 
         xyz_row = QHBoxLayout()
         xyz_row.setSpacing(4)
-        self.node_x_spin = QDoubleSpinBox(geo_sec)
-        self.node_y_spin = QDoubleSpinBox(geo_sec)
-        self.node_z_spin = QDoubleSpinBox(geo_sec)
+        self.node_x_spin = _CompactDoubleSpinBox(geo_sec)
+        self.node_y_spin = _CompactDoubleSpinBox(geo_sec)
+        self.node_z_spin = _CompactDoubleSpinBox(geo_sec)
         for prefix, sp in (("X:", self.node_x_spin), ("Y:", self.node_y_spin), ("Z:", self.node_z_spin)):
             sp.setRange(-10000.0, 10000.0)
             sp.setDecimals(2)
             sp.setSingleStep(0.5)
             sp.setPrefix(prefix)
+            sp.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
             xyz_row.addWidget(sp, stretch=1)
         geo_layout.addLayout(xyz_row)
 
@@ -270,7 +318,7 @@ class ManualOpsPanel(QWidget):
 
         split_row = QHBoxLayout()
         split_row.setSpacing(4)
-        self.split_segments_spin = QSpinBox(geo_sec)
+        self.split_segments_spin = _CompactSpinBox(geo_sec)
         self.split_segments_spin.setRange(2, 20)
         self.split_segments_spin.setValue(2)
         self.split_segments_spin.setSuffix(" 段")
@@ -380,30 +428,86 @@ class ManualOpsPanel(QWidget):
         rel_acc.body_layout.addWidget(self.apply_release_btn)
         layout.addWidget(rel_acc)
 
-        # 6. Point load (Collapsed by default)
-        load_acc = _CollapsibleSection("节点荷载 (kN)", panel, expanded=False)
+        # 6. Loads (Point / Line / Area, collapsed by default)
+        load_acc = _CollapsibleSection("荷载施加 (节点 / 线 / 面)", panel, expanded=False)
+        self.load_acc = load_acc
         load_form = QFormLayout()
         load_form.setContentsMargins(0, 0, 0, 0)
         load_form.setSpacing(6)
+        self.load_kind_combo = QComboBox(load_acc)
+        self.load_kind_combo.addItem("节点荷载 (kN)", "point")
+        self.load_kind_combo.addItem("梁线荷载 (kN/m)", "line")
+        self.load_kind_combo.addItem("板面荷载 (kPa)", "area")
+
+        self.load_scope_combo = QComboBox(load_acc)
+        for scope_label, scope_key in (
+            ("当前选区 (自动按类型)", "selected"),
+            ("当前楼层全部同类", "current_story"),
+            ("同截面全部构件", "same_section"),
+            ("全模型全部同类", "all_model"),
+        ):
+            self.load_scope_combo.addItem(scope_label, scope_key)
+
         self.load_pattern_combo = QComboBox(load_acc)
         self.load_pattern_combo.setEditable(True)
         for pat in ("DEAD", "LIVE", "WIND_X", "WIND_Y"):
             self.load_pattern_combo.addItem(pat, pat)
 
-        self.fx_spin = QDoubleSpinBox(load_acc)
-        self.fy_spin = QDoubleSpinBox(load_acc)
-        self.fz_spin = QDoubleSpinBox(load_acc)
+        load_form.addRow("荷载类型:", self.load_kind_combo)
+        load_form.addRow("作用范围:", self.load_scope_combo)
+        load_form.addRow("工况:", self.load_pattern_combo)
+        load_acc.body_layout.addLayout(load_form)
+
+        self.load_inputs_stack = QStackedWidget(load_acc)
+
+        # Page 0: Point load (kN)
+        pt_page = QWidget(self.load_inputs_stack)
+        pt_form = QFormLayout(pt_page)
+        pt_form.setContentsMargins(0, 0, 0, 0)
+        pt_form.setSpacing(6)
+        self.fx_spin = _CompactDoubleSpinBox(pt_page)
+        self.fy_spin = _CompactDoubleSpinBox(pt_page)
+        self.fz_spin = _CompactDoubleSpinBox(pt_page)
         for sp in (self.fx_spin, self.fy_spin, self.fz_spin):
             sp.setRange(-100000.0, 100000.0)
             sp.setDecimals(2)
             sp.setSingleStep(5.0)
         self.fz_spin.setValue(-10.0)
+        pt_form.addRow("Fx:", self.fx_spin)
+        pt_form.addRow("Fy:", self.fy_spin)
+        pt_form.addRow("Fz:", self.fz_spin)
+        self.load_inputs_stack.addWidget(pt_page)
 
-        load_form.addRow("工况:", self.load_pattern_combo)
-        load_form.addRow("Fx:", self.fx_spin)
-        load_form.addRow("Fy:", self.fy_spin)
-        load_form.addRow("Fz:", self.fz_spin)
-        load_acc.body_layout.addLayout(load_form)
+        # Page 1: Beam line load (kN/m, gravity downward positive)
+        line_page = QWidget(self.load_inputs_stack)
+        line_form = QFormLayout(line_page)
+        line_form.setContentsMargins(0, 0, 0, 0)
+        line_form.setSpacing(6)
+        self.line_load_spin = _CompactDoubleSpinBox(line_page)
+        self.line_load_spin.setRange(-100000.0, 100000.0)
+        self.line_load_spin.setDecimals(2)
+        self.line_load_spin.setSingleStep(1.0)
+        self.line_load_spin.setValue(5.0)
+        self.line_load_spin.setSuffix(" kN/m")
+        line_form.addRow("线荷载(向下+):", self.line_load_spin)
+        self.load_inputs_stack.addWidget(line_page)
+
+        # Page 2: Slab/area surface load (kPa, gravity downward positive)
+        area_page = QWidget(self.load_inputs_stack)
+        area_form = QFormLayout(area_page)
+        area_form.setContentsMargins(0, 0, 0, 0)
+        area_form.setSpacing(6)
+        self.area_load_spin = _CompactDoubleSpinBox(area_page)
+        self.area_load_spin.setRange(-100000.0, 100000.0)
+        self.area_load_spin.setDecimals(2)
+        self.area_load_spin.setSingleStep(0.5)
+        self.area_load_spin.setValue(2.0)
+        self.area_load_spin.setSuffix(" kPa")
+        area_form.addRow("面荷载(向下+):", self.area_load_spin)
+        self.load_inputs_stack.addWidget(area_page)
+
+        self.load_kind_combo.currentIndexChanged.connect(self.load_inputs_stack.setCurrentIndex)
+        load_acc.body_layout.addWidget(self.load_inputs_stack)
 
         load_btn_row = QHBoxLayout()
         load_btn_row.setSpacing(4)
@@ -447,7 +551,7 @@ class ManualOpsPanel(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         panel = QWidget(scroll)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setContentsMargins(2, 2, 6, 2)
         layout.setSpacing(6)
 
         # 1. Abaqus VTU (Primary, expanded by default)
@@ -613,6 +717,21 @@ class ManualOpsPanel(QWidget):
         layout.setSpacing(6)
 
         wf_sec = _CollapsibleSection("工程分析与报告联动", panel, expanded=True)
+        proj_dir_row = QHBoxLayout()
+        proj_dir_row.setSpacing(4)
+        proj_dir_row.addWidget(QLabel("工程目录:", wf_sec))
+        self.project_dir_edit = QLineEdit(wf_sec)
+        self.project_dir_edit.setReadOnly(True)
+        self.project_dir_edit.setPlaceholderText("默认跟随当前模型目录")
+        self.browse_project_dir_btn = QPushButton("选择...", wf_sec)
+        self.browse_project_dir_btn.setMaximumWidth(56)
+        self.open_project_dir_btn = QPushButton("打开", wf_sec)
+        self.open_project_dir_btn.setMaximumWidth(48)
+        proj_dir_row.addWidget(self.project_dir_edit, stretch=1)
+        proj_dir_row.addWidget(self.browse_project_dir_btn)
+        proj_dir_row.addWidget(self.open_project_dir_btn)
+        wf_sec.body_layout.addLayout(proj_dir_row)
+
         wf_grid = QGridLayout()
         wf_grid.setSpacing(4)
         self.etabs_solve_btn = QPushButton("ETABS 求解", wf_sec)

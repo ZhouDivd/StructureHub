@@ -26,23 +26,26 @@ def register_etabs_tools(
     ) -> dict[str, Any]:
         """Push a USM model into ETABS via ``structai-etabs.exe`` and save an ``.edb`` file."""
         from structai.mcp_server import server as server_mod
+        from structai.project_paths import resolve_solver_subdir
 
         try:
             resolved_usm = server_mod._require_existing_file(usm_path, "USM JSON")
             if edb_path and edb_path.strip():
-                target_edb = Path(edb_path).resolve()
+                final_edb = Path(edb_path).resolve()
             else:
-                stem_ascii = server_mod._sanitize_ascii_stem(
-                    resolved_usm.stem, fallback="etabs_model"
+                final_edb = (
+                    resolve_solver_subdir(
+                        "etabs", model_path=resolved_usm, stem=resolved_usm.stem
+                    )
+                    / f"{resolved_usm.stem}.edb"
                 )
-                target_edb = Path(r"C:\Temp\structai_run") / f"{stem_ascii}.edb"
-            target_edb.parent.mkdir(parents=True, exist_ok=True)
+            final_edb.parent.mkdir(parents=True, exist_ok=True)
 
             summary = server_mod.EtabsCliRunner().push(
-                resolved_usm, target_edb, keep_open=keep_open
+                resolved_usm, final_edb, keep_open=keep_open
             )
             session.active_usm_path = str(resolved_usm)
-            return server_mod.format_ok(summary.model_dump())
+            return server_mod.format_ok(summary.model_dump(), edb_path=str(final_edb))
         except Exception as exc:
             return server_mod._error_payload(exc)
 
@@ -56,6 +59,7 @@ def register_etabs_tools(
     ) -> dict[str, Any]:
         """Run ETABS analysis on a USM model, pull results, and validate the output USM."""
         from structai.mcp_server import server as server_mod
+        from structai.project_paths import resolve_solver_subdir
 
         try:
             resolved_usm = server_mod._require_existing_file(usm_path, "USM JSON")
@@ -65,19 +69,30 @@ def register_etabs_tools(
                 else resolved_usm.with_name(f"{resolved_usm.stem}_results.usm")
             )
             out_usm.parent.mkdir(parents=True, exist_ok=True)
-            target_edb = Path(edb_path).resolve() if edb_path and edb_path.strip() else None
-            if target_edb is not None:
-                target_edb.parent.mkdir(parents=True, exist_ok=True)
+            if edb_path and edb_path.strip():
+                final_edb = Path(edb_path).resolve()
+            else:
+                final_edb = (
+                    resolve_solver_subdir(
+                        "etabs", model_path=resolved_usm, stem=resolved_usm.stem
+                    )
+                    / f"{resolved_usm.stem}.edb"
+                )
+            final_edb.parent.mkdir(parents=True, exist_ok=True)
 
             _model, summary = server_mod.EtabsCliRunner().run(
                 resolved_usm,
                 out_usm,
-                edb_path=target_edb,
+                edb_path=final_edb,
                 keep_open=keep_open,
                 assert_equilibrium=assert_equilibrium,
             )
             session.active_usm_path = str(out_usm)
-            return server_mod.format_ok(summary.model_dump(), output_usm_path=str(out_usm))
+            return server_mod.format_ok(
+                summary.model_dump(),
+                output_usm_path=str(out_usm),
+                edb_path=str(final_edb),
+            )
         except Exception as exc:
             return server_mod._error_payload(exc)
 

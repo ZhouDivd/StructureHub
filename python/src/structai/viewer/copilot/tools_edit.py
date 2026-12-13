@@ -12,6 +12,7 @@ from structai.viewer.copilot.tools import (
     ToolRegistry,
     ToolSpec,
     _require_session,
+    _resolve_area_ids,
     _resolve_member_ids,
     _resolve_node_ids,
 )
@@ -20,7 +21,7 @@ from structai.viewer.editor import RELEASE_PRESETS, RESTRAINT_PRESETS
 
 def _handle_edit_member_section(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
     session = _require_session(host)
-    targets = _resolve_member_ids(host, args)
+    targets = _resolve_member_ids(host, args, allow_filters=False)
     raw_section_id = str(args.get("section_id", "")).strip()
     if not raw_section_id:
         raise ValueError("section_id is required.")
@@ -73,7 +74,7 @@ def _handle_edit_member_releases(host: CopilotHost, args: dict[str, Any]) -> Too
 
 def _handle_edit_member_role(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
     session = _require_session(host)
-    targets = _resolve_member_ids(host, args)
+    targets = _resolve_member_ids(host, args, allow_filters=False)
     role = str(args.get("role", "")).strip()
     if not role:
         raise ValueError("role is required.")
@@ -217,6 +218,61 @@ def _handle_edit_line_loads(host: CopilotHost, args: dict[str, Any]) -> ToolOutc
         ok=True,
         summary=label,
         data={"count": len(targets), "member_ids": targets, "pattern": pattern or "DEAD"},
+        undoable=True,
+    )
+
+
+def _handle_edit_area_loads(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
+    session = _require_session(host)
+    targets = _resolve_area_ids(host, args)
+    action = str(args.get("action", "add")).strip().lower()
+    pattern_raw = args.get("pattern")
+    pattern = str(pattern_raw).strip() if pattern_raw is not None else "DEAD"
+
+    if action == "clear":
+        pat_filter = pattern if (pattern_raw is not None and pattern) else None
+        cleared = sum(session.clear_area_loads(aid, pat_filter) for aid in targets)
+        if cleared > 0:
+            label = f"Clear {cleared} area load(s) on {len(targets)} area(s)"
+            host.notify_model_edited(label)
+        else:
+            label = "No matching area loads to clear."
+        return ToolOutcome(
+            ok=True,
+            summary=label,
+            data={"cleared": cleared, "area_ids": targets},
+            undoable=cleared > 0,
+        )
+
+    if action not in {"add", "replace"}:
+        raise ValueError(
+            f"Unsupported area load action '{action}'. Expected 'add', 'replace', or 'clear'."
+        )
+
+    raw_val = args.get("value")
+    if raw_val is None:
+        raise ValueError("'value' (kN/m^2) is required for add/replace area loads.")
+    value = float(raw_val)
+    direction = str(args.get("direction", "gravity")).strip() or "gravity"
+    replace = action == "replace"
+
+    for aid in targets:
+        session.add_area_load(
+            aid,
+            pattern or "DEAD",
+            direction=direction,
+            value=value,
+            replace_existing=replace,
+        )
+    label = (
+        f"{'Replace' if replace else 'Add'} area load ({pattern or 'DEAD'}={value:.2f} kPa) "
+        f"on {len(targets)} area(s)"
+    )
+    host.notify_model_edited(label)
+    return ToolOutcome(
+        ok=True,
+        summary=label,
+        data={"count": len(targets), "area_ids": targets, "pattern": pattern or "DEAD", "value": value},
         undoable=True,
     )
 
@@ -374,11 +430,18 @@ def register_edit_tools(reg: ToolRegistry) -> None:
     reg.register(
         ToolSpec(
             name="edit_line_loads",
-            description="Add, replace, or clear member LineLoads (kN/m) on specified or selected members.",
+            description=(
+                "Add, replace, or clear member LineLoads (kN/m) on specified, selected, "
+                "or scoped members (by story, role, section_id, or apply_to_all)."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
                     "member_ids": {"type": "array", "items": {"type": "string"}},
+                    "story": {"type": "string"},
+                    "role": {"type": "string"},
+                    "section_id": {"type": "string"},
+                    "apply_to_all": {"type": "boolean"},
                     "pattern": {"type": "string"},
                     "values": {
                         "oneOf": [
@@ -395,6 +458,32 @@ def register_edit_tools(reg: ToolRegistry) -> None:
             },
             risk_level="edit",
             handler=_handle_edit_line_loads,
+        )
+    )
+    reg.register(
+        ToolSpec(
+            name="edit_area_loads",
+            description=(
+                "Add, replace, or clear slab/wall AreaLoads (kN/m^2, gravity downward positive). "
+                "When area_ids are omitted, auto-filters slabs/areas from current selection or "
+                "scopes by story, section_id, area_type, or apply_to_all."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "area_ids": {"type": "array", "items": {"type": "string"}},
+                    "story": {"type": "string"},
+                    "section_id": {"type": "string"},
+                    "apply_to_all": {"type": "boolean"},
+                    "area_type": {"type": "string", "enum": ["slab", "wall", "membrane"]},
+                    "pattern": {"type": "string"},
+                    "value": {"type": "number"},
+                    "direction": {"type": "string"},
+                    "action": {"type": "string", "enum": ["add", "replace", "clear"]},
+                },
+            },
+            risk_level="edit",
+            handler=_handle_edit_area_loads,
         )
     )
     reg.register(

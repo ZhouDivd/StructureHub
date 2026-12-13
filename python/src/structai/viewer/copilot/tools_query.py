@@ -12,6 +12,7 @@ from structai.viewer.copilot.tools import (
     ToolOutcome,
     ToolRegistry,
     ToolSpec,
+    _area_section_label,
     _collect_member_ratios,
     _require_model,
 )
@@ -20,6 +21,8 @@ from structai.viewer.state import (
     extract_member_groups,
     extract_story_elevations,
     has_story_concept,
+    infer_area_story,
+    infer_member_story,
 )
 
 
@@ -513,8 +516,205 @@ def _handle_run_gb_code_check(host: CopilotHost, args: dict[str, Any]) -> ToolOu
     )
 
 
+_ROLE_ALIASES = {
+    "nodes": "node",
+    "members": "member",
+    "areas": "area",
+    "slabs": "slab",
+    "walls": "wall",
+    "membranes": "membrane",
+    "beams": "beam",
+    "columns": "column",
+    "braces": "brace",
+    "trusses": "truss",
+}
+
+
+def _normalize_roles_arg(raw_roles: Any) -> set[str]:
+    items: list[str] = []
+    if isinstance(raw_roles, str) and raw_roles.strip():
+        items = [part.strip().lower() for part in raw_roles.split(",") if part.strip()]
+    elif isinstance(raw_roles, list):
+        items = [str(part).strip().lower() for part in raw_roles if str(part).strip()]
+    return {_ROLE_ALIASES.get(item, item) for item in items}
+
+
+def _handle_select_and_filter_objects(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
+    model = _require_model(host)
+    if bool(args.get("clear", False)):
+        if hasattr(host, "select_objects"):
+            host.select_objects(member_ids=[], area_ids=[], node_ids=[], append=False)
+        return ToolOutcome(
+            ok=True,
+            summary="Cleared current viewer selection.",
+            data={
+                "cleared": True,
+                "member_count": 0,
+                "area_count": 0,
+                "node_count": 0,
+                "total": 0,
+                "member_ids": [],
+                "area_ids": [],
+                "node_ids": [],
+            },
+        )
+
+    within_selection = bool(args.get("within_selection", False))
+    story = str(args.get("story") or "").strip().lower()
+    roles_set = _normalize_roles_arg(args.get("roles"))
+    section_id = str(args.get("section_id") or "").strip().lower()
+    append = bool(args.get("append", False))
+
+    sel_members: set[str] = set()
+    sel_areas: set[str] = set()
+    sel_nodes: set[str] = set()
+    if within_selection:
+        for obj_type, obj_id in host.get_selection():
+            if obj_type == "member" and obj_id:
+                sel_members.add(obj_id)
+            elif obj_type == "area" and obj_id:
+                sel_areas.add(obj_id)
+            elif obj_type == "node" and obj_id:
+                sel_nodes.add(obj_id)
+
+    node_map = {n.id: n for n in model.nodes} if story else {}
+    story_elevs = extract_story_elevations(model) if story else []
+    story_z: float | None = None
+    if story:
+        for s_name, s_elev in story_elevs:
+            if s_name.strip().lower() == story:
+                story_z = float(s_elev)
+                break
+
+    member_ids: list[str] = []
+    for m in model.members:
+        if within_selection and m.id not in sel_members:
+            continue
+        m_role = (m.role or "").strip().lower()
+        if roles_set and "member" not in roles_set and m_role not in roles_set:
+            continue
+        if story and infer_member_story(m, node_map, story_elevs).strip().lower() != story:
+            continue
+        if section_id and (m.section_id or "").strip().lower() != section_id:
+            continue
+        member_ids.append(m.id)
+
+    area_ids: list[str] = []
+    for a in model.areas:
+        if within_selection and a.id not in sel_areas:
+            continue
+        a_type = (a.type or "slab").strip().lower()
+        if roles_set and "area" not in roles_set and a_type not in roles_set:
+            continue
+        if story and infer_area_story(a, node_map, story_elevs).strip().lower() != story:
+            continue
+        if section_id and _area_section_label(a).lower() != section_id:
+            continue
+        area_ids.append(a.id)
+
+    node_ids: list[str] = []
+    if not section_id and (not roles_set or "node" in roles_set):
+        for n in model.nodes:
+            if within_selection and n.id not in sel_nodes:
+                continue
+            if story and (story_z is None or abs(float(n.xyz[2]) - story_z) > 0.2):
+                continue
+            node_ids.append(n.id)
+
+    if hasattr(host, "select_objects"):
+        host.select_objects(
+            member_ids=member_ids,
+            area_ids=area_ids,
+            node_ids=node_ids,
+            append=append,
+        )
+
+    total = len(member_ids) + len(area_ids) + len(node_ids)
+    summary = (
+        f"Selected {total} object(s): "
+        f"{len(member_ids)} member(s), {len(area_ids)} area(s), {len(node_ids)} node(s)."
+    )
+    return ToolOutcome(
+        ok=True,
+        summary=summary,
+        data={
+            "member_count": len(member_ids),
+            "area_count": len(area_ids),
+            "node_count": len(node_ids),
+            "total": total,
+            "member_ids": member_ids[:20],
+            "area_ids": area_ids[:20],
+            "node_ids": node_ids[:20],
+            "append": append,
+            "within_selection": within_selection,
+        },
+    )
+
+
+def _handle_set_story_view_filter(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
+    _require_model(host)
+    reset = bool(args.get("reset", False))
+    plan_story = str(args["plan_story"]).strip() if args.get("plan_story") is not None else None
+    plan_story = plan_story or None
+    elev_raw = args.get("elevation_axis")
+    elevation_axis = str(elev_raw).strip() if elev_raw is not None else None
+    elevation_axis = elevation_axis or None
+    sec_raw = args.get("section_id")
+    section_id = str(sec_raw).strip() if sec_raw is not None else None
+    section_id = section_id or None
+
+    raw_stories = args.get("stories")
+    stories: list[str] | None = None
+    if isinstance(raw_stories, list):
+        stories = [str(s).strip() for s in raw_stories if str(s).strip()]
+    elif isinstance(raw_stories, str) and raw_stories.strip():
+        stories = [s.strip() for s in raw_stories.split(",") if s.strip()]
+
+    raw_roles = args.get("roles")
+    roles: list[str] | None = None
+    if isinstance(raw_roles, list):
+        roles = [str(r).strip() for r in raw_roles if str(r).strip()]
+    elif isinstance(raw_roles, str) and raw_roles.strip():
+        roles = [r.strip() for r in raw_roles.split(",") if r.strip()]
+
+    if hasattr(host, "set_view_filter"):
+        state = host.set_view_filter(
+            stories=stories,
+            roles=roles,
+            section_id=section_id,
+            plan_story=plan_story,
+            elevation_axis=elevation_axis,
+            reset=reset,
+        )
+    else:
+        state = {
+            "stories": stories,
+            "roles": roles,
+            "section_id": section_id,
+            "plan_story": plan_story,
+            "elevation_axis": elevation_axis,
+            "reset": reset,
+        }
+
+    if reset:
+        summary = "Reset story/role view filter."
+    else:
+        parts = [
+            f"plan_story={plan_story}" if plan_story else "",
+            f"elevation_axis={elevation_axis}" if elevation_axis else "",
+            f"stories={stories}" if stories is not None else "",
+            f"roles={roles}" if roles is not None else "",
+            f"section_id={section_id}" if section_id else "",
+        ]
+        detail = ", ".join(p for p in parts if p) or "no changes"
+        summary = f"Updated story/role view filter ({detail})."
+
+    data = state if isinstance(state, dict) else {"state": state}
+    return ToolOutcome(ok=True, summary=summary, data=data)
+
+
 def register_query_tools(reg: ToolRegistry) -> None:
-    """Register the 6 read-only query, viewport, validation, and code-check tools."""
+    """Register the 8 read-only query, selection, filter, and code-check tools."""
     reg.register(
         ToolSpec(
             name="get_model_summary",
@@ -640,6 +840,56 @@ def register_query_tools(reg: ToolRegistry) -> None:
             },
             risk_level="read",
             handler=_handle_run_gb_code_check,
+        )
+    )
+    reg.register(
+        ToolSpec(
+            name="select_and_filter_objects",
+            description=(
+                "Select or filter structural objects (members, areas, nodes) by story, roles "
+                "(e.g. slab/wall/beam/column/brace/node), or section_id, across the full model "
+                "or within the current selection, or clear selection."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "within_selection": {"type": "boolean"},
+                    "story": {"type": "string"},
+                    "roles": {
+                        "oneOf": [
+                            {"type": "string"},
+                            {"type": "array", "items": {"type": "string"}},
+                        ]
+                    },
+                    "section_id": {"type": "string"},
+                    "append": {"type": "boolean"},
+                    "clear": {"type": "boolean"},
+                },
+            },
+            risk_level="read",
+            handler=_handle_select_and_filter_objects,
+        )
+    )
+    reg.register(
+        ToolSpec(
+            name="set_story_view_filter",
+            description=(
+                "Switch plan story, elevation axis, or filter visible 3D objects by stories, "
+                "roles, or section_id (or reset view filters)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "plan_story": {"type": "string"},
+                    "elevation_axis": {"type": "string"},
+                    "stories": {"type": "array", "items": {"type": "string"}},
+                    "roles": {"type": "array", "items": {"type": "string"}},
+                    "section_id": {"type": "string"},
+                    "reset": {"type": "boolean"},
+                },
+            },
+            risk_level="read",
+            handler=_handle_set_story_view_filter,
         )
     )
 

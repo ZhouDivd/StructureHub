@@ -313,7 +313,7 @@ def test_glyph_and_diagram_edge_cases() -> None:
     assert axes_capped is not None and axes_capped.n_cells == 5 * 3
 
     loads_mesh = build_loads_glyphs(model, span=10.0)
-    assert loads_mesh is not None and loads_mesh.n_cells == 3 * 12
+    assert loads_mesh is not None and loads_mesh.n_cells == 5 * 12
 
     dm, do, rng, sc = build_force_diagrams(
         model,

@@ -60,8 +60,13 @@ class StyleActionsMixin:
         hud = getattr(self, "viewport_hud", None)
         if hud is not None:
             hud.reposition_in_host()
-        card = getattr(self, "floating_inspector", None)
         hud_bottom = (hud.y() + hud.height() + 8) if hud is not None else 56
+        sel_bar = getattr(self, "selection_filter_bar", None)
+        if sel_bar is not None:
+            sel_bar.reposition_in_host(max(44, hud_bottom - 2))
+            if not sel_bar.isHidden():
+                hud_bottom = sel_bar.y() + sel_bar.height() + 8
+        card = getattr(self, "floating_inspector", None)
         if card is not None and not card.isHidden():
             host = card.parentWidget()
             if host is not None:

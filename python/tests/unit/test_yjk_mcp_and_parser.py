@@ -19,6 +19,7 @@ from structai.yjk.out_parser import (
 )
 from structai.yjk.runner import (
     YjkRunner,
+    _collect_yjk_solver_diagnostics,
     _is_uiscript_complete,
     build_yjk_headless_script,
 )
@@ -461,6 +462,15 @@ def test_yjk_preprocess_params_dialog_and_mcp_export(tmp_path: Path) -> None:
     assert dlg.modal_count_spin.value() == 12
     assert dlg.tg_spin.value() == pytest.approx(0.35)
     dlg.modal_count_spin.setValue(18)
+    dlg.damping_mode_combo.setCurrentIndex(dlg.damping_mode_combo.findData(32502))
+    dlg.steel_damp_spin.setValue(2.5)
+    dlg.conc_damp_spin.setValue(4.5)
+    dlg.src_damp_spin.setValue(5.5)
+    dlg.eccentricity_check.setChecked(True)
+    dlg.ecc_x_spin.setValue(0.06)
+    dlg.ecc_y_spin.setValue(0.07)
+    dlg.ecc_method_combo.setCurrentIndex(dlg.ecc_method_combo.findData(31802))
+    dlg.auto_unfav_seis_check.setChecked(True)
     idx_c35 = dlg.col_conc_combo.findData("C35")
     assert idx_c35 >= 0
     dlg.col_conc_combo.setCurrentIndex(idx_c35)
@@ -475,6 +485,13 @@ def test_yjk_preprocess_params_dialog_and_mcp_export(tmp_path: Path) -> None:
     dlg.structure_system_combo.setCurrentIndex(dlg.structure_system_combo.findData(10102))
     dlg.dead_gamma_spin.setValue(1.35)
     dlg.soil_m_spin.setValue(15.0)
+    dlg.membrane_type_combo.setCurrentIndex(dlg.membrane_type_combo.findData(65702))
+    dlg.elastic_slab_load_combo.setCurrentIndex(dlg.elastic_slab_load_combo.findData(11802))
+    dlg.rigid_diaphragm_mode_combo.setCurrentIndex(dlg.rigid_diaphragm_mode_combo.findData(2))
+    dlg.p_delta_check.setChecked(True)
+    dlg.portal_frame_2d_check.setChecked(True)
+    dlg.infill_wall_stiff_check.setChecked(True)
+    dlg.stair_stiff_check.setChecked(True)
     collected = dlg.collect_params()
     assert collected.modal_count == 18
     assert collected.col_concrete_grade == "C35"
@@ -483,6 +500,13 @@ def test_yjk_preprocess_params_dialog_and_mcp_export(tmp_path: Path) -> None:
     assert collected.seismic_intensity == 30204
     assert collected.site_class == 30303
     assert collected.dead_gamma == pytest.approx(1.35)
+    assert collected.membrane_element_type == 65702
+    assert collected.elastic_slab_load_method == 11802
+    assert collected.rigid_diaphragm_mode == 2
+    assert collected.consider_p_delta is True
+    assert collected.portal_frame_2d_calc is True
+    assert collected.consider_infill_wall_stiff is True
+    assert collected.consider_stair_stiff is True
     assert collected.soil_m_coeff_mn_m4 == pytest.approx(15.0)
     assert collected.extra_project_paras == {549: "54902"}
     dlg.close()
@@ -511,6 +535,12 @@ def test_yjk_preprocess_params_dialog_and_mcp_export(tmp_path: Path) -> None:
         val_303 = conn.execute("SELECT ParaVal FROM tblProjectPara WHERE ID = 303").fetchone()
         val_308 = conn.execute("SELECT ParaVal FROM tblProjectPara WHERE ID = 308").fetchone()
         val_315 = conn.execute("SELECT ParaVal FROM tblProjectPara WHERE ID = 315").fetchone()
+        val_304 = conn.execute("SELECT ParaVal FROM tblProjectPara WHERE ID = 304").fetchone()
+        val_305 = conn.execute("SELECT ParaVal FROM tblProjectPara WHERE ID = 305").fetchone()
+        val_317 = conn.execute("SELECT ParaVal FROM tblProjectPara WHERE ID = 317").fetchone()
+        val_318 = conn.execute("SELECT ParaVal FROM tblProjectPara WHERE ID = 318").fetchone()
+        val_325 = conn.execute("SELECT ParaVal FROM tblProjectPara WHERE ID = 325").fetchone()
+        val_330 = conn.execute("SELECT ParaVal FROM tblProjectPara WHERE ID = 330").fetchone()
         val_902 = conn.execute("SELECT ParaVal FROM tblProjectPara WHERE ID = 902").fetchone()
         val_1001 = conn.execute("SELECT ParaVal FROM tblProjectPara WHERE ID = 1001").fetchone()
         val_549 = conn.execute("SELECT ParaVal FROM tblProjectPara WHERE ID = 549").fetchone()
@@ -520,7 +550,13 @@ def test_yjk_preprocess_params_dialog_and_mcp_export(tmp_path: Path) -> None:
         assert val_302 is not None and str(val_302[0]) == "30204"
         assert val_303 is not None and str(val_303[0]) == "30303"
         assert val_308 is not None and str(val_308[0]) == "18"
-        assert val_315 is not None and str(val_315[0]) == "1"
+        assert val_315 is not None and str(val_315[0]) == "0"
+        assert val_304 is not None and str(val_304[0]) == "1"
+        assert val_305 is not None and str(val_305[0]) == "0.06"
+        assert val_317 is not None and str(val_317[0]) == "1"
+        assert val_318 is not None and str(val_318[0]) == "31802"
+        assert val_325 is not None and str(val_325[0]) == "32502"
+        assert val_330 is not None and isinstance(val_330[0], (bytes, bytearray)) and len(val_330[0]) == 16
         assert val_902 is not None and str(val_902[0]) == "1.35"
         assert val_1001 is not None and str(val_1001[0]) == "15"
         assert val_549 is not None and str(val_549[0]) == "54902"
@@ -546,3 +582,33 @@ def test_yjk_preprocess_params_dialog_and_mcp_export(tmp_path: Path) -> None:
         assert viewer._yjk_preprocess_params.modal_count == 24
     finally:
         viewer.close()
+
+
+def test_collect_yjk_solver_diagnostics_parses_fea_err_and_check_out(tmp_path: Path) -> None:
+    work_dir = tmp_path / "proj"
+    design_dir = work_dir / "设计结果"
+    design_dir.mkdir(parents=True, exist_ok=True)
+    ui_log = tmp_path / "uiscript.log"
+
+    (work_dir / "fea.dat-ERR.txt").write_bytes(
+        (
+            " 0:00:00.44 [ERRO] 刚度矩阵不正定\n"
+            " 0:00:00.44 [ERRO] 节点1000124(1层1塔) UZ 缺少约束,坐标(43.033,40.139,-0.050)\n"
+        ).encode("gb18030")
+    )
+    ui_log.write_bytes(
+        ("Message: , 整体模型计算时出错，是否打开日志文件？, 4\r\nExit;\r\n").encode("utf-16-le")
+    )
+    (design_dir / "check.out").write_bytes(
+        (
+            " 0:00:05.73 [WARN] 柱单元悬臂(1000762:1层1号)\r\n"
+            " 0:00:05.73 [WARN] 柱单元悬臂(1000763:1层2号)\r\n"
+        ).encode("utf-16-le")
+    )
+
+    errors, warnings = _collect_yjk_solver_diagnostics(work_dir, ui_log)
+    assert any("刚度矩阵不正定" in err for err in errors)
+    assert any("UZ 缺少约束" in err for err in errors)
+    assert len(warnings) == 1
+    assert "2 条警告" in warnings[0]
+    assert "柱单元悬臂" in warnings[0]

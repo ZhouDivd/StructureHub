@@ -47,6 +47,7 @@ from structai.viewer.themes import (
 from structai.viewer.viewport_hud import (
     FloatingAnimBar,
     FloatingInspectorCard,
+    SelectionFilterBar,
     ViewportHudBar,
 )
 from structai.viewer.workbench import ManualOpsPanel
@@ -80,6 +81,10 @@ class MenusDocksMixin:
         file_menu.addAction(self.action_open)
         self.addAction(self.action_open)
 
+        self.action_import_yjk = QAction("导入 YJK 模型/结果 (.ydb)...", self)
+        self.action_import_yjk.triggered.connect(self._on_import_yjk_ydb_dialog)
+        file_menu.addAction(self.action_import_yjk)
+
         self.action_save_usm = QAction("保存 USM", self)
         self.action_save_usm.setShortcut("Ctrl+S")
         self.action_save_usm.triggered.connect(self._on_save_usm_action)
@@ -89,6 +94,10 @@ class MenusDocksMixin:
         self.action_save_as = QAction("另存为 USM...", self)
         self.action_save_as.triggered.connect(self._on_save_as_dialog)
         file_menu.addAction(self.action_save_as)
+
+        self.action_set_project_dir = QAction("设置工程输出目录...", self)
+        self.action_set_project_dir.triggered.connect(self._on_select_project_dir_dialog)
+        file_menu.addAction(self.action_set_project_dir)
 
         file_menu.addSeparator()
         self.action_open_vtu = QAction("打开 Abaqus VTU...", self)
@@ -154,6 +163,7 @@ class MenusDocksMixin:
 
         st = self.style()
         self.action_open.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton))
+        self.action_import_yjk.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton))
         self.action_save_usm.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
         self.action_open_vtu.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon))
         self.action_save_session.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
@@ -433,6 +443,15 @@ class MenusDocksMixin:
             if act is not None:
                 self.viewport_hud.display_menu.addAction(act)
 
+        self.viewport_hud.storyQuickSelected.connect(self._on_hud_story_quick_selected)
+        self.viewport_hud.elevationQuickSelected.connect(self._on_hud_elevation_quick_selected)
+        self.viewport_hud.pickMaskChanged.connect(self.set_pick_mask)
+
+        self.selection_filter_bar = SelectionFilterBar(container)
+        self.selection_filter_bar.filterRoleRequested.connect(self._on_selection_filter_role)
+        self.selection_filter_bar.filterSectionRequested.connect(self._on_selection_filter_section)
+        self.selection_filter_bar.clearSelectionRequested.connect(self.clear_selection)
+
         self.floating_inspector = FloatingInspectorCard(container)
         self.inspector_dock = self.floating_inspector
         self.pick_labels = self.floating_inspector.pick_labels
@@ -472,16 +491,66 @@ class MenusDocksMixin:
         self.summary_labels = self.pipeline_panel.summary_labels
         p0_layout.addWidget(self.pipeline_panel)
 
+        # Unified compact component & section filter bar directly above ModelTreePanel
+        role_group = QGroupBox("构件显隐 / 过滤", p0)
+        role_vbox = QVBoxLayout(role_group)
+        role_vbox.setContentsMargins(6, 8, 6, 6)
+        role_vbox.setSpacing(4)
+        role_layout = QHBoxLayout()
+        role_layout.setContentsMargins(0, 0, 0, 0)
+        role_layout.setSpacing(4)
+        for role_key, role_label in _ROLE_OPTIONS:
+            chip = QPushButton(role_label, role_group)
+            chip.setProperty("chip", True)
+            chip.setCheckable(True)
+            chip.setChecked(True)
+            chip.setMinimumWidth(0)
+            chip.toggled.connect(self._on_filter_widget_changed)
+            self.role_checks[role_key] = chip
+            role_layout.addWidget(chip, stretch=1)
+        role_vbox.addLayout(role_layout)
+
+        sec_row = QHBoxLayout()
+        sec_row.setContentsMargins(0, 0, 0, 0)
+        sec_row.setSpacing(4)
+        self.section_combo = QComboBox(role_group)
+        self.section_combo.setMinimumWidth(0)
+        self.section_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.section_combo.setMinimumContentsLength(6)
+        self.section_combo.addItem("全部截面 / All", "")
+        self.section_combo.currentIndexChanged.connect(self._on_filter_widget_changed)
+        self.reset_filter_btn = QPushButton("重置", role_group)
+        self.reset_filter_btn.setMinimumWidth(0)
+        self.reset_filter_btn.setToolTip("重置全部楼层、类型、截面与剖切过滤")
+        self.reset_filter_btn.clicked.connect(self._on_reset_filter)
+        sec_row.addWidget(self.section_combo, stretch=1)
+        sec_row.addWidget(self.reset_filter_btn)
+        role_vbox.addLayout(sec_row)
+        p0_layout.addWidget(role_group)
+
         self.model_tree_panel = ModelTreePanel(p0)
         self.model_tree_panel.hiddenMembersChanged.connect(self._on_tree_hidden_changed)
+        self.model_tree_panel.hiddenAreasChanged.connect(self._on_tree_hidden_areas_changed)
         self.model_tree_panel.isolateMembersRequested.connect(self._on_tree_isolate_requested)
+        self.model_tree_panel.isolateObjectsRequested.connect(
+            self._on_tree_isolate_objects_requested
+        )
         self.model_tree_panel.selectMembersRequested.connect(self._on_tree_select_requested)
+        self.model_tree_panel.selectObjectsRequested.connect(
+            self._on_tree_select_objects_requested
+        )
+        self.model_tree_panel.replaceSectionRequested.connect(
+            self._on_tree_replace_section_requested
+        )
+        self.model_tree_panel.assignLoadRequested.connect(self._on_tree_assign_load_requested)
         self.model_tree_panel.showAllRequested.connect(self._on_reset_filter)
         self.model_tree_panel.planViewRequested.connect(lambda name, z: self.set_plan_view(name, z))
         p0_layout.addWidget(self.model_tree_panel, stretch=1)
         self.side_drawer_stack.addWidget(p0)
 
-        # Page 1: Floor Slice & Filter
+        # Page 1: Floor Slice & Multi-Story Checklist
         filter_scroll = QScrollArea(self.side_drawer_stack)
         filter_scroll.setWidgetResizable(True)
         filter_panel = QWidget(filter_scroll)
@@ -502,33 +571,6 @@ class MenusDocksMixin:
         self.story_list.itemChanged.connect(self._on_filter_widget_changed)
         story_layout.addWidget(self.story_list)
         layout.addWidget(self.story_group)
-
-        role_group = QGroupBox("构件类型", filter_panel)
-        role_layout = QHBoxLayout(role_group)
-        role_layout.setContentsMargins(6, 8, 6, 6)
-        role_layout.setSpacing(4)
-        for role_key, role_label in _ROLE_OPTIONS:
-            chip = QPushButton(role_label, role_group)
-            chip.setProperty("chip", True)
-            chip.setCheckable(True)
-            chip.setChecked(True)
-            chip.setMinimumWidth(0)
-            chip.toggled.connect(self._on_filter_widget_changed)
-            self.role_checks[role_key] = chip
-            role_layout.addWidget(chip, stretch=1)
-        layout.addWidget(role_group)
-
-        sec_group = QGroupBox("截面过滤", filter_panel)
-        sec_layout = QVBoxLayout(sec_group)
-        self.section_combo = QComboBox(sec_group)
-        self.section_combo.addItem("全部截面 / All", "")
-        self.section_combo.currentIndexChanged.connect(self._on_filter_widget_changed)
-        sec_layout.addWidget(self.section_combo)
-        layout.addWidget(sec_group)
-
-        self.reset_filter_btn = QPushButton("重置过滤", filter_panel)
-        self.reset_filter_btn.clicked.connect(self._on_reset_filter)
-        layout.addWidget(self.reset_filter_btn)
         layout.addStretch(1)
 
         filter_scroll.setWidget(filter_panel)
@@ -874,6 +916,8 @@ class MenusDocksMixin:
         wp.vtu_cut_slider.valueChanged.connect(self._on_vtu_cut_changed)
         wp.vtu_export_cuts_btn.clicked.connect(self._on_export_vtu_cuts_clicked)
 
+        wp.browse_project_dir_btn.clicked.connect(self._on_select_project_dir_dialog)
+        wp.open_project_dir_btn.clicked.connect(self._on_open_project_dir)
         wp.etabs_solve_btn.clicked.connect(self._on_run_etabs_clicked)
         wp.yjk_solve_btn.clicked.connect(self._on_run_yjk_clicked)
         wp.yjk_params_btn.clicked.connect(self._on_yjk_params_dialog)

@@ -145,14 +145,18 @@ def _register_tools(
         params_json: str = "",
     ) -> dict[str, Any]:
         """Export a USM ``.json`` model into a YJK ``.ydb`` database and companion ID ``.mapping.json``."""
+        from structai.project_paths import resolve_solver_subdir
+
         try:
             resolved_usm = _require_file(usm_path, "USM JSON")
             if ydb_path and ydb_path.strip():
-                target_ydb = Path(ydb_path).resolve()
+                final_ydb = Path(ydb_path).resolve()
             else:
-                stem = _sanitize_ascii_stem(resolved_usm.stem, fallback="yjk_model")
-                target_ydb = DEFAULT_YJK_STAGE_ROOT / f"{stem}.ydb"
-            target_ydb.parent.mkdir(parents=True, exist_ok=True)
+                final_ydb = (
+                    resolve_solver_subdir("yjk", model_path=resolved_usm, stem=resolved_usm.stem)
+                    / f"{resolved_usm.stem}.ydb"
+                )
+            final_ydb.parent.mkdir(parents=True, exist_ok=True)
 
             pre_params: Any = None
             if params_json and params_json.strip():
@@ -163,7 +167,7 @@ def _register_tools(
             sh = story_height_m if story_height_m > 0.0 else None
             report = export_ydb(
                 resolved_usm,
-                target_ydb,
+                final_ydb,
                 story_height_m=sh,
                 write_loads=write_loads,
                 preprocess_params=pre_params,
@@ -183,8 +187,11 @@ def _register_tools(
         run_design: bool = True,
         story_height_m: float = 0.0,
         params_json: str = "",
+        project_dir: str = "",
     ) -> dict[str, Any]:
         """Export USM -> YDB, run YJK 8.1 headless solve, parse ``设计结果\\*.out``, and save USM."""
+        from structai.project_paths import resolve_solver_subdir
+
         try:
             resolved_usm = _require_file(usm_path, "USM JSON")
             out_usm = (
@@ -197,6 +204,11 @@ def _register_tools(
                 if copy_design_dir and copy_design_dir.strip()
                 else None
             )
+            target_project_dir = (
+                Path(project_dir).resolve()
+                if project_dir and project_dir.strip()
+                else resolve_solver_subdir("yjk", model_path=resolved_usm, stem=resolved_usm.stem)
+            )
             pre_params: Any = None
             if params_json and params_json.strip():
                 pre_params = YjkPreprocessParams.from_input(params_json)
@@ -207,16 +219,23 @@ def _register_tools(
             _model, summary = YjkRunner().run(
                 resolved_usm,
                 out_usm,
+                project_dir=target_project_dir,
                 copy_design_dir=copy_dir,
                 run_design=run_design,
                 story_height_m=sh,
                 preprocess_params=pre_params,
             )
-            session.active_usm_path = str(out_usm)
-            session.last_output_usm_path = str(out_usm)
             session.last_ydb_path = summary.ydb_path
             session.last_mapping_path = summary.mapping_path
             session.last_design_dir = summary.design_result_dir
+            if not summary.ok:
+                err_msg = "; ".join(summary.solver_errors[:5]) or "YJK 8.1 solver failed."
+                payload = summary.model_dump()
+                payload["error"] = err_msg
+                payload["ok"] = False
+                return payload
+            session.active_usm_path = str(out_usm)
+            session.last_output_usm_path = str(out_usm)
             return _ok(summary.model_dump())
         except Exception as exc:
             return _err(exc)

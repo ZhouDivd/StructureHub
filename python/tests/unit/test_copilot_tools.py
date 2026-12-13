@@ -449,13 +449,15 @@ def test_tools_module_has_zero_pyside6_imports() -> None:
 def test_registry_contains_16_tools_and_openai_schemas() -> None:
     reg: ToolRegistry = build_default_registry()
     specs = reg.list_specs()
-    assert len(specs) == 32
+    assert len(specs) == 36
     names = {s.name for s in specs}
     assert names == {
         "get_model_summary",
         "query_members",
         "query_results",
         "focus_viewport",
+        "select_and_filter_objects",
+        "set_story_view_filter",
         "validate_usm",
         "run_gb_code_check",
         "edit_member_section",
@@ -464,6 +466,7 @@ def test_registry_contains_16_tools_and_openai_schemas() -> None:
         "edit_node_restraint",
         "edit_point_loads",
         "edit_line_loads",
+        "edit_area_loads",
         "delete_members",
         "run_modeling_script",
         "run_etabs_analysis",
@@ -480,13 +483,14 @@ def test_registry_contains_16_tools_and_openai_schemas() -> None:
         "layout2d_infill_secondary_beams",
         "yjk_status",
         "yjk_export_ydb",
+        "yjk_import_ydb",
         "yjk_run_and_pull",
         "yjk_read_results",
         "web_search",
         "web_fetch",
     }
     openai_tools = reg.to_openai_tools()
-    assert len(openai_tools) == 32
+    assert len(openai_tools) == 36
     assert all(t["type"] == "function" and "name" in t["function"] for t in openai_tools)
 
 
@@ -612,3 +616,102 @@ result_model = model
     out_rep = reg.execute("build_calculation_report", host, {"output_dir": "out_rep"})
     assert out_rep.ok is True and out_rep.undoable is False
     assert host.report_calls == ["out_rep"]
+
+
+def test_copilot_selection_filter_story_and_area_loads() -> None:
+    from structai.usm import Area
+
+    reg = build_default_registry()
+    base = _make_frame_model(with_results=False)
+    nodes = list(base.nodes) + [
+        Node(id="N5", xyz=(0.0, 6.0, 3.6)),
+        Node(id="N6", xyz=(6.0, 6.0, 3.6)),
+    ]
+    mat_id = base.materials[0].id
+    areas = [
+        Area(
+            id="S1",
+            type="slab",
+            node_ids=["N3", "N4", "N6", "N5"],
+            section_id="SLAB120",
+            material_id=mat_id,
+            thickness=0.12,
+        ),
+        Area(
+            id="W1",
+            type="wall",
+            node_ids=["N1", "N2", "N4", "N3"],
+            section_id="WALL250",
+            material_id=mat_id,
+            thickness=0.25,
+        ),
+    ]
+    model = base.model_copy(update={"nodes": nodes, "areas": areas})
+    mixed_sel = [("member", "C1"), ("member", "B1"), ("area", "S1"), ("node", "N3")]
+    host = _FakeCopilotHost(model, selection=mixed_sel)
+
+    class _InteractiveFakeHost(_FakeCopilotHost):
+        def __init__(self, m: UsmModel, selection: list[tuple[str, str]]) -> None:
+            super().__init__(m, selection=selection)
+            self.view_filters: list[dict[str, Any]] = []
+
+        def select_objects(
+            self,
+            *,
+            member_ids: list[str] | None = None,
+            area_ids: list[str] | None = None,
+            node_ids: list[str] | None = None,
+            append: bool = False,
+        ) -> list[tuple[str, str]]:
+            items = (
+                [("member", m) for m in (member_ids or [])]
+                + [("area", a) for a in (area_ids or [])]
+                + [("node", n) for n in (node_ids or [])]
+            )
+            self.selection = list(self.selection) + items if append else items
+            return self.selection
+
+        def set_view_filter(self, **kwargs: Any) -> dict[str, Any]:
+            self.view_filters.append(kwargs)
+            return kwargs
+
+    ihost = _InteractiveFakeHost(model, mixed_sel)
+
+    # 1. Mixed selection -> edit_area_loads auto-filters slab area S1
+    out_al = reg.execute(
+        "edit_area_loads",
+        ihost,
+        {"pattern": "LIVE", "value": 2.5, "action": "add"},
+    )
+    assert out_al.ok is True and out_al.undoable is True
+    assert out_al.data["area_ids"] == ["S1"]
+    assert any(al.area_id == "S1" and al.value == pytest.approx(2.5) for al in ihost.session.model.loads.area)
+
+    # 2. select_and_filter_objects filters mixed selection down to slabs
+    out_sel = reg.execute(
+        "select_and_filter_objects",
+        ihost,
+        {"within_selection": True, "roles": ["slab"]},
+    )
+    assert out_sel.ok is True
+    assert out_sel.data["area_count"] == 1
+    assert ihost.get_selection() == [("area", "S1")]
+
+    # 3. edit_area_loads by story & apply_to_all
+    out_story_al = reg.execute(
+        "edit_area_loads",
+        ihost,
+        {"story": "Story1", "area_type": "slab", "pattern": "DEAD", "value": 1.8, "action": "add"},
+    )
+    assert out_story_al.ok is True
+    assert out_story_al.data["area_ids"] == ["S1"]
+
+    # 4. set_story_view_filter
+    out_view = reg.execute(
+        "set_story_view_filter",
+        ihost,
+        {"plan_story": "Story1", "roles": ["slab", "beam"]},
+    )
+    assert out_view.ok is True
+    assert ihost.view_filters[-1]["plan_story"] == "Story1"
+    assert host.get_model() is not None

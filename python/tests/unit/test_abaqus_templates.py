@@ -331,3 +331,22 @@ def test_beam_column_box_template_and_units(tmp_path: Path) -> None:
     assert "Diaphragm" in script
     assert "_make_i_beam_part" in script
     assert "_make_rect_shell_part" in script
+
+
+def test_beam_column_box_top_story_cap_plate(tmp_path: Path) -> None:
+    """Top-story joint (no upper column) terminates at beam top and adds CapPlate."""
+    usm = _make_beam_column_usm()
+    spec = extract_joint_handoff(
+        usm,
+        node_id="N0",
+        case_name="DEAD",
+        joint_type=JointType.BEAM_COLUMN_BOX,
+    )
+    spec.stubs = [s for s in spec.stubs if s.member_id != "COL_TOP"]
+    spec.geometry_params_mm["use_solid_elements"] = 1.0
+    spec_path = save_handoff_spec(spec, tmp_path / "top_story_spec.json")
+    script = generate_beam_column_box_script(str(spec_path), "Job_BCB_TOP", num_cpus=2)
+    _assert_common_abaqus_script_validity(script)
+    assert "CapPlate" in script
+    assert "Tie_CapPlate" in script
+    assert "col_top_h = col_half_h if top_col_idx is not None else z_tos" in script

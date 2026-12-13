@@ -22,9 +22,16 @@ internal static class EtabsProcessHelpers
 
     internal static void CopyEdbWithSidecars(string sourceEdbPath, string stageEdbPath)
     {
-        File.Copy(sourceEdbPath, stageEdbPath, overwrite: true);
-        string? srcDir = Path.GetDirectoryName(sourceEdbPath);
         string? dstDir = Path.GetDirectoryName(stageEdbPath);
+        if (!string.IsNullOrEmpty(dstDir))
+        {
+            Directory.CreateDirectory(dstDir);
+        }
+        if (!string.Equals(Path.GetFullPath(sourceEdbPath), Path.GetFullPath(stageEdbPath), StringComparison.OrdinalIgnoreCase))
+        {
+            File.Copy(sourceEdbPath, stageEdbPath, overwrite: true);
+        }
+        string? srcDir = Path.GetDirectoryName(sourceEdbPath);
         if (string.IsNullOrEmpty(srcDir) || string.IsNullOrEmpty(dstDir))
         {
             return;
@@ -40,7 +47,18 @@ internal static class EtabsProcessHelpers
                 continue;
             }
             string destSidecar = Path.Combine(dstDir, $"{dstStem}{ext}");
-            File.Copy(sidecar, destSidecar, overwrite: true);
+            if (string.Equals(Path.GetFullPath(sidecar), Path.GetFullPath(destSidecar), StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            try
+            {
+                File.Copy(sidecar, destSidecar, overwrite: true);
+            }
+            catch
+            {
+                // Ignore transient locks on secondary solver scratch sidecars.
+            }
         }
     }
 

@@ -52,17 +52,101 @@ public sealed class YjkPreprocessParams
     [JsonPropertyName("rigid_diaphragm")]
     public bool RigidDiaphragm { get; set; }
 
+    [JsonPropertyName("rigid_diaphragm_mode")]
+    public int RigidDiaphragmMode { get; set; } = 2;
+
+    [JsonPropertyName("basement_rigid_diaphragm")]
+    public bool BasementRigidDiaphragm { get; set; }
+
+    [JsonPropertyName("use_general_code")]
+    public bool UseGeneralCode { get; set; } = true;
+
+    [JsonPropertyName("use_gb50010_2024")]
+    public bool UseGb50010_2024 { get; set; } = true;
+
     [JsonPropertyName("horiz_force_angle_deg")]
     public double HorizForceAngleDeg { get; set; }
 
     [JsonPropertyName("coupling_beam_span_height_ratio")]
     public double CouplingBeamSpanHeightRatio { get; set; } = 4.0;
 
+    [JsonPropertyName("coupling_beam_conc_same_as_wall")]
+    public bool CouplingBeamConcSameAsWall { get; set; } = true;
+
     [JsonPropertyName("wall_mesh_size_m")]
     public double WallMeshSizeM { get; set; } = 1.0;
 
     [JsonPropertyName("slab_mesh_size_m")]
     public double SlabMeshSizeM { get; set; } = 1.0;
+
+    [JsonPropertyName("short_wall_auto_mesh")]
+    public bool ShortWallAutoMesh { get; set; } = true;
+
+    [JsonPropertyName("elastic_slab_load_method")]
+    public int ElasticSlabLoadMethod { get; set; } = 11801;
+
+    [JsonPropertyName("membrane_element_type")]
+    public int MembraneElementType { get; set; } = 65701;
+
+    [JsonPropertyName("beam_end_rigid_zone")]
+    public bool BeamEndRigidZone { get; set; } = true;
+
+    [JsonPropertyName("col_end_rigid_zone")]
+    public bool ColEndRigidZone { get; set; } = true;
+
+    [JsonPropertyName("mid_span_node_slave")]
+    public bool MidSpanNodeSlave { get; set; }
+
+    [JsonPropertyName("beam_elastic_slab_compat")]
+    public bool BeamElasticSlabCompat { get; set; }
+
+    [JsonPropertyName("elastic_slab_beam_offset")]
+    public bool ElasticSlabBeamOffset { get; set; }
+
+    [JsonPropertyName("auto_multi_tower")]
+    public bool AutoMultiTower { get; set; } = true;
+
+    [JsonPropertyName("multi_tower_ignore_basement")]
+    public bool MultiTowerIgnoreBasement { get; set; }
+
+    [JsonPropertyName("multi_tower_ref_story")]
+    public int MultiTowerRefStory { get; set; }
+
+    [JsonPropertyName("calc_hollow_slab")]
+    public bool CalcHollowSlab { get; set; }
+
+    [JsonPropertyName("calc_unreduced_coupling_disp")]
+    public bool CalcUnreducedCouplingDisp { get; set; }
+
+    [JsonPropertyName("output_node_disp")]
+    public bool OutputNodeDisp { get; set; }
+
+    [JsonPropertyName("deduct_beam_wall_col_overlap_wt")]
+    public bool DeductBeamWallColOverlapWt { get; set; } = true;
+
+    [JsonPropertyName("deduct_slab_beam_wall_overlap_wt")]
+    public bool DeductSlabBeamWallOverlapWt { get; set; }
+
+    [JsonPropertyName("seismic_force_all_elastic_slab6")]
+    public bool SeismicForceAllElasticSlab6 { get; set; }
+
+    [JsonPropertyName("portal_frame_2d_calc")]
+    public bool PortalFrame2dCalc { get; set; }
+
+    [JsonPropertyName("consider_p_delta")]
+    public bool ConsiderPDelta { get; set; }
+
+    [JsonPropertyName("p_delta_dead_gamma")]
+    public double PDeltaDeadGamma { get; set; } = 1.30;
+
+    [JsonPropertyName("p_delta_live_gamma")]
+    public double PDeltaLiveGamma { get; set; } = 1.50;
+
+    [JsonPropertyName("consider_infill_wall_stiff")]
+    public bool ConsiderInfillWallStiff { get; set; }
+
+    [JsonPropertyName("consider_stair_stiff")]
+    public bool ConsiderStairStiff { get; set; }
 
     [JsonPropertyName("solver_load_steps")]
     public int SolverLoadSteps { get; set; } = 10;
@@ -98,14 +182,38 @@ public sealed class YjkPreprocessParams
     [JsonPropertyName("modal_count")]
     public int ModalCount { get; set; } = 9;
 
+    [JsonPropertyName("eigen_analysis_type")]
+    public int EigenAnalysisType { get; set; } = 32402;
+
+    [JsonPropertyName("modal_count_auto")]
+    public bool ModalCountAuto { get; set; }
+
+    [JsonPropertyName("modal_mass_participation_pct")]
+    public double ModalMassParticipationPct { get; set; } = 90.0;
+
+    [JsonPropertyName("max_modal_count")]
+    public int MaxModalCount { get; set; } = 150;
+
     [JsonPropertyName("live_load_mass_factor")]
     public double LiveLoadMassFactor { get; set; } = 0.50;
 
     [JsonPropertyName("period_reduction_factor")]
     public double PeriodReductionFactor { get; set; } = 1.00;
 
+    [JsonPropertyName("damping_mode")]
+    public int DampingMode { get; set; } = 32501;
+
     [JsonPropertyName("damping_ratio_pct")]
     public double DampingRatioPct { get; set; } = 5.00;
+
+    [JsonPropertyName("steel_damping_pct")]
+    public double SteelDampingPct { get; set; } = 2.00;
+
+    [JsonPropertyName("concrete_damping_pct")]
+    public double ConcreteDampingPct { get; set; } = 5.00;
+
+    [JsonPropertyName("src_damping_pct")]
+    public double SrcDampingPct { get; set; } = 5.00;
 
     [JsonPropertyName("tg_s")]
     public double TgS { get; set; } = 0.25;
@@ -116,17 +224,35 @@ public sealed class YjkPreprocessParams
     [JsonPropertyName("alpha_max_rare")]
     public double AlphaMaxRare { get; set; } = 0.28;
 
+    [JsonPropertyName("vertical_seismic_min_factor")]
+    public double VerticalSeismicMinFactor { get; set; } = 0.08;
+
     [JsonPropertyName("accidental_eccentricity")]
     public bool AccidentalEccentricity { get; set; }
+
+    [JsonPropertyName("eccentricity_x")]
+    public double EccentricityX { get; set; } = 0.05;
+
+    [JsonPropertyName("eccentricity_y")]
+    public double EccentricityY { get; set; } = 0.05;
+
+    [JsonPropertyName("eccentricity_method")]
+    public int EccentricityMethod { get; set; } = 31801;
 
     [JsonPropertyName("bidirectional_torsion")]
     public bool BidirectionalTorsion { get; set; }
 
+    [JsonPropertyName("auto_most_unfavorable_seismic")]
+    public bool AutoMostUnfavorableSeismic { get; set; }
+
     [JsonPropertyName("oblique_seismic_angle_deg")]
-    public double ObliqueSeismicAngleDeg { get; set; } = 90.0;
+    public double ObliqueSeismicAngleDeg { get; set; } = 0.0;
 
     [JsonPropertyName("oblique_seismic_count")]
     public int ObliqueSeismicCount { get; set; }
+
+    [JsonPropertyName("detailing_seismic_grade_adjust")]
+    public int DetailingSeismicGradeAdjust { get; set; }
 
     // 3. Wind & stiffness factors
     [JsonPropertyName("wind_roughness")]
@@ -165,8 +291,20 @@ public sealed class YjkPreprocessParams
     [JsonPropertyName("torsion_wind_vibration")]
     public bool TorsionWindVibration { get; set; }
 
+    [JsonPropertyName("beam_stiff_amp_by_code")]
+    public bool BeamStiffAmpByCode { get; set; } = true;
+
     [JsonPropertyName("mid_beam_stiff_amp_limit")]
     public double MidBeamStiffAmpLimit { get; set; } = 2.00;
+
+    [JsonPropertyName("edge_beam_stiff_amp_limit")]
+    public double EdgeBeamStiffAmpLimit { get; set; } = 1.50;
+
+    [JsonPropertyName("wall_axial_creep_shrinkage")]
+    public bool WallAxialCreepShrinkage { get; set; }
+
+    [JsonPropertyName("wall_axial_stiff_factor")]
+    public double WallAxialStiffFactor { get; set; } = 0.60;
 
     [JsonPropertyName("coupling_beam_stiff_factor_seismic")]
     public double CouplingBeamStiffFactorSeismic { get; set; } = 0.70;
@@ -401,6 +539,26 @@ public sealed class YjkPreprocessParams
             cmd.ExecuteNonQuery();
         }
 
+        static void UpsertProjectParaBlob(SqliteConnection c, SqliteTransaction t, int id, byte[] val)
+        {
+            using var cmd = c.CreateCommand();
+            cmd.Transaction = t;
+            cmd.CommandText = "INSERT OR REPLACE INTO tblProjectPara (ID, ParaVal) VALUES (@id, @val)";
+            cmd.Parameters.AddWithValue("@id", id);
+            cmd.Parameters.AddWithValue("@val", val);
+            cmd.ExecuteNonQuery();
+        }
+
+        static byte[] PackFloat4Blob(double f0, double f1, double f2, double f3)
+        {
+            byte[] buf = new byte[16];
+            BitConverter.TryWriteBytes(buf.AsSpan(0, 4), (float)f0);
+            BitConverter.TryWriteBytes(buf.AsSpan(4, 4), (float)f1);
+            BitConverter.TryWriteBytes(buf.AsSpan(8, 4), (float)f2);
+            BitConverter.TryWriteBytes(buf.AsSpan(12, 4), (float)f3);
+            return buf;
+        }
+
         static void UpsertStdFlrParaAll(SqliteConnection c, SqliteTransaction t, int kind, string val)
         {
             using var cmd = c.CreateCommand();
@@ -429,13 +587,41 @@ public sealed class YjkPreprocessParams
         {
             UpsertProjectPara(conn, tx, 109, F(p.BaseConnectMaxElevM.Value));
         }
-        UpsertProjectPara(conn, tx, 119, B(p.CalcWindLoad));
+        UpsertProjectPara(conn, tx, 119, B(p.CouplingBeamConcSameAsWall));
         UpsertProjectPara(conn, tx, 120, B(p.CalcSeismicAction));
+        UpsertProjectPara(conn, tx, 126, B(p.UseGeneralCode));
+        UpsertProjectPara(conn, tx, 131, B(p.UseGb50010_2024));
         UpsertProjectPara(conn, tx, 603, p.RigidDiaphragm ? "60301" : "60302");
+        int rigidMode = p.RigidDiaphragm ? 1 : Math.Clamp(p.RigidDiaphragmMode, 0, 2);
+        UpsertProjectPara(conn, tx, 606, I(rigidMode));
+        UpsertProjectPara(conn, tx, 638, B(p.BasementRigidDiaphragm));
         UpsertProjectPara(conn, tx, 622, F(p.HorizForceAngleDeg));
         UpsertProjectPara(conn, tx, 629, F(p.CouplingBeamSpanHeightRatio));
-        UpsertProjectPara(conn, tx, 637, F(p.WallMeshSizeM));
-        UpsertProjectPara(conn, tx, 658, F(p.SlabMeshSizeM));
+        UpsertProjectPara(conn, tx, 605, F(p.WallMeshSizeM));
+        UpsertProjectPara(conn, tx, 637, F(p.SlabMeshSizeM));
+        UpsertProjectPara(conn, tx, 640, B(p.ShortWallAutoMesh));
+        UpsertProjectPara(conn, tx, 118, I(p.ElasticSlabLoadMethod));
+        UpsertProjectPara(conn, tx, 657, I(p.MembraneElementType));
+        UpsertProjectPara(conn, tx, 609, B(p.BeamEndRigidZone));
+        UpsertProjectPara(conn, tx, 650, B(p.ColEndRigidZone));
+        UpsertProjectPara(conn, tx, 639, B(p.MidSpanNodeSlave));
+        UpsertProjectPara(conn, tx, 646, B(p.BeamElasticSlabCompat));
+        UpsertProjectPara(conn, tx, 649, B(p.ElasticSlabBeamOffset));
+        UpsertProjectPara(conn, tx, 626, B(p.AutoMultiTower));
+        UpsertProjectPara(conn, tx, 636, B(p.MultiTowerIgnoreBasement));
+        UpsertProjectPara(conn, tx, 634, I(Math.Max(0, p.MultiTowerRefStory)));
+        UpsertProjectPara(conn, tx, 645, B(p.CalcHollowSlab));
+        UpsertProjectPara(conn, tx, 643, B(p.CalcUnreducedCouplingDisp));
+        UpsertProjectPara(conn, tx, 624, B(p.OutputNodeDisp));
+        UpsertProjectPara(conn, tx, 651, B(p.DeductBeamWallColOverlapWt));
+        UpsertProjectPara(conn, tx, 659, B(p.DeductSlabBeamWallOverlapWt));
+        UpsertProjectPara(conn, tx, 660, B(p.SeismicForceAllElasticSlab6));
+        UpsertProjectPara(conn, tx, 685, B(p.PortalFrame2dCalc));
+        UpsertProjectPara(conn, tx, 608, B(p.ConsiderPDelta));
+        UpsertProjectPara(conn, tx, 652, F(p.PDeltaDeadGamma));
+        UpsertProjectPara(conn, tx, 653, F(p.PDeltaLiveGamma));
+        UpsertProjectPara(conn, tx, 680, B(p.ConsiderInfillWallStiff));
+        UpsertProjectPara(conn, tx, 641, B(p.ConsiderStairStiff));
         UpsertProjectPara(conn, tx, 688, I(Math.Max(1, p.SolverLoadSteps)));
         UpsertProjectPara(conn, tx, 683, I(Math.Max(1, p.SolverMaxIterations)));
         UpsertProjectPara(conn, tx, 682, F(p.SolverDispTol));
@@ -448,17 +634,33 @@ public sealed class YjkPreprocessParams
         UpsertProjectPara(conn, tx, 701, I(p.FrameSeismicGrade));
         UpsertProjectPara(conn, tx, 702, I(p.SteelFrameSeismicGrade));
         UpsertProjectPara(conn, tx, 703, I(p.WallSeismicGrade));
+        UpsertProjectPara(conn, tx, 704, I(Math.Clamp(p.DetailingSeismicGradeAdjust, 0, 1)));
         UpsertProjectPara(conn, tx, 308, I(Math.Max(1, p.ModalCount)));
+        UpsertProjectPara(conn, tx, 324, I(p.EigenAnalysisType));
+        UpsertProjectPara(conn, tx, 319, B(p.ModalCountAuto));
+        UpsertProjectPara(conn, tx, 321, F(p.ModalMassParticipationPct));
+        UpsertProjectPara(conn, tx, 323, I(Math.Max(3, p.MaxModalCount)));
         UpsertProjectPara(conn, tx, 309, F(p.LiveLoadMassFactor));
         UpsertProjectPara(conn, tx, 310, F(p.PeriodReductionFactor));
+        UpsertProjectPara(conn, tx, 325, I(p.DampingMode));
         UpsertProjectPara(conn, tx, 311, F(p.DampingRatioPct));
+        UpsertProjectParaBlob(
+            conn,
+            tx,
+            330,
+            PackFloat4Blob(3.0, p.SteelDampingPct, p.ConcreteDampingPct, p.SrcDampingPct));
         UpsertProjectPara(conn, tx, 312, F(p.TgS));
         UpsertProjectPara(conn, tx, 313, F(p.AlphaMax));
         UpsertProjectPara(conn, tx, 314, F(p.AlphaMaxRare));
-        UpsertProjectPara(conn, tx, 315, B(p.AccidentalEccentricity));
-        UpsertProjectPara(conn, tx, 317, B(p.BidirectionalTorsion));
-        UpsertProjectPara(conn, tx, 321, F(p.ObliqueSeismicAngleDeg));
-        UpsertProjectPara(conn, tx, 322, I(Math.Max(0, p.ObliqueSeismicCount)));
+        UpsertProjectPara(conn, tx, 320, F(p.VerticalSeismicMinFactor));
+        UpsertProjectPara(conn, tx, 304, B(p.AccidentalEccentricity));
+        UpsertProjectPara(conn, tx, 305, F(p.EccentricityX));
+        UpsertProjectPara(conn, tx, 306, F(p.EccentricityY));
+        UpsertProjectPara(conn, tx, 318, I(p.EccentricityMethod));
+        UpsertProjectPara(conn, tx, 307, B(p.BidirectionalTorsion));
+        UpsertProjectPara(conn, tx, 317, B(p.AutoMostUnfavorableSeismic));
+        UpsertProjectPara(conn, tx, 322, F(p.ObliqueSeismicAngleDeg));
+        UpsertProjectPara(conn, tx, 315, I(Math.Max(0, p.ObliqueSeismicCount)));
 
         // 3. Wind & stiffness factors
         UpsertProjectPara(conn, tx, 201, I(p.WindRoughness));
@@ -473,7 +675,11 @@ public sealed class YjkPreprocessParams
         UpsertProjectPara(conn, tx, 272, B(p.AutoWindWidthDepth));
         UpsertProjectPara(conn, tx, 273, B(p.CrossWindVibration));
         UpsertProjectPara(conn, tx, 274, B(p.TorsionWindVibration));
+        UpsertProjectPara(conn, tx, 630, B(p.BeamStiffAmpByCode));
         UpsertProjectPara(conn, tx, 631, F(p.MidBeamStiffAmpLimit));
+        UpsertProjectPara(conn, tx, 663, F(p.EdgeBeamStiffAmpLimit));
+        UpsertProjectPara(conn, tx, 122, B(p.WallAxialCreepShrinkage));
+        UpsertProjectPara(conn, tx, 123, F(p.WallAxialStiffFactor));
         UpsertProjectPara(conn, tx, 610, F(p.CouplingBeamStiffFactorSeismic));
         UpsertProjectPara(conn, tx, 611, F(p.CouplingBeamStiffFactorWind));
 

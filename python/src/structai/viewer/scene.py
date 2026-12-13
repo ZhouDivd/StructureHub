@@ -11,6 +11,7 @@ from structai.viewer.diagrams import (
     compute_member_utilization,
 )
 from structai.viewer.glyphs import (
+    build_load_labels,
     build_loads_glyphs,
     build_local_axes_glyphs,
     build_nodes_cloud,
@@ -403,7 +404,28 @@ def build_scene(
     if opts.show_supports:
         result.supports_glyphs = build_supports_glyphs(model.nodes, span, displaced_positions)
     if opts.show_loads:
-        result.loads_glyphs = build_loads_glyphs(model, span)
+        vis_mids = {m.id for m in members}
+        vis_aids = {a.id for a in areas}
+        vis_nids = (
+            {m.i_node for m in members}
+            | {m.j_node for m in members}
+            | {nid for a in areas for nid in a.node_ids}
+        )
+        result.loads_glyphs = build_loads_glyphs(
+            model,
+            span,
+            visible_member_ids=vis_mids,
+            visible_area_ids=vis_aids,
+            visible_node_ids=vis_nids,
+        )
+        load_pos, load_texts = build_load_labels(
+            model,
+            visible_member_ids=vis_mids,
+            visible_area_ids=vis_aids,
+            visible_node_ids=vis_nids,
+        )
+        result.load_label_positions = load_pos
+        result.load_label_texts = load_texts
     if opts.show_local_axes:
         result.local_axes_glyphs = build_local_axes_glyphs(members, node_map, span)
 

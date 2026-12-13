@@ -37,7 +37,7 @@ public sealed class EtabsRunner : ICsiAdapter
         {
             EtabsModelBuilder.BuildModelInEtabs(sap, model);
             EtabsProcessHelpers.CheckRet(sap.File.Save(stageEdb), $"File.Save({stageEdb})");
-            EtabsProcessHelpers.CopyFileToDestination(stageEdb, destPath);
+            EtabsProcessHelpers.CopyEdbWithSidecars(stageEdb, destPath);
             return destPath;
         });
     }
@@ -62,7 +62,7 @@ public sealed class EtabsRunner : ICsiAdapter
             if (!string.IsNullOrWhiteSpace(saveEdbPath))
             {
                 EtabsProcessHelpers.CheckRet(sap.File.Save(stageEdb), $"File.Save post-run ({stageEdb})");
-                EtabsProcessHelpers.CopyFileToDestination(stageEdb, Path.GetFullPath(saveEdbPath));
+                EtabsProcessHelpers.CopyEdbWithSidecars(stageEdb, Path.GetFullPath(saveEdbPath));
             }
 
             return EtabsProcessHelpers.CloneWithResults(model, results);
@@ -193,7 +193,7 @@ public sealed class EtabsRunner : ICsiAdapter
                 EtabsProcessHelpers.WaitForProcessesToExit(spawnedPids, timeoutMs: 20_000);
             }
 
-            if (launchedByUs && !keepOpen)
+            if (!keepOpen)
             {
                 EtabsProcessHelpers.TryDeleteDirectory(runDir);
             }

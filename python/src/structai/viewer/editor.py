@@ -8,12 +8,14 @@ keeps large models (10^5 members) editable with a 40-step history.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 from structai.usm import (
     Area,
+    AreaLoad,
     LineLoad,
     LoadPattern,
     LocalAxes,
@@ -25,9 +27,12 @@ from structai.usm import (
     UsmModel,
     compute_csi_axes,
     parse_section,
+    resolve_section_spec,
     save_usm,
     validate_usm,
 )
+
+_AREA_THICK_SHORT_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(mm|m)?$", re.IGNORECASE)
 
 Dof6 = tuple[bool, bool, bool, bool, bool, bool]
 
@@ -147,7 +152,11 @@ class _IndexedSwap(_Edit):
     removed_section: Section | None = None
 
     def _target(self, model: UsmModel) -> list[Any]:
-        return model.members if self.collection == "members" else model.nodes
+        if self.collection == "members":
+            return model.members
+        if self.collection == "areas":
+            return model.areas
+        return model.nodes
 
     def apply(self, model: UsmModel) -> None:
         target = self._target(model)
@@ -226,6 +235,38 @@ class _LineLoadEdit(_Edit):
             model.loads.line = [ll for ll in model.loads.line if id(ll) not in drop]
         for index, load in sorted(self.removed, key=lambda item: item[0]):
             model.loads.line.insert(min(index, len(model.loads.line)), load)
+        if self.added_pattern is not None:
+            model.load_patterns = [
+                lp for lp in model.load_patterns if lp.id != self.added_pattern.id
+            ]
+
+    @property
+    def weight(self) -> int:
+        return len(self.removed) + len(self.added) + (1 if self.added_pattern else 0)
+
+
+@dataclass
+class _AreaLoadEdit(_Edit):
+    """Add/remove slab/wall area loads (and optionally a freshly created pattern)."""
+
+    removed: list[tuple[int, AreaLoad]] = field(default_factory=list)
+    added: list[AreaLoad] = field(default_factory=list)
+    added_pattern: LoadPattern | None = None
+
+    def apply(self, model: UsmModel) -> None:
+        if self.added_pattern is not None:
+            model.load_patterns.append(self.added_pattern)
+        if self.removed:
+            drop = {id(al) for _index, al in self.removed}
+            model.loads.area = [al for al in model.loads.area if id(al) not in drop]
+        model.loads.area.extend(self.added)
+
+    def revert(self, model: UsmModel) -> None:
+        if self.added:
+            drop = {id(al) for al in self.added}
+            model.loads.area = [al for al in model.loads.area if id(al) not in drop]
+        for index, load in sorted(self.removed, key=lambda item: item[0]):
+            model.loads.area.insert(min(index, len(model.loads.area)), load)
         if self.added_pattern is not None:
             model.load_patterns = [
                 lp for lp in model.load_patterns if lp.id != self.added_pattern.id
@@ -541,6 +582,7 @@ class ModelEditSession:
         spec_clean = section_spec.strip()
         if not spec_clean:
             raise ValueError("Section specification cannot be empty.")
+        spec_clean = resolve_section_spec(spec_clean, [s.id for s in self.model.sections])
 
         matched_existing = any(s.id == spec_clean for s in self.model.sections)
         if matched_existing:
@@ -567,6 +609,88 @@ class ModelEditSession:
             _IndexedSwap(
                 label=f"Assign section {target_sec_id} ({len(items)} members)",
                 collection="members",
+                items=items,
+                added_section=new_sec,
+            )
+        )
+        return len(items)
+
+    def assign_area_section(
+        self,
+        area_ids: list[str],
+        section_spec: str,
+        *,
+        thickness_m: float | None = None,
+        material_id: str | None = None,
+    ) -> int:
+        """Assign a slab/wall section (or numeric thickness shorthand) to ``area_ids``."""
+        targets = set(area_ids)
+        if not targets:
+            return 0
+        spec_clean = section_spec.strip()
+        if not spec_clean:
+            raise ValueError("Section specification cannot be empty.")
+
+        matched_areas = [
+            (index, area) for index, area in enumerate(self.model.areas) if area.id in targets
+        ]
+        if not matched_areas:
+            return 0
+
+        dominant_type = (matched_areas[0][1].type or "slab").strip().lower()
+        default_mat = material_id or (
+            matched_areas[0][1].material_id
+            or (self.model.materials[0].id if self.model.materials else "C30")
+        )
+
+        new_sec: Section | None = None
+        resolved_thick = float(thickness_m) if thickness_m is not None else None
+        resolved_mat = material_id
+
+        existing = next(
+            (s for s in self.model.sections if s.id.strip().lower() == spec_clean.lower()),
+            None,
+        )
+        if existing is not None:
+            target_sec_id = existing.id
+            if resolved_thick is None:
+                dim_t = float(existing.dims.get("thickness") or existing.dims.get("t") or 0.0)
+                if dim_t > 0.0:
+                    resolved_thick = dim_t
+            if resolved_mat is None and existing.material_id:
+                resolved_mat = existing.material_id
+        else:
+            parse_token = spec_clean
+            num_m = _AREA_THICK_SHORT_RE.match(spec_clean)
+            if num_m:
+                val = float(num_m.group(1))
+                unit = (num_m.group(2) or "").lower()
+                t_m = val / 1000.0 if (unit == "mm" or (not unit and val > 5.0)) else val
+                prefix = "WALL" if dominant_type == "wall" else "SLAB"
+                parse_token = f"{prefix}_{int(round(t_m * 1000))}"
+            parsed = parse_section(parse_token, default_mat)
+            if resolved_thick is None:
+                dim_t = float(parsed.dims.get("thickness") or parsed.dims.get("t") or 0.0)
+                if dim_t > 0.0:
+                    resolved_thick = dim_t
+            dup = next((s for s in self.model.sections if s.id == parsed.id), None)
+            if dup is None:
+                new_sec = parsed
+            target_sec_id = parsed.id
+
+        items: list[tuple[int, Any, Any]] = []
+        for index, area in matched_areas:
+            updates: dict[str, Any] = {"section_id": target_sec_id}
+            if resolved_thick is not None and resolved_thick > 0.0:
+                updates["thickness"] = resolved_thick
+            if resolved_mat:
+                updates["material_id"] = resolved_mat
+            items.append((index, area, area.model_copy(update=updates)))
+
+        self._record(
+            _IndexedSwap(
+                label=f"Assign area section {target_sec_id} ({len(items)} areas)",
+                collection="areas",
                 items=items,
                 added_section=new_sec,
             )
@@ -806,6 +930,62 @@ class ModelEditSession:
         self._record(
             _LineLoadEdit(
                 label=f"Clear {len(removed)} line load(s) on {member_id}",
+                removed=removed,
+            )
+        )
+        return len(removed)
+
+    def add_area_load(
+        self,
+        area_id: str,
+        pattern: str,
+        *,
+        direction: str = "gravity",
+        value: float = 0.0,
+        replace_existing: bool = False,
+    ) -> int:
+        """Add or update an ``AreaLoad`` (kN/m^2) on ``area_id``, creating ``pattern`` if absent."""
+        if not any(a.id == area_id for a in self.model.areas):
+            raise ValueError(f"Area '{area_id}' does not exist in model.")
+        pat_clean, new_pattern = self._resolve_or_create_pattern(pattern)
+        dir_clean = direction.strip() or "gravity"
+
+        removed: list[tuple[int, AreaLoad]] = []
+        if replace_existing:
+            removed = [
+                (index, al)
+                for index, al in enumerate(self.model.loads.area)
+                if al.area_id == area_id and al.pattern == pat_clean
+            ]
+
+        load = AreaLoad(
+            area_id=area_id,
+            pattern=pat_clean,
+            direction=dir_clean,
+            value=float(value),
+        )
+        self._record(
+            _AreaLoadEdit(
+                label=f"Add area load on {area_id} ({pat_clean})",
+                removed=removed,
+                added=[load],
+                added_pattern=new_pattern,
+            )
+        )
+        return len(self.model.loads.area)
+
+    def clear_area_loads(self, area_id: str, pattern: str | None = None) -> int:
+        """Remove area loads on ``area_id`` (optionally filtered by ``pattern``)."""
+        removed = [
+            (index, al)
+            for index, al in enumerate(self.model.loads.area)
+            if al.area_id == area_id and (pattern is None or al.pattern == pattern)
+        ]
+        if not removed:
+            return 0
+        self._record(
+            _AreaLoadEdit(
+                label=f"Clear {len(removed)} area load(s) on {area_id}",
                 removed=removed,
             )
         )

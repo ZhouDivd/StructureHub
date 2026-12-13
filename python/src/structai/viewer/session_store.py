@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 from pydantic import BaseModel, Field
 from PySide6.QtCore import QSettings
@@ -112,7 +111,11 @@ class SessionActionsMixin:
         self._sync_controls_from_options()
         self._sync_filter_widgets()
         if hasattr(self, "model_tree_panel") and self._model is not None:
-            self.model_tree_panel.sync_from_model(self._model, set(self._filter.hidden_member_ids))
+            self.model_tree_panel.sync_from_model(
+                self._model,
+                set(self._filter.hidden_member_ids),
+                set(self._filter.hidden_area_ids),
+            )
 
         if state.vtu_path and Path(state.vtu_path).is_file():
             self.load_vtu_file(state.vtu_path, scalar=state.vtu_scalar)
@@ -242,6 +245,8 @@ class SessionActionsMixin:
             elif p.suffix.lower() == ".vtu":
                 scalar = str(self.workbench_panel.vtu_scalar_combo.currentData() or "Mises_MPa")
                 self.load_vtu_file(p, scalar=scalar)
+            elif p.suffix.lower() == ".ydb":
+                self.import_yjk_ydb(p)
             else:
                 self.load_model(load_usm(p), path=p)
         except Exception as exc:

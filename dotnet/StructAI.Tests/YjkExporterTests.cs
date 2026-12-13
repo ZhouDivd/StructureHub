@@ -378,4 +378,113 @@ public sealed class YjkExporterTests
             if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, true);
         }
     }
+
+    [Fact]
+    public void Export_GlobalZLineLoad_NegatesToPositiveGravityInYdb()
+    {
+        var model = new UsmModel();
+        model.Materials.Add(new UsmMaterial { Id = "S355", Type = "steel", Grade = "Q355", E = 206000000.0, Nu = 0.3, Fy = 355000.0, Density = 78.5 });
+        model.Sections.Add(new UsmSection { Id = "H400", Shape = "i_section", MaterialId = "S355", Dims = new Dictionary<string, double> { ["h"] = 0.4, ["bf"] = 0.2, ["tw"] = 0.01, ["tf"] = 0.016 } });
+        model.Nodes.Add(new UsmNode { Id = "N1", Xyz = new[] { 0.0, 0.0, 3.6 } });
+        model.Nodes.Add(new UsmNode { Id = "N2", Xyz = new[] { 6.0, 0.0, 3.6 } });
+        model.Members.Add(new UsmMember { Id = "B1", INode = "N1", JNode = "N2", SectionId = "H400", Role = "beam" });
+        model.LoadPatterns.Add(new UsmLoadPattern { Id = "DEAD", Type = "dead", SelfWeightFactor = 1.0 });
+        model.Loads.Line.Add(new LineLoad { MemberId = "B1", Pattern = "DEAD", Direction = "global_z", ValI = -12.5, ValJ = -12.5 });
+
+        string ydbPath = TempYdbPath("global_z_line_load.ydb");
+        try
+        {
+            YdbExportReport report = YjkExporter.Export(model, ydbPath);
+            Assert.True(report.Ok);
+            Assert.Equal(1, report.LoadCount);
+
+            using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = ydbPath, Pooling = false }.ToString());
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT ShapeVal FROM tblLoadSect LIMIT 1";
+            string? shapeVal = cmd.ExecuteScalar()?.ToString();
+            Assert.NotNull(shapeVal);
+            Assert.Contains("12.500", shapeVal);
+            Assert.DoesNotContain("-12.500", shapeVal);
+        }
+        finally
+        {
+            string? dir = Path.GetDirectoryName(ydbPath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Export_NegativeBaseElevation_WritesBaseConnectMaxElevInMetersNotMillimeters()
+    {
+        var model = new UsmModel();
+        model.Materials.Add(new UsmMaterial
+        {
+            Id = "C35",
+            Type = "concrete",
+            Grade = "C35",
+            E = 3.15e7,
+            Nu = 0.2,
+            Density = 25.0,
+        });
+        model.Sections.Add(new UsmSection
+        {
+            Id = "COL500x500",
+            Shape = "rect",
+            MaterialId = "C35",
+            Dims = new Dictionary<string, double> { ["b"] = 0.5, ["h"] = 0.5 },
+        });
+        model.Sections.Add(new UsmSection
+        {
+            Id = "BM300x600",
+            Shape = "rect",
+            MaterialId = "C35",
+            Dims = new Dictionary<string, double> { ["b"] = 0.3, ["h"] = 0.6 },
+        });
+
+        model.Nodes.Add(new UsmNode
+        {
+            Id = "N_BASE_1",
+            Xyz = new[] { 0.0, 0.0, -2.0 },
+            Restraint = new[] { true, true, true, true, true, true },
+        });
+        model.Nodes.Add(new UsmNode
+        {
+            Id = "N_BASE_2",
+            Xyz = new[] { 6.0, 0.0, -2.0 },
+            Restraint = new[] { true, true, true, true, true, true },
+        });
+        model.Nodes.Add(new UsmNode { Id = "N_TOP_1", Xyz = new[] { 0.0, 0.0, 9.0 } });
+        model.Nodes.Add(new UsmNode { Id = "N_TOP_2", Xyz = new[] { 6.0, 0.0, 9.0 } });
+
+        model.Members.Add(new UsmMember { Id = "C1", INode = "N_BASE_1", JNode = "N_TOP_1", SectionId = "COL500x500", Role = "column" });
+        model.Members.Add(new UsmMember { Id = "C2", INode = "N_BASE_2", JNode = "N_TOP_2", SectionId = "COL500x500", Role = "column" });
+        model.Members.Add(new UsmMember { Id = "B1", INode = "N_TOP_1", JNode = "N_TOP_2", SectionId = "BM300x600", Role = "beam" });
+
+        string ydbPath = TempYdbPath("negative_base_elev.ydb");
+        try
+        {
+            YdbExportReport report = YjkExporter.Export(model, ydbPath);
+            Assert.True(report.Ok);
+
+            using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = ydbPath, Pooling = false }.ToString());
+            conn.Open();
+
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT LevelB FROM tblFloor ORDER BY No_ LIMIT 1";
+                Assert.Equal(-2000.0, Convert.ToDouble(cmd.ExecuteScalar()));
+            }
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT ParaVal FROM tblProjectPara WHERE ID=109";
+                Assert.Equal("-2", Convert.ToString(cmd.ExecuteScalar()));
+            }
+        }
+        finally
+        {
+            string? dir = Path.GetDirectoryName(ydbPath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
 }

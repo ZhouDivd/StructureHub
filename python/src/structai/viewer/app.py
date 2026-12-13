@@ -49,6 +49,8 @@ from structai.viewer.state import (
     ViewerFilter,
     ViewerMode,
     compute_model_bounds,
+    extract_grid_axes,
+    extract_story_elevations,
     is_light_background,
     resolve_background_color,
 )
@@ -59,6 +61,8 @@ from structai.viewer.themes import (
 )
 from structai.viewer.viewport_interaction import ViewportInteractionMixin
 from structai.viewer.vtu_clip_actions import VtuClipActionsMixin
+
+LARGE_MODEL_MEMBER_THRESHOLD = 2000
 
 
 class StructAIViewerWindow(
@@ -106,6 +110,8 @@ class StructAIViewerWindow(
         self._box_start_qt: tuple[float, float] | None = None
         self._box_dragging: bool = False
         self._right_rotating: bool = False
+        self._right_press_pos: Any = None
+        self._right_moved: bool = False
         self._box_overlay: QFrame | None = None
         self._ipc_bridge: Any | None = None
         self._ipc_timer: QTimer | None = None
@@ -187,6 +193,8 @@ class StructAIViewerWindow(
             self.load_model(load_usm(model_path), path=model_path, reset_filter=False)
         else:
             self._update_summary_card(None)
+            if hasattr(self, "_sync_project_dir_display"):
+                self._sync_project_dir_display()
 
         if enable_ipc:
             self._init_ipc()
@@ -235,12 +243,27 @@ class StructAIViewerWindow(
         if not self._options.case_name or (cases and self._options.case_name not in cases):
             self._options.case_name = _safe_resolve_default_case(model, self._options.case_name)
 
+        auto_wireframe = (
+            len(model.members) >= LARGE_MODEL_MEMBER_THRESHOLD
+            and bool(getattr(self._options, "show_extruded_sections", True))
+        )
+        if auto_wireframe:
+            self._options.show_extruded_sections = False
+            if hasattr(self, "extruded_action"):
+                self.extruded_action.blockSignals(True)
+                self.extruded_action.setChecked(False)
+                self.extruded_action.blockSignals(False)
+
         self._populate_model_controls(cases)
         self._sync_filter_widgets()
         self._sync_controls_from_options()
         self.workbench_panel.sync_from_model(model)
         if hasattr(self, "model_tree_panel"):
-            self.model_tree_panel.sync_from_model(model, set(self._filter.hidden_member_ids))
+            self.model_tree_panel.sync_from_model(
+                model,
+                set(self._filter.hidden_member_ids),
+                set(self._filter.hidden_area_ids),
+            )
         if hasattr(self, "plan_elev_panel"):
             self.plan_elev_panel.sync_from_model(model)
         if hasattr(self, "results_table_panel"):
@@ -261,10 +284,17 @@ class StructAIViewerWindow(
 
         self._update_window_title()
         self._update_anim_bar_state()
+        if hasattr(self, "_sync_project_dir_display"):
+            self._sync_project_dir_display()
         self.log_message(
             f"Loaded USM model '{model.meta.project}' "
             f"({len(model.nodes)} nodes, {len(model.members)} members)."
         )
+        if auto_wireframe:
+            self.log_message(
+                f"大模型（{len(model.members)} 根杆件）已自动启用线框优先模式以保障交互流畅度，"
+                "可在「显示 ▾」随时切回实体渲染。"
+            )
         self._orient_widget = None
         self._camera_initialized = False
         return self.refresh_scene(reset_camera=True)
@@ -746,7 +776,7 @@ class StructAIViewerWindow(
             local = url.toLocalFile() if hasattr(url, "toLocalFile") else ""
             if local:
                 p = Path(local)
-                if p.suffix.lower() in {".usm", ".json", ".dxf", ".pdf", ".vtu"}:
+                if p.suffix.lower() in {".usm", ".json", ".dxf", ".pdf", ".vtu", ".ydb"}:
                     paths.append(p)
         return paths
 
@@ -796,6 +826,14 @@ class StructAIViewerWindow(
                         else "Mises_MPa"
                     )
                     self.load_vtu_file(path, scalar=scalar, reset_camera=True, switch_tab=True)
+                elif ext == ".ydb":
+                    if getattr(self, "_headless", False) or not hasattr(
+                        self, "_start_import_yjk_ydb"
+                    ):
+                        self.import_yjk_ydb(path)
+                    else:
+                        self._start_import_yjk_ydb(path)
+                    self._add_recent_file(path)
             except Exception as exc:
                 self.log_message(f"拖放加载失败 ({path.name}): {exc}")
 
@@ -994,7 +1032,8 @@ class _ViewerCopilotHost:
         if member_ids is not None or node_ids is not None:
             mids = [str(m) for m in (member_ids or []) if m]
             nids = [str(n) for n in (node_ids or []) if n]
-            self._win.set_selection(member_ids=mids, node_ids=nids)
+            items = [("member", m) for m in mids] + [("node", n) for n in nids]
+            self._win.set_selection(items, append=False)
             if isolate:
                 if mids:
                     self._win._filter.member_ids = list(mids)
@@ -1092,6 +1131,92 @@ class _ViewerCopilotHost:
             panel.prompt_label.setText(
                 f"AI 已识别候选构件：{len(proposal.columns)} 根柱, {len(proposal.walls)} 段墙（青色虚线预览）"
             )
+
+    def select_objects(
+        self,
+        *,
+        member_ids: list[str] | None = None,
+        area_ids: list[str] | None = None,
+        node_ids: list[str] | None = None,
+        append: bool = False,
+    ) -> list[tuple[str, str]]:
+        """Programmatically select members, areas, and/or nodes in the 3D viewport."""
+        items: list[tuple[str, str]] = []
+        items.extend(("member", str(m)) for m in (member_ids or []) if str(m).strip())
+        items.extend(("area", str(a)) for a in (area_ids or []) if str(a).strip())
+        items.extend(("node", str(n)) for n in (node_ids or []) if str(n).strip())
+        return self._win.set_selection(items, append=append)
+
+    def set_view_filter(
+        self,
+        *,
+        stories: list[str] | None = None,
+        roles: list[str] | None = None,
+        section_id: str | None = None,
+        plan_story: str | None = None,
+        elevation_axis: str | None = None,
+        reset: bool = False,
+    ) -> dict[str, Any]:
+        """Switch story plan / elevation view or update visible story, role, and section filters."""
+        if reset:
+            self._win._on_reset_filter()
+            self._win.reset_3d_view()
+            return {"reset": True, "active_story": None, "stories": [], "roles": [], "section_ids": []}
+
+        model = self._win._model
+        if plan_story and model is not None:
+            elevations = extract_story_elevations(model)
+            matched = next(
+                ((name, elev) for name, elev in elevations if name.lower() == plan_story.strip().lower()),
+                None,
+            )
+            if matched is None:
+                matched = next(
+                    ((name, elev) for name, elev in elevations if plan_story.strip().lower() in name.lower()),
+                    None,
+                )
+            if matched is None:
+                avail = ", ".join(name for name, _ in elevations) or "无"
+                raise ValueError(f"未找到楼层 '{plan_story}'（可用楼层: {avail}）。")
+            self._win.set_plan_view(matched[0], matched[1])
+
+        if elevation_axis and model is not None:
+            token = elevation_axis.strip().upper()
+            xs, ys = extract_grid_axes(model)
+            if token.startswith("X") and token[1:].isdigit():
+                idx = int(token[1:]) - 1
+                if not (0 <= idx < len(xs)):
+                    raise ValueError(f"轴线索引 '{elevation_axis}' 超出 X 轴范围 (1..{len(xs)})。")
+                self._win.set_elevation_view("X", xs[idx])
+            elif token.startswith("Y") and token[1:].isdigit():
+                idx = int(token[1:]) - 1
+                if not (0 <= idx < len(ys)):
+                    raise ValueError(f"轴线索引 '{elevation_axis}' 超出 Y 轴范围 (1..{len(ys)})。")
+                self._win.set_elevation_view("Y", ys[idx])
+            else:
+                raise ValueError(f"无法识别立面轴线 '{elevation_axis}'，请使用如 'X1' 或 'Y2'。")
+
+        updates: dict[str, Any] = {}
+        if stories is not None:
+            updates["stories"] = [str(s).strip() for s in stories if str(s).strip()]
+        if roles is not None:
+            updates["roles"] = [str(r).strip().lower() for r in roles if str(r).strip()]
+        if section_id is not None:
+            sec = section_id.strip()
+            updates["section_ids"] = [sec] if sec else []
+        if updates:
+            new_filter = self._win._filter.model_copy(update=updates)
+            self._win.set_filter(new_filter)
+            if hasattr(self._win, "_sync_filter_widgets"):
+                self._win._sync_filter_widgets()
+
+        f = self._win._filter
+        return {
+            "active_story": getattr(self._win, "_active_story_name", None),
+            "stories": list(f.stories),
+            "roles": list(f.roles),
+            "section_ids": list(f.section_ids),
+        }
 
 
 def _apply_windows_app_user_model_id() -> None:

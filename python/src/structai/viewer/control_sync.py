@@ -19,6 +19,7 @@ from structai.viewer.state import (
     ViewerFilter,
     ViewerMode,
     available_cases,
+    extract_grid_axes,
     extract_member_groups,
     extract_story_elevations,
     resolve_default_case,
@@ -146,6 +147,12 @@ class ControlSyncMixin:
             if self._model is not None:
                 for sec in self._model.sections:
                     self.section_combo.addItem(f"{sec.id} ({sec.shape})", sec.id)
+            if hasattr(self, "viewport_hud"):
+                if self._model is not None:
+                    xs, ys = extract_grid_axes(self._model)
+                    self.viewport_hud.sync_story_elevation_choices(self._story_elevations, xs, ys)
+                else:
+                    self.viewport_hud.sync_story_elevation_choices([], [], [])
         finally:
             self._updating_controls = False
 
@@ -338,19 +345,56 @@ class ControlSyncMixin:
         self._filter.member_ids = []
         self.refresh_scene(reset_camera=False)
 
+    def _on_tree_hidden_areas_changed(self, hidden_area_ids: list[str]) -> None:
+        self._filter.hidden_area_ids = list(hidden_area_ids)
+        self._filter.area_ids = []
+        self.refresh_scene(reset_camera=False)
+
     def _on_tree_isolate_requested(self, member_ids: list[str]) -> None:
         if not member_ids:
             return
         self._filter.member_ids = list(member_ids)
+        self._filter.area_ids = ["__NONE__"]
         self._filter.hidden_member_ids = []
         self.refresh_scene(reset_camera=True)
         self.log_message(f"Isolated {len(member_ids)} members from model tree.")
+
+    def _on_tree_isolate_objects_requested(
+        self,
+        member_ids: list[str],
+        area_ids: list[str],
+    ) -> None:
+        if not member_ids and not area_ids:
+            return
+        self._filter.member_ids = list(member_ids) if member_ids else ["__NONE__"]
+        self._filter.area_ids = list(area_ids) if area_ids else ["__NONE__"]
+        if member_ids:
+            self._filter.hidden_member_ids = []
+        if area_ids:
+            self._filter.hidden_area_ids = []
+        self.refresh_scene(reset_camera=True)
+        self.log_message(
+            f"Isolated {len(member_ids)} member(s), {len(area_ids)} area(s) from model tree."
+        )
 
     def _on_tree_select_requested(self, member_ids: list[str]) -> None:
         if not member_ids:
             return
         self.set_selection([("member", mid) for mid in member_ids], append=False)
         self.log_message(f"Selected {len(member_ids)} members from model tree.")
+
+    def _on_tree_select_objects_requested(
+        self,
+        member_ids: list[str],
+        area_ids: list[str],
+    ) -> None:
+        if not member_ids and not area_ids:
+            return
+        items = [("member", mid) for mid in member_ids] + [("area", aid) for aid in area_ids]
+        self.set_selection(items, append=False)
+        self.log_message(
+            f"Selected {len(member_ids)} member(s), {len(area_ids)} area(s) from model tree."
+        )
 
     def _on_results_table_member_selected(self, member_id: str) -> None:
         if not member_id or self._model is None:
@@ -417,7 +461,12 @@ class ControlSyncMixin:
             return
         if self._model is not None:
             self.refresh_scene(reset_camera=not preserve_camera)
-            if doc_tabs is not None and doc_tabs.is_split_active() and vtu_path is not None and Path(vtu_path).is_file():
+            if (
+                doc_tabs is not None
+                and doc_tabs.is_split_active()
+                and vtu_path is not None
+                and Path(vtu_path).is_file()
+            ):
                 scalar = str(self.workbench_panel.vtu_scalar_combo.currentData() or "Mises_MPa")
                 self.load_vtu_file(vtu_path, scalar=scalar, reset_camera=False, switch_tab=False)
 
@@ -517,8 +566,46 @@ class ControlSyncMixin:
             finally:
                 self._updating_controls = False
         self.set_filter(ViewerFilter())
+        self._active_story_name = None
+        if hasattr(self, "viewport_hud"):
+            self.viewport_hud.set_active_story(None)
         if hasattr(self, "model_tree_panel"):
-            self.model_tree_panel.sync_from_model(self._model, set())
+            self.model_tree_panel.sync_from_model(self._model, set(), set())
+
+    def _sync_selection_filter_bar(self) -> None:
+        bar = getattr(self, "selection_filter_bar", None)
+        if bar is None or not hasattr(self, "get_selection_breakdown"):
+            return
+        bar.update_breakdown(self.get_selection_breakdown())
+        if hasattr(self, "_reposition_overlays"):
+            self._reposition_overlays()
+
+    def _on_hud_story_quick_selected(self, payload: object) -> None:
+        if getattr(self, "_updating_controls", False):
+            return
+        if payload is None:
+            self.reset_3d_view()
+            return
+        if isinstance(payload, tuple) and len(payload) == 2:
+            story_name, elev_z = payload
+            self.set_plan_view(str(story_name), float(elev_z))
+
+    def _on_hud_elevation_quick_selected(self, axis_type: str, coord: float) -> None:
+        if getattr(self, "_updating_controls", False):
+            return
+        self.set_elevation_view(str(axis_type), float(coord))
+
+    def _on_selection_filter_role(self, role_key: str, _additive: bool) -> None:
+        if not hasattr(self, "filter_selection"):
+            return
+        filtered = self.filter_selection(roles={str(role_key)})
+        self.log_message(f"选区已过滤为 `{role_key}` 类型（保留 {len(filtered)} 个）。")
+
+    def _on_selection_filter_section(self, section_id: str) -> None:
+        if not section_id or not hasattr(self, "filter_selection"):
+            return
+        filtered = self.filter_selection(section_id=str(section_id))
+        self.log_message(f"选区已按截面 `{section_id}` 过滤（保留 {len(filtered)} 个）。")
 
     def _sync_after_model_edit(self, note: str) -> None:
         if self.edit_session is None:
@@ -529,7 +616,11 @@ class ControlSyncMixin:
         self._populate_model_controls(cases)
         self.workbench_panel.sync_from_model(self._model)
         if hasattr(self, "model_tree_panel"):
-            self.model_tree_panel.sync_from_model(self._model, set(self._filter.hidden_member_ids))
+            self.model_tree_panel.sync_from_model(
+                self._model,
+                set(self._filter.hidden_member_ids),
+                set(self._filter.hidden_area_ids),
+            )
         if hasattr(self, "plan_elev_panel"):
             self.plan_elev_panel.sync_from_model(self._model)
         if hasattr(self, "results_table_panel"):

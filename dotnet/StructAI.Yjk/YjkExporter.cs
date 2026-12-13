@@ -516,10 +516,11 @@ public static class YjkExporter
         report.ConcreteUnitWeightKnM3 = concUnitWeight;
 
         int currentGlobalId = nextGlobalId - 1;
+        double baseConnectElevM = ResolveBaseConnectMaxElevM(model, nodeMap, stories);
         InsertProjectPara(conn, tx, 1, "20130301");
         InsertProjectPara(conn, tx, 4, currentGlobalId.ToString(CultureInfo.InvariantCulture));
         InsertProjectPara(conn, tx, 5, "1");
-        InsertProjectPara(conn, tx, 109, stories[0].LevelBMm.ToString(CultureInfo.InvariantCulture));
+        InsertProjectPara(conn, tx, 109, Math.Round(baseConnectElevM, 4).ToString("0.####", CultureInfo.InvariantCulture));
         InsertProjectPara(conn, tx, 604, "60402");
         InsertProjectPara(conn, tx, 801, concUnitWeight.ToString("0.##", CultureInfo.InvariantCulture));
 
@@ -606,7 +607,7 @@ public static class YjkExporter
             int? cond = ResolveYjkLoadCondition(al.Pattern, patternTypes, warnings);
             if (cond == null) continue;
             string dir = (al.Direction ?? "gravity").Trim().ToLowerInvariant();
-            double mag = dir == "z" ? -al.Value : al.Value;
+            double mag = dir is "z" or "global_z" ? -al.Value : al.Value;
             var target = cond == 1 ? live : dead;
             target[al.AreaId] = target.GetValueOrDefault(al.AreaId, 0.0) + mag;
         }
@@ -672,8 +673,8 @@ public static class YjkExporter
             if (cond == null) continue;
 
             string dir = (ll.Direction ?? "gravity").Trim().ToLowerInvariant();
-            double vi = dir == "z" ? -ll.ValI : ll.ValI;
-            double vj = dir == "z" ? -ll.ValJ : ll.ValJ;
+            double vi = dir is "z" or "global_z" ? -ll.ValI : ll.ValI;
+            double vj = dir is "z" or "global_z" ? -ll.ValJ : ll.ValJ;
 
             string shapeVal;
             if (dir is "x" or "y" or "local_2" or "local_3")
@@ -767,6 +768,93 @@ public static class YjkExporter
             EndXyz = new[] { nj.Xyz[0], nj.Xyz[1], nj.Xyz[2] },
             LengthM = Math.Round(lengthM, 6),
         };
+    }
+
+    private static double ResolveBaseConnectMaxElevM(
+        UsmModel model,
+        Dictionary<string, UsmNode> nodeMap,
+        List<YjkStory> stories)
+    {
+        if (stories.Count == 0)
+        {
+            return 0.0;
+        }
+
+        double defaultBaseM = stories[0].BotM;
+        var verticalTopNodeIds = new HashSet<string>(StringComparer.Ordinal);
+        var verticalBotNodeIds = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var m in model.Members)
+        {
+            if (!nodeMap.TryGetValue(m.INode, out var ni) || !nodeMap.TryGetValue(m.JNode, out var nj))
+            {
+                continue;
+            }
+            string role = (m.Role ?? string.Empty).Trim().ToLowerInvariant();
+            double zi = ni.Xyz[2];
+            double zj = nj.Xyz[2];
+            if (role == "column" || Math.Abs(zi - zj) > 0.25)
+            {
+                bool iIsBot = zi <= zj;
+                verticalBotNodeIds.Add(iIsBot ? m.INode : m.JNode);
+                verticalTopNodeIds.Add(iIsBot ? m.JNode : m.INode);
+            }
+        }
+
+        foreach (var area in model.Areas)
+        {
+            if (!string.Equals(area.Type, "wall", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            var pts = area.NodeIds.Where(nodeMap.ContainsKey).ToList();
+            if (pts.Count == 0)
+            {
+                continue;
+            }
+            double minZ = pts.Min(id => nodeMap[id].Xyz[2]);
+            double maxZ = pts.Max(id => nodeMap[id].Xyz[2]);
+            if (maxZ - minZ <= 0.1)
+            {
+                continue;
+            }
+            foreach (string id in pts)
+            {
+                double z = nodeMap[id].Xyz[2];
+                if (Math.Abs(z - minZ) <= 0.05)
+                {
+                    verticalBotNodeIds.Add(id);
+                }
+                else if (Math.Abs(z - maxZ) <= 0.05)
+                {
+                    verticalTopNodeIds.Add(id);
+                }
+            }
+        }
+
+        double? maxRestrainedBaseZ = null;
+        foreach (string nid in verticalBotNodeIds)
+        {
+            if (verticalTopNodeIds.Contains(nid))
+            {
+                continue;
+            }
+            if (!nodeMap.TryGetValue(nid, out var node))
+            {
+                continue;
+            }
+            if (node.Restraint != null && node.Restraint.Length >= 3 && node.Restraint[2])
+            {
+                double z = node.Xyz[2];
+                maxRestrainedBaseZ = maxRestrainedBaseZ.HasValue
+                    ? Math.Max(maxRestrainedBaseZ.Value, z)
+                    : z;
+            }
+        }
+
+        return maxRestrainedBaseZ.HasValue
+            ? Math.Max(defaultBaseM, maxRestrainedBaseZ.Value)
+            : defaultBaseM;
     }
 
     private static void InsertProjectPara(SqliteConnection conn, SqliteTransaction tx, int id, string val)

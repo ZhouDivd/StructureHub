@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import re
-import shutil
 from pathlib import Path
 from typing import Any
 
+from structai.project_paths import resolve_project_dir, resolve_solver_subdir
 from structai.viewer.copilot.tools import (
     CopilotHost,
     ToolOutcome,
@@ -16,26 +16,15 @@ from structai.viewer.copilot.tools import (
 )
 
 
-def _sanitize_ascii_stem(raw: str, fallback: str = "yjk_model") -> str:
-    ascii_only = raw.encode("ascii", errors="ignore").decode("ascii")
-    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", ascii_only).strip("_")
-    return cleaned or fallback
-
-
-def _is_pure_ascii_path(path: Path) -> bool:
-    return all(ord(ch) < 128 for ch in str(path))
-
-
 def _stage_active_usm(host: CopilotHost, usm_path_arg: str | None) -> tuple[Path, str]:
     from structai.usm.schema import save_usm
-    from structai.yjk.runner import DEFAULT_YJK_STAGE_ROOT
 
     raw = str(usm_path_arg or "").strip()
     if raw:
         resolved = Path(raw).resolve()
         if not resolved.is_file():
             raise FileNotFoundError(f"USM file not found: {resolved}")
-        return resolved, _sanitize_ascii_stem(resolved.stem)
+        return resolved, resolved.stem
 
     model = _require_model(host)
     model_path = host.get_model_path()
@@ -44,11 +33,24 @@ def _stage_active_usm(host: CopilotHost, usm_path_arg: str | None) -> tuple[Path
         if model_path is not None
         else (getattr(getattr(model, "meta", None), "project", None) or "yjk_model")
     )
-    stem = _sanitize_ascii_stem(str(raw_stem), fallback="yjk_model")
-    staged_path = DEFAULT_YJK_STAGE_ROOT / f"{stem}_staged.usm"
-    staged_path.parent.mkdir(parents=True, exist_ok=True)
-    save_usm(model, staged_path)
-    return staged_path, stem
+    stem = re.sub(r'[<>:"/\\|?*]+', "_", str(raw_stem)).strip() or "yjk_model"
+    edit_sess = host.get_edit_session()
+    is_dirty = bool(getattr(edit_sess, "dirty", False)) if edit_sess is not None else False
+    if model_path is not None:
+        resolved_model = Path(model_path).resolve()
+        if resolved_model.is_file() and not is_dirty:
+            return resolved_model, resolved_model.stem
+        resolved_model.parent.mkdir(parents=True, exist_ok=True)
+        save_usm(model, resolved_model)
+        return resolved_model, resolved_model.stem
+
+    get_dir_fn = getattr(host, "get_project_output_dir", None)
+    explicit_dir = get_dir_fn() if callable(get_dir_fn) else None
+    proj_dir = resolve_project_dir(explicit_dir=explicit_dir, fallback_name=stem)
+    saved_path = proj_dir / f"{stem}.usm"
+    saved_path.parent.mkdir(parents=True, exist_ok=True)
+    save_usm(model, saved_path)
+    return saved_path, stem
 
 
 def _parse_yjk_params(args: dict[str, Any]) -> Any:
@@ -98,43 +100,39 @@ def _handle_yjk_status(_host: CopilotHost, _args: dict[str, Any]) -> ToolOutcome
 
 def _handle_yjk_export_ydb(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
     from structai.runners.yjk_bridge import export_ydb
-    from structai.yjk.runner import DEFAULT_YJK_STAGE_ROOT
 
     usm_file, stem = _stage_active_usm(host, args.get("usm_path"))
     raw_ydb = str(args.get("ydb_path") or "").strip()
-    requested_ydb = Path(raw_ydb).resolve() if raw_ydb else None
-
-    if requested_ydb is not None and _is_pure_ascii_path(requested_ydb):
-        stage_ydb = requested_ydb
-        copy_target: Path | None = None
+    if raw_ydb:
+        requested_ydb = Path(raw_ydb).resolve()
     else:
-        stage_ydb = DEFAULT_YJK_STAGE_ROOT / f"{stem}.ydb"
-        copy_target = requested_ydb
+        get_dir_fn = getattr(host, "get_project_output_dir", None)
+        explicit_dir = get_dir_fn() if callable(get_dir_fn) else None
+        requested_ydb = (
+            resolve_solver_subdir(
+                "yjk",
+                model_path=host.get_model_path(),
+                explicit_project_dir=explicit_dir,
+                stem=stem,
+            )
+            / f"{stem}.ydb"
+        )
 
-    stage_ydb.parent.mkdir(parents=True, exist_ok=True)
+    requested_ydb.parent.mkdir(parents=True, exist_ok=True)
     sh = float(args["story_height_m"]) if args.get("story_height_m") else None
     write_loads = bool(args.get("write_loads", True))
     pre_params = _parse_yjk_params(args)
 
     report = export_ydb(
         usm_file,
-        stage_ydb,
+        requested_ydb,
         story_height_m=sh,
         write_loads=write_loads,
         preprocess_params=pre_params,
     )
 
-    final_ydb = Path(report.output_ydb) if report.output_ydb else stage_ydb
+    final_ydb = Path(report.output_ydb) if report.output_ydb else requested_ydb
     final_mapping = Path(report.mapping_path) if report.mapping_path else None
-    if copy_target is not None:
-        copy_target.parent.mkdir(parents=True, exist_ok=True)
-        if final_ydb.is_file():
-            shutil.copy2(final_ydb, copy_target)
-            final_ydb = copy_target
-        if final_mapping is not None and final_mapping.is_file():
-            target_mapping = copy_target.with_suffix(".mapping.json")
-            shutil.copy2(final_mapping, target_mapping)
-            final_mapping = target_mapping
 
     data = {
         "ok": report.ok,
@@ -167,19 +165,34 @@ def _handle_yjk_export_ydb(host: CopilotHost, args: dict[str, Any]) -> ToolOutco
 
 
 def _handle_yjk_run_and_pull(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
-    from structai.yjk.runner import DEFAULT_YJK_STAGE_ROOT, YjkRunner
+    from structai.yjk.runner import YjkRunner
 
     usm_file, stem = _stage_active_usm(host, args.get("usm_path"))
+    get_dir_fn = getattr(host, "get_project_output_dir", None)
+    host_proj_dir = get_dir_fn() if callable(get_dir_fn) else None
+    model_path = host.get_model_path()
+    model_stem = Path(model_path).stem if model_path is not None else stem
+
+    raw_proj_dir = str(args.get("project_dir") or "").strip()
+    if raw_proj_dir:
+        proj_dir = Path(raw_proj_dir).resolve()
+    else:
+        proj_dir = resolve_solver_subdir(
+            "yjk",
+            model_path=model_path,
+            explicit_project_dir=host_proj_dir,
+            stem=model_stem,
+        )
+
     raw_out = str(args.get("output_usm_path") or "").strip()
     if raw_out:
         out_usm = Path(raw_out).resolve()
+    elif model_path is not None:
+        orig = Path(model_path)
+        out_usm = orig.with_name(f"{orig.stem}_yjk_results.usm")
     else:
-        model_path = host.get_model_path()
-        if model_path is not None:
-            orig = Path(model_path)
-            out_usm = orig.with_name(f"{orig.stem}_yjk_results.usm")
-        else:
-            out_usm = DEFAULT_YJK_STAGE_ROOT / f"{stem}_yjk_results.usm"
+        base_dir = resolve_project_dir(explicit_dir=host_proj_dir, fallback_name=model_stem)
+        out_usm = base_dir / f"{model_stem}_yjk_results.usm"
     out_usm.parent.mkdir(parents=True, exist_ok=True)
 
     raw_copy_dir = str(args.get("copy_design_dir") or "").strip()
@@ -191,6 +204,7 @@ def _handle_yjk_run_and_pull(host: CopilotHost, args: dict[str, Any]) -> ToolOut
     _model, summary = YjkRunner().run(
         usm_file,
         out_usm,
+        project_dir=proj_dir,
         copy_design_dir=copy_dir,
         run_design=run_design,
         story_height_m=sh,
@@ -198,15 +212,26 @@ def _handle_yjk_run_and_pull(host: CopilotHost, args: dict[str, Any]) -> ToolOut
     )
 
     load_fn = getattr(host, "load_usm_file", None)
-    if callable(load_fn) and out_usm.is_file():
+    if summary.ok and callable(load_fn) and out_usm.is_file():
         load_fn(out_usm)
 
     summary_data = summary.model_dump()
+    if not summary.ok:
+        err_preview = (
+            "; ".join(summary.solver_errors[:5])
+            or "YJK 8.1 solver produced no design outputs."
+        )
+        return ToolOutcome(
+            ok=False,
+            summary=f"YJK 8.1 solver failed (elapsed={summary.elapsed_s:.1f}s): {err_preview}",
+            data=summary_data,
+            undoable=False,
+        )
     return ToolOutcome(
-        ok=bool(getattr(summary, "ok", True)),
+        ok=True,
         summary=(
-            f"Completed YJK 8.1 headless solve and loaded `{out_usm}` into StructAI Workbench "
-            f"(elapsed={summary.elapsed_s:.1f}s)."
+            f"Completed YJK 8.1 headless solve -> `{out_usm}` "
+            f"(project_dir=`{summary.project_dir or proj_dir}`, elapsed={summary.elapsed_s:.1f}s)."
         ),
         data=summary_data,
         undoable=False,
@@ -217,7 +242,6 @@ def _handle_yjk_read_results(host: CopilotHost, args: dict[str, Any]) -> ToolOut
     from structai.usm.schema import save_usm
     from structai.usm.validate import assert_valid_usm
     from structai.yjk.out_parser import parse_yjk_output_dir, populate_usm_from_yjk_results
-    from structai.yjk.runner import DEFAULT_YJK_STAGE_ROOT
 
     raw_dir = str(args.get("design_dir") or "").strip()
     if not raw_dir:
@@ -264,8 +288,15 @@ def _handle_yjk_read_results(host: CopilotHost, args: dict[str, Any]) -> ToolOut
             out_usm = Path(raw_out).resolve()
         else:
             model_path = host.get_model_path()
-            stem = _sanitize_ascii_stem(Path(model_path).stem if model_path else "yjk_model")
-            out_usm = DEFAULT_YJK_STAGE_ROOT / f"{stem}_yjk_results.usm"
+            get_dir_fn = getattr(host, "get_project_output_dir", None)
+            explicit_dir = get_dir_fn() if callable(get_dir_fn) else None
+            stem = Path(model_path).stem if model_path is not None else "yjk_model"
+            out_dir = resolve_project_dir(
+                model_path=model_path,
+                explicit_dir=explicit_dir,
+                fallback_name=stem,
+            )
+            out_usm = out_dir / f"{stem}_yjk_results.usm"
         out_usm.parent.mkdir(parents=True, exist_ok=True)
         save_usm(updated, out_usm)
         load_fn = getattr(host, "load_usm_file", None)
@@ -281,6 +312,76 @@ def _handle_yjk_read_results(host: CopilotHost, args: dict[str, Any]) -> ToolOut
             f"design_checks={len(parsed.design_checks)})."
         ),
         data=payload,
+    )
+
+
+def _handle_yjk_import_ydb(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
+    from structai.yjk import import_yjk_project_to_usm
+
+    raw_ydb = str(args.get("ydb_path") or "").strip()
+    if not raw_ydb:
+        raise ValueError("ydb_path is required.")
+    ydb_p = Path(raw_ydb).resolve()
+    if not ydb_p.exists():
+        raise FileNotFoundError(f"YJK .ydb file or directory not found: {ydb_p}")
+
+    raw_calc = str(args.get("calc_ydb_path") or "").strip()
+    calc_p = Path(raw_calc).resolve() if raw_calc else None
+    raw_design = str(args.get("design_dir") or "").strip()
+    design_p = Path(raw_design).resolve() if raw_design else None
+
+    load_into_viewer = bool(args.get("load_into_viewer", True))
+    raw_out = str(args.get("output_usm_path") or "").strip()
+    if raw_out:
+        target_usm: Path | None = Path(raw_out).resolve()
+    elif load_into_viewer:
+        if ydb_p.is_dir():
+            target_usm = ydb_p / f"{ydb_p.name}_imported.usm"
+        else:
+            target_usm = ydb_p.parent / f"{ydb_p.stem}_imported.usm"
+    else:
+        target_usm = None
+    if target_usm is not None:
+        target_usm.parent.mkdir(parents=True, exist_ok=True)
+
+    primary_cases_only = bool(args.get("primary_cases_only", True))
+    raw_cases = args.get("cases")
+    cases = (
+        [str(c).strip() for c in raw_cases if str(c).strip()]
+        if isinstance(raw_cases, list)
+        else None
+    )
+
+    model, report = import_yjk_project_to_usm(
+        ydb_p,
+        calc_ydb_path=calc_p,
+        design_dir=design_p,
+        output_usm_path=target_usm,
+        cases=cases,
+        primary_cases_only=primary_cases_only,
+    )
+
+    if load_into_viewer and target_usm is not None:
+        load_fn = getattr(host, "load_usm_file", None)
+        if callable(load_fn) and target_usm.is_file():
+            load_fn(target_usm)
+
+    report_data = report.model_dump() if hasattr(report, "model_dump") else dict(vars(report))
+    story_cnt = int(report_data.get("story_count", 0) or 0)
+    member_cnt = len(model.members)
+    area_cnt = len(model.areas)
+    load_cnt = int(report_data.get("load_count", 0) or 0)
+    case_cnt = len(report_data.get("result_cases") or [])
+    dest_label = f"`{target_usm}`" if target_usm is not None else "in-memory USM"
+    return ToolOutcome(
+        ok=True,
+        summary=(
+            f"Imported YJK `{ydb_p.name}` -> {dest_label} "
+            f"(stories={story_cnt}, members={member_cnt}, slabs={area_cnt}, "
+            f"loads={load_cnt}, result_cases={case_cnt})."
+        ),
+        data={**report_data, "usm_path": str(target_usm) if target_usm else None},
+        undoable=False,
     )
 
 
@@ -303,9 +404,8 @@ def register_yjk_tools(reg: ToolRegistry) -> None:
             name="yjk_export_ydb",
             description=(
                 "Export the active USM model (or a specified usm_path) directly into a YJK "
-                "`.ydb` database and `.mapping.json` via `structai-yjk.exe`. Works even on "
-                "models with 0 load patterns (`write_loads=True/False`). Stages non-ASCII paths "
-                "automatically via pure-ASCII `C:\\Temp\\structai_yjk_run`."
+                "`.ydb` database and `.mapping.json` inside the designated project directory "
+                "(supports Chinese/UTF-8 paths directly; works even with 0 load patterns)."
             ),
             parameters={
                 "type": "object",
@@ -335,6 +435,7 @@ def register_yjk_tools(reg: ToolRegistry) -> None:
                 "properties": {
                     "usm_path": {"type": "string"},
                     "output_usm_path": {"type": "string"},
+                    "project_dir": {"type": "string"},
                     "copy_design_dir": {"type": "string"},
                     "run_design": {"type": "boolean"},
                     "story_height_m": {"type": "number", "exclusiveMinimum": 0},
@@ -365,6 +466,33 @@ def register_yjk_tools(reg: ToolRegistry) -> None:
             },
             risk_level="read",
             handler=_handle_yjk_read_results,
+        )
+    )
+
+
+    reg.register(
+        ToolSpec(
+            name="yjk_import_ydb",
+            description=(
+                "Reverse-import an existing YJK `.ydb` database (`dtlmodel.ydb` / `model.ydb`, "
+                "or a YJK project directory) along with optional `dtlCalc.ydb` and `设计结果` "
+                "outputs into a USM model and optionally load it into StructAI Workbench."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "ydb_path": {"type": "string"},
+                    "calc_ydb_path": {"type": "string"},
+                    "design_dir": {"type": "string"},
+                    "output_usm_path": {"type": "string"},
+                    "primary_cases_only": {"type": "boolean"},
+                    "cases": {"type": "array", "items": {"type": "string"}},
+                    "load_into_viewer": {"type": "boolean"},
+                },
+                "required": ["ydb_path"],
+            },
+            risk_level="edit",
+            handler=_handle_yjk_import_ydb,
         )
     )
 

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -21,10 +25,27 @@ from PySide6.QtWidgets import (
     QToolButton,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from structai.viewer.state import ColorBy, ForceComponent
 from structai.viewer.themes import _BG_PRESET_ITEMS, _MODE_LABELS
+
+
+def _make_role_dot_icon(color_hex: str, size: int = 10) -> QIcon:
+    """Create a subtle circular colored dot icon for role filter chips."""
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(color_hex))
+        margin = 1
+        painter.drawEllipse(margin, margin, size - 2 * margin, size - 2 * margin)
+    finally:
+        painter.end()
+    return QIcon(pixmap)
 
 
 class _FlowLayout(QLayout):
@@ -136,6 +157,10 @@ class _FlowLayout(QLayout):
 class ViewportHudBar(QFrame):
     """Translucent top floating control pill parented to the 3D viewport container."""
 
+    storyQuickSelected = Signal(object)
+    elevationQuickSelected = Signal(str, float)
+    pickMaskChanged = Signal(str)
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("viewportHudPill")
@@ -223,23 +248,149 @@ class ViewportHudBar(QFrame):
             self.camera_buttons[cam_key] = btn
         layout.addWidget(cam_cluster)
 
-        self.bg_combo = QComboBox(self)
-        for label, hex_val in _BG_PRESET_ITEMS:
-            self.bg_combo.addItem(label, hex_val)
-        self.bg_combo.addItem("自定义...", "__custom__")
-        self.bg_combo.setToolTip("背景预设")
-        layout.addWidget(self.bg_combo)
-
-        self.bg_color_btn = QPushButton("选色", self)
-        self.bg_color_btn.setToolTip("选择自定义背景颜色")
-        layout.addWidget(self.bg_color_btn)
-
         self.display_menu_btn = QToolButton(self)
         self.display_menu_btn.setText("显示 ▾")
         self.display_menu_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.display_menu = QMenu(self.display_menu_btn)
         self.display_menu_btn.setMenu(self.display_menu)
+
+        bg_row = QWidget(self.display_menu)
+        bg_row.setStyleSheet("background: transparent;")
+        bg_layout = QHBoxLayout(bg_row)
+        bg_layout.setContentsMargins(8, 4, 8, 4)
+        bg_layout.setSpacing(6)
+
+        bg_label = QLabel("背景:", bg_row)
+        bg_label.setStyleSheet("background: transparent;")
+        bg_layout.addWidget(bg_label)
+
+        self.bg_combo = QComboBox(bg_row)
+        for label, hex_val in _BG_PRESET_ITEMS:
+            self.bg_combo.addItem(label, hex_val)
+        self.bg_combo.addItem("自定义...", "__custom__")
+        self.bg_combo.setToolTip("背景预设")
+        bg_layout.addWidget(self.bg_combo)
+
+        self.bg_color_btn = QPushButton("选色", bg_row)
+        self.bg_color_btn.setToolTip("选择自定义背景颜色")
+        bg_layout.addWidget(self.bg_color_btn)
+
+        self.bg_menu_action = QWidgetAction(self.display_menu)
+        self.bg_menu_action.setDefaultWidget(bg_row)
+        self.display_menu.addAction(self.bg_menu_action)
+        self.display_menu.addSeparator()
+
         layout.addWidget(self.display_menu_btn)
+
+        story_cluster = QWidget(self)
+        story_layout = QHBoxLayout(story_cluster)
+        story_layout.setContentsMargins(0, 0, 0, 0)
+        story_layout.setSpacing(2)
+
+        self.story_prev_btn = QToolButton(self)
+        self.story_prev_btn.setText("◀")
+        self.story_prev_btn.setToolTip("上一/下一楼层")
+        story_layout.addWidget(self.story_prev_btn)
+
+        self.story_quick_combo = QComboBox(self)
+        self.story_quick_combo.addItem("3D 全楼", None)
+        self.story_quick_combo.setMinimumWidth(96)
+        self.story_quick_combo.setToolTip("快速切换楼层平面 / 3D 全楼")
+        story_layout.addWidget(self.story_quick_combo)
+
+        self.story_next_btn = QToolButton(self)
+        self.story_next_btn.setText("▶")
+        self.story_next_btn.setToolTip("切换楼层")
+        story_layout.addWidget(self.story_next_btn)
+        layout.addWidget(story_cluster)
+
+        self.elev_quick_combo = QComboBox(self)
+        self.elev_quick_combo.addItem("立面 ▾", None)
+        self.elev_quick_combo.setToolTip("快速切换轴线立面")
+        layout.addWidget(self.elev_quick_combo)
+
+        self.pick_mask_combo = QComboBox(self)
+        for mask_label, mask_val in (
+            ("拾取: 全部", "all"),
+            ("仅楼板", "slab"),
+            ("仅梁", "beam"),
+            ("仅柱", "column"),
+            ("仅板/墙", "area"),
+            ("仅节点", "node"),
+        ):
+            self.pick_mask_combo.addItem(mask_label, mask_val)
+        self.pick_mask_combo.setToolTip("拾取/框选过滤掩码")
+        layout.addWidget(self.pick_mask_combo)
+
+        self.story_prev_btn.clicked.connect(lambda: self._step_story(-1))
+        self.story_next_btn.clicked.connect(lambda: self._step_story(1))
+        self.story_quick_combo.currentIndexChanged.connect(self._on_story_combo_changed)
+        self.elev_quick_combo.currentIndexChanged.connect(self._on_elev_combo_changed)
+        self.pick_mask_combo.currentIndexChanged.connect(self._on_pick_mask_changed)
+
+    def _step_story(self, delta: int) -> None:
+        count = self.story_quick_combo.count()
+        if count <= 0:
+            return
+        nxt = max(0, min(count - 1, self.story_quick_combo.currentIndex() + delta))
+        if nxt != self.story_quick_combo.currentIndex():
+            self.story_quick_combo.setCurrentIndex(nxt)
+
+    def _on_story_combo_changed(self, idx: int) -> None:
+        self.storyQuickSelected.emit(self.story_quick_combo.itemData(idx))
+
+    def _on_elev_combo_changed(self, idx: int) -> None:
+        data = self.elev_quick_combo.itemData(idx)
+        if isinstance(data, tuple) and len(data) == 2:
+            self.elevationQuickSelected.emit(str(data[0]), float(data[1]))
+
+    def _on_pick_mask_changed(self, idx: int) -> None:
+        mask = self.pick_mask_combo.itemData(idx)
+        self.pickMaskChanged.emit(str(mask or "all"))
+
+    def sync_story_elevation_choices(
+        self,
+        stories: list[tuple[str, float]],
+        xs: list[float],
+        ys: list[float],
+    ) -> None:
+        """Populate story plan and grid elevation quick-switchers without firing signals."""
+        self.story_quick_combo.blockSignals(True)
+        self.elev_quick_combo.blockSignals(True)
+        try:
+            self.story_quick_combo.clear()
+            self.story_quick_combo.addItem("3D 全楼", None)
+            for name, elev_z in stories:
+                self.story_quick_combo.addItem(
+                    f"{name} ({float(elev_z):.2f}m)", (str(name), float(elev_z))
+                )
+
+            self.elev_quick_combo.clear()
+            self.elev_quick_combo.addItem("立面 ▾", None)
+            for xv in xs:
+                self.elev_quick_combo.addItem(f"X={float(xv):.2f}m", ("X", float(xv)))
+            for yv in ys:
+                self.elev_quick_combo.addItem(f"Y={float(yv):.2f}m", ("Y", float(yv)))
+        finally:
+            self.story_quick_combo.blockSignals(False)
+            self.elev_quick_combo.blockSignals(False)
+        self.reposition_in_host()
+
+    def set_active_story(self, name: str | None) -> None:
+        """Sync active story selection in combo without emitting signals."""
+        self.story_quick_combo.blockSignals(True)
+        try:
+            if name is None or not str(name).strip():
+                self.story_quick_combo.setCurrentIndex(0)
+                return
+            target = str(name).strip()
+            for idx in range(1, self.story_quick_combo.count()):
+                data = self.story_quick_combo.itemData(idx)
+                if isinstance(data, tuple) and len(data) >= 1 and str(data[0]) == target:
+                    self.story_quick_combo.setCurrentIndex(idx)
+                    return
+        finally:
+            self.story_quick_combo.blockSignals(False)
 
     def reposition_in_host(self) -> None:
         """Clamp width to the host viewport, adjust wrapping height, and center at top."""
@@ -256,6 +407,142 @@ class ViewportHudBar(QFrame):
         x = max(8, (host.width() - self.width()) // 2)
         y = 10
         self.move(x, y)
+        self.raise_()
+
+
+class SelectionFilterBar(QFrame):
+    """Floating selection breakdown and role/section filter pill below the top HUD bar."""
+
+    filterRoleRequested = Signal(str, bool)
+    filterSectionRequested = Signal(str)
+    clearSelectionRequested = Signal()
+
+    _ROLE_ITEMS: tuple[tuple[str, str], ...] = (
+        ("column", "柱"),
+        ("beam", "梁"),
+        ("brace", "撑"),
+        ("slab", "板"),
+        ("wall", "墙"),
+        ("node", "节点"),
+        ("other", "其他"),
+    )
+    _ROLE_LABELS: dict[str, str] = dict(_ROLE_ITEMS)
+    _ROLE_COLORS: dict[str, str] = {
+        "column": "#3b82f6",
+        "beam": "#f59e0b",
+        "brace": "#10b981",
+        "slab": "#06b6d4",
+        "wall": "#94a3b8",
+        "node": "#a855f7",
+        "other": "#64748b",
+    }
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("viewportHudPill")
+        self._last_top_y: int = 56
+        sp = QSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        sp.setHeightForWidth(True)
+        self.setSizePolicy(sp)
+
+        layout = _FlowLayout(self, margins=(10, 4, 10, 4), h_spacing=5, v_spacing=4)
+
+        self.summary_label = QLabel("已选: 0", self)
+        layout.addWidget(self.summary_label)
+
+        self.role_buttons: dict[str, QPushButton] = {}
+        for role_key, role_label in self._ROLE_ITEMS:
+            btn = QPushButton(role_label, self)
+            btn.setProperty("chip", True)
+            btn.setToolTip(f"仅保留{role_label} (按住 Ctrl 可叠加)")
+            color_hex = self._ROLE_COLORS.get(role_key)
+            if color_hex:
+                btn.setIcon(_make_role_dot_icon(color_hex))
+                btn.setIconSize(QSize(10, 10))
+            btn.hide()
+            btn.clicked.connect(lambda _chk=False, k=role_key: self._on_role_clicked(k))
+            layout.addWidget(btn)
+            self.role_buttons[role_key] = btn
+
+        self.section_filter_combo = QComboBox(self)
+        self.section_filter_combo.addItem("按截面筛选 ▾", "")
+        self.section_filter_combo.setToolTip("按截面/板厚过滤当前选择")
+        self.section_filter_combo.currentIndexChanged.connect(self._on_section_combo_changed)
+        layout.addWidget(self.section_filter_combo)
+
+        self.clear_btn = QToolButton(self)
+        self.clear_btn.setText("清空")
+        self.clear_btn.setToolTip("清空当前选择")
+        self.clear_btn.clicked.connect(self.clearSelectionRequested)
+        layout.addWidget(self.clear_btn)
+
+        self.hide()
+
+    def _on_role_clicked(self, role_key: str) -> None:
+        ctrl = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier)
+        self.filterRoleRequested.emit(role_key, ctrl)
+
+    def _on_section_combo_changed(self, idx: int) -> None:
+        sec = self.section_filter_combo.itemData(idx)
+        if sec:
+            self.filterSectionRequested.emit(str(sec))
+            self.section_filter_combo.blockSignals(True)
+            try:
+                self.section_filter_combo.setCurrentIndex(0)
+            finally:
+                self.section_filter_combo.blockSignals(False)
+
+    def update_breakdown(self, breakdown: dict[str, Any]) -> None:
+        """Update role chips and section dropdown from selection breakdown; hide if empty."""
+        total = int(breakdown.get("total", 0) or 0)
+        if total <= 0:
+            self.hide()
+            return
+
+        self.summary_label.setText(f"已选: {total}")
+        counts = breakdown.get("counts", {}) or {}
+        for key, btn in self.role_buttons.items():
+            cnt = int(counts.get(key, 0) or 0)
+            label = self._ROLE_LABELS.get(key, key)
+            if cnt > 0:
+                btn.setText(f"{label} {cnt}")
+                btn.show()
+            else:
+                btn.hide()
+
+        sections = breakdown.get("sections", {}) or {}
+        self.section_filter_combo.blockSignals(True)
+        try:
+            self.section_filter_combo.clear()
+            self.section_filter_combo.addItem("按截面筛选 ▾", "")
+            for sec, cnt in sorted(
+                sections.items(),
+                key=lambda kv: (-int(kv[1]), str(kv[0])),
+            ):
+                self.section_filter_combo.addItem(f"{sec} ({int(cnt)})", str(sec))
+            self.section_filter_combo.setVisible(bool(sections))
+        finally:
+            self.section_filter_combo.blockSignals(False)
+
+        self.show()
+        self.reposition_in_host()
+
+    def reposition_in_host(self, top_y: int | None = None) -> None:
+        """Clamp width to host, adjust wrapping height, and center at ``y = top_y``."""
+        if top_y is not None:
+            self._last_top_y = int(top_y)
+        host = self.parentWidget()
+        if host is None:
+            return
+        max_w = max(240, host.width() - 24)
+        self.setMaximumWidth(max_w)
+        self.adjustSize()
+        target_w = min(max_w, self.width())
+        wrapped_h = self.heightForWidth(target_w)
+        if wrapped_h > 0:
+            self.resize(target_w, wrapped_h)
+        x = max(8, (host.width() - self.width()) // 2)
+        self.move(x, self._last_top_y)
         self.raise_()
 
 
@@ -436,6 +723,7 @@ FlowLayout = _FlowLayout
 __all__ = [
     "FlowLayout",
     "ViewportHudBar",
+    "SelectionFilterBar",
     "FloatingInspectorCard",
     "FloatingAnimBar",
 ]

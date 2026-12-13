@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal
 
+import numpy as np
 from pydantic import BaseModel, Field
 
 from structai.usm import Area, Member, Node, UsmModel
@@ -132,6 +133,8 @@ class SceneBuildResult:
     nodes_cloud: Any | None = None
     supports_glyphs: Any | None = None
     loads_glyphs: Any | None = None
+    load_label_positions: np.ndarray | None = None
+    load_label_texts: list[str] = field(default_factory=list)
     local_axes_glyphs: Any | None = None
     diagram_mesh: Any | None = None
     diagram_outline: Any | None = None
@@ -429,7 +432,16 @@ def filter_members(
                 my = 0.5 * (float(ni.xyz[1]) + float(nj.xyz[1]))
                 mz = 0.5 * (float(ni.xyz[2]) + float(nj.xyz[2]))
                 if not _point_in_clip_box(mx, my, mz, clip_box):
-                    continue
+                    z_top = max(float(ni.xyz[2]), float(nj.xyz[2]))
+                    cx0, cx1, cy0, cy1, cz0, cz1 = clip_box
+                    col_top_hit = (
+                        m.role.lower() == "column"
+                        and cx0 <= mx <= cx1
+                        and cy0 <= my <= cy1
+                        and cz0 <= z_top <= cz1
+                    )
+                    if not col_top_hit:
+                        continue
         selected.append(m)
     return selected
 

@@ -467,9 +467,13 @@ def build_beam_column_box():
     z_top_dia = z_tos - 0.5 * max_tf_deep
     z_bot_deep_dia = -0.5 * max_h + 0.5 * max_tf_deep
 
+    beam_tf_only_max = max((item[2] for item in beam_depths), default=dia_t_mm)
     beam_dz_align = {}
     beam_haunch_drop = {}
-    diaphragm_specs = [('Top', z_top_dia, max(dia_t_mm, beam_tf_max)), ('BotMain', z_bot_deep_dia, max(dia_t_mm, max_tf_deep))]
+    diaphragm_specs = []
+    if top_col_idx is not None:
+        diaphragm_specs.append(('Top', z_top_dia, max(dia_t_mm, beam_tf_max)))
+    diaphragm_specs.append(('BotMain', z_bot_deep_dia, max(dia_t_mm, max_tf_deep)))
 
     for idx, b_h, b_tf in beam_depths:
         delta_h = max(0.0, max_h - b_h)
@@ -491,6 +495,9 @@ def build_beam_column_box():
 
     use_solid = float(geom.get('use_solid_elements', 0.0)) >= 0.5
     col_half_h = max(col_half_h, 0.5 * max_h + 200.0)
+    col_bot_h = col_half_h
+    col_top_h = col_half_h if top_col_idx is not None else z_tos
+    col_total_h = col_bot_h + col_top_h
 
     if use_solid:
         solid_col_mesh = max(18.0, min(35.0, min(col_x_mm, col_y_mm) / 12.0))
@@ -500,11 +507,11 @@ def build_beam_column_box():
             col_x_mm=col_x_mm,
             col_y_mm=col_y_mm,
             col_t_mm=col_t_mm,
-            length_mm=2.0 * col_half_h,
+            length_mm=col_total_h,
             mesh_size=solid_col_mesh,
         )
         col_inst = a.Instance(name='BoxColInst', part=p_col, dependent=ON)
-        a.translate(instanceList=(col_inst.name,), vector=(0.0, 0.0, -col_half_h))
+        a.translate(instanceList=(col_inst.name,), vector=(0.0, 0.0, -col_bot_h))
 
         inner_x = max(10.0, col_x_mm - 2.0 * col_t_mm)
         inner_y = max(10.0, col_y_mm - 2.0 * col_t_mm)
@@ -523,22 +530,40 @@ def build_beam_column_box():
                 tieRotations=OFF,
             )
 
+        if top_col_idx is None:
+            p_cap = _make_solid_diaphragm(m, 'CapPlate', col_x_mm, col_y_mm, beam_tf_only_max, solid_col_mesh)
+            p_cap.Surface(
+                side1Faces=_faces_near_z(p_cap, 0.0, tol=max(1.0, 0.4 * beam_tf_only_max)),
+                name='CapBotSurf',
+            )
+            cap_inst = a.Instance(name='CapPlateInst', part=p_cap, dependent=ON)
+            a.translate(instanceList=(cap_inst.name,), vector=(0.0, 0.0, col_top_h))
+            m.Tie(
+                name='Tie_CapPlate',
+                main=col_inst.surfaces['OuterFaceSurf'],
+                secondary=cap_inst.surfaces['CapBotSurf'],
+                positionToleranceMethod=SPECIFIED,
+                positionTolerance=dia_tol,
+                adjust=OFF,
+                tieRotations=OFF,
+            )
+
         rp_bindings = []
         if bot_col_idx is not None:
             rp_bindings.append({
                 'stub_index': bot_col_idx,
                 'stub': stubs[bot_col_idx],
-                'rp_point': (0.0, 0.0, -col_half_h),
+                'rp_point': (0.0, 0.0, -col_bot_h),
                 'edge_set': col_inst.surfaces['InnerFaceSurf'],
-                'actual_arm_mm': col_half_h,
+                'actual_arm_mm': col_bot_h,
             })
         if top_col_idx is not None:
             rp_bindings.append({
                 'stub_index': top_col_idx,
                 'stub': stubs[top_col_idx],
-                'rp_point': (0.0, 0.0, col_half_h),
+                'rp_point': (0.0, 0.0, col_top_h),
                 'edge_set': col_inst.surfaces['OuterFaceSurf'],
-                'actual_arm_mm': col_half_h,
+                'actual_arm_mm': col_top_h,
             })
 
         for idx, stub in enumerate(stubs):
@@ -603,12 +628,12 @@ def build_beam_column_box():
         sec_name='Sec_BoxColumn',
         x_mid=col_x_mid,
         y_mid=col_y_mid,
-        length_mm=2.0 * col_half_h,
+        length_mm=col_total_h,
         t_mm=col_t_mm,
         mesh_size=col_mesh,
     )
     col_inst = a.Instance(name='BoxColInst', part=p_col, dependent=ON)
-    a.translate(instanceList=(col_inst.name,), vector=(0.0, 0.0, -col_half_h))
+    a.translate(instanceList=(col_inst.name,), vector=(0.0, 0.0, -col_bot_h))
 
     dia_tol = max(10.0, col_t_mm)
     for tag, z_lvl, t_dia in diaphragm_specs:
@@ -640,22 +665,50 @@ def build_beam_column_box():
             tieRotations=ON,
         )
 
+    if top_col_idx is None:
+        p_cap = m.Part(name='CapPlate', dimensionality=THREE_D, type=DEFORMABLE_BODY)
+        sk_cap = m.ConstrainedSketch(
+            name='Sketch_CapPlate',
+            sheetSize=max(1000.0, max(col_x_mm, col_y_mm) * 4.0),
+        )
+        sk_cap.rectangle(
+            point1=(-0.5 * col_x_mm, -0.5 * col_y_mm),
+            point2=(0.5 * col_x_mm, 0.5 * col_y_mm),
+        )
+        p_cap.BaseShell(sketch=sk_cap)
+        _make_shell_section(m, 'Sec_CapPlate', beam_tf_only_max)
+        _assign_shell_section(p_cap, p_cap.faces, 'Sec_CapPlate', set_name='CapFaces')
+        p_cap.Set(edges=p_cap.edges, name='CapEdgeSet')
+        _mesh_shell_part(p_cap, col_mesh)
+
+        cap_inst = a.Instance(name='CapPlateInst', part=p_cap, dependent=ON)
+        a.translate(instanceList=(cap_inst.name,), vector=(0.0, 0.0, col_top_h))
+        m.Tie(
+            name='Tie_CapPlate',
+            main=col_inst.surfaces['PartSurf'],
+            secondary=cap_inst.sets['CapEdgeSet'],
+            positionToleranceMethod=SPECIFIED,
+            positionTolerance=dia_tol,
+            adjust=ON,
+            tieRotations=ON,
+        )
+
     rp_bindings = []
     if bot_col_idx is not None:
         rp_bindings.append({
             'stub_index': bot_col_idx,
             'stub': stubs[bot_col_idx],
-            'rp_point': (0.0, 0.0, -col_half_h),
+            'rp_point': (0.0, 0.0, -col_bot_h),
             'edge_set': col_inst.sets['InnerEdgeSet'],
-            'actual_arm_mm': col_half_h,
+            'actual_arm_mm': col_bot_h,
         })
     if top_col_idx is not None:
         rp_bindings.append({
             'stub_index': top_col_idx,
             'stub': stubs[top_col_idx],
-            'rp_point': (0.0, 0.0, col_half_h),
+            'rp_point': (0.0, 0.0, col_top_h),
             'edge_set': col_inst.sets['OuterEdgeSet'],
-            'actual_arm_mm': col_half_h,
+            'actual_arm_mm': col_top_h,
         })
 
     for idx, stub in enumerate(stubs):

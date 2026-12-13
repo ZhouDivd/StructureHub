@@ -12,8 +12,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
+from PySide6.QtWidgets import QFileDialog
 
+from structai.project_paths import (
+    get_configured_project_root,
+    resolve_project_dir,
+    set_configured_project_root,
+)
 from structai.usm import load_usm
 
 _TASK_HINT = "已有后台任务在运行"
@@ -86,10 +93,57 @@ class SolveActionsMixin:
     # ------------------------------------------------------------------
     # Actions
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Project directory resolution & actions
+    # ------------------------------------------------------------------
+    def get_project_output_dir(self) -> Path:
+        """Return the designated engineering directory for solver and report outputs."""
+        fallback = "structai_project"
+        if self._model is not None and (self._model.meta.project or "").strip():
+            fallback = self._model.meta.project.strip()
+        return resolve_project_dir(
+            model_path=self._model_path,
+            fallback_name=fallback,
+        )
+
+    def set_project_output_dir(self, path: str | Path | None) -> Path | None:
+        """Persist a user-selected default project root and refresh the UI readout."""
+        saved = set_configured_project_root(path)
+        self._sync_project_dir_display()
+        return saved
+
+    def _sync_project_dir_display(self) -> None:
+        panel = getattr(self, "workbench_panel", None)
+        if panel is None or not hasattr(panel, "project_dir_edit"):
+            return
+        proj_dir = self.get_project_output_dir()
+        configured = get_configured_project_root()
+        text = str(proj_dir)
+        panel.project_dir_edit.setText(text)
+        prefix = "指定根目录" if configured is not None else "默认工程目录"
+        panel.project_dir_edit.setToolTip(f"{prefix}: {text}")
+
+    def _on_select_project_dir_dialog(self) -> None:
+        current = str(get_configured_project_root() or self.get_project_output_dir())
+        chosen = QFileDialog.getExistingDirectory(self, "选择工程输出根目录", current)
+        if not chosen:
+            return
+        saved = self.set_project_output_dir(chosen)
+        self.log_message(f"已设置工程输出目录: {saved}")
+
+    def _on_open_project_dir(self) -> None:
+        proj_dir = self.get_project_output_dir()
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(proj_dir)))
+
     def _ensure_saved_usm_path(self) -> Path:
         if self._model is None:
             raise RuntimeError("No USM model loaded.")
-        out = self._model_path or Path(r"C:\Temp\structai_run\workbench_input.usm")
+        if self._model_path is not None:
+            out = self._model_path
+        else:
+            proj_name = (self._model.meta.project or "workbench_input").strip() or "workbench_input"
+            out = self.get_project_output_dir() / f"{proj_name}.usm"
         if self.edit_session is not None and (self.edit_session.dirty or self._model_path is None):
             out = self.save_model(out)
         return out
@@ -100,21 +154,26 @@ class SolveActionsMixin:
         except Exception as exc:
             self.log_message(f"ETABS solve aborted: {exc}")
             return
-        usm_out = usm_in.with_name(f"{usm_in.stem}_results.usm")
+        proj_dir = self.get_project_output_dir()
+        usm_out = proj_dir / f"{usm_in.stem}_results.usm"
+        final_edb = proj_dir / f"{usm_in.stem}.edb"
 
-        def _task(token: Any) -> tuple[Path, Any]:
+        def _task(token: Any) -> tuple[Path, Path, Any]:
             from structai.runners import EtabsCliRunner
 
             token.raise_if_cancelled()
-            summary = EtabsCliRunner().run(usm_in, usm_out)
+            proj_dir.mkdir(parents=True, exist_ok=True)
+            summary = EtabsCliRunner().run(usm_in, usm_out, edb_path=final_edb)[1]
             token.raise_if_cancelled()
-            return usm_out, summary
+            return usm_out, final_edb, summary
 
-        def _done(payload: tuple[Path, Any]) -> None:
-            out_path, summary = payload
+        def _done(payload: tuple[Path, Path, Any]) -> None:
+            out_path, edb_saved, summary = payload
             self.load_model(load_usm(out_path), path=out_path)
             eq_ok = getattr(summary.equilibrium, "all_balanced", "N/A")
-            self.log_message(f"ETABS solve completed -> {out_path} (equilibrium ok={eq_ok})")
+            self.log_message(
+                f"ETABS solve completed -> {out_path} (edb={edb_saved}, equilibrium ok={eq_ok})"
+            )
 
         def _failed(error: str) -> None:
             self.log_message(f"ETABS analysis failed: {error}")
@@ -127,7 +186,8 @@ class SolveActionsMixin:
         except Exception as exc:
             self.log_message(f"YJK solve aborted: {exc}")
             return
-        usm_out = usm_in.with_name(f"{usm_in.stem}_yjk_results.usm")
+        yjk_proj_dir = self.get_project_output_dir()
+        usm_out = yjk_proj_dir / f"{usm_in.stem}_yjk_results.usm"
         pre_params = getattr(self, "_yjk_preprocess_params", None)
 
         def _task(token: Any) -> tuple[Path, Any]:
@@ -137,6 +197,7 @@ class SolveActionsMixin:
             _, summary = YjkRunner().run(
                 usm_in,
                 usm_out,
+                project_dir=yjk_proj_dir,
                 preprocess_params=pre_params,
             )
             token.raise_if_cancelled()
@@ -144,10 +205,17 @@ class SolveActionsMixin:
 
         def _done(payload: tuple[Path, Any]) -> None:
             out_path, summary = payload
+            if not summary.ok:
+                err = "; ".join(summary.solver_errors[:5]) or "YJK 求解未生成结果文件"
+                self.log_message(
+                    f"YJK 8.1 求解失败（工程目录: {summary.project_dir or yjk_proj_dir}）: {err}"
+                )
+                return
             self.load_model(load_usm(out_path), path=out_path)
             self.log_message(
                 f"YJK 8.1 solve completed -> {out_path} "
-                f"(mass={summary.total_mass_t:.1f}t, "
+                f"(project={summary.project_dir or yjk_proj_dir}, "
+                f"mass={summary.total_mass_t:.1f}t, "
                 f"ratio={summary.torsion_period_ratio:.3f}, "
                 f"design={summary.concrete_design_count})"
             )
@@ -168,7 +236,7 @@ class SolveActionsMixin:
             else select_critical_joint(self._model, self._options.case_name)
         )
         spec = extract_joint_handoff(self._model, target_node, self._options.case_name)
-        out_dir = (self._model_path.parent if self._model_path else Path("output")) / "abaqus"
+        out_dir = self.get_project_output_dir() / "abaqus"
         handoff_path = save_handoff_spec(spec, out_dir / f"handoff_{spec.node_id}.json")
         self._last_handoff_path = handoff_path
         self.focus_object("node", spec.node_id)
@@ -192,15 +260,11 @@ class SolveActionsMixin:
             else select_critical_joint(self._model, self._options.case_name)
         )
         spec = extract_joint_handoff(self._model, target_node, self._options.case_name)
-        out_dir = (
-            (self._model_path.parent if self._model_path else Path("output"))
-            / "abaqus"
-            / f"{spec.node_id}_{spec.case_name}"
-        )
+        out_dir = self.get_project_output_dir() / "abaqus" / f"{spec.node_id}_{spec.case_name}"
 
         def _task(token: Any) -> Any:
             token.raise_if_cancelled()
-            result = AbaqusJointRunner().run(spec, out_dir)
+            result = AbaqusJointRunner(keep_odb=True).run(spec, out_dir)
             token.raise_if_cancelled()
             return result
 
@@ -208,8 +272,8 @@ class SolveActionsMixin:
             self._last_abaqus_result = res
             self.load_vtu_file(res.vtu_path, scalar="Mises_MPa")
             self.log_message(
-                f"Abaqus 2025 converged in {res.elapsed_s:.1f}s: "
-                f"max_mises={res.summary.max_mises_mpa:.1f} MPa"
+                f"Abaqus 2025 converged in {res.elapsed_s:.1f}s -> {out_dir} "
+                f"(max_mises={res.summary.max_mises_mpa:.1f} MPa)"
             )
 
         def _failed(error: str) -> None:
@@ -220,7 +284,7 @@ class SolveActionsMixin:
     def _on_build_report_clicked(self) -> None:
         if self._model is None:
             return
-        out_dir = (self._model_path.parent if self._model_path else Path("output")) / "reports"
+        out_dir = self.get_project_output_dir() / "reports"
         model_snap = self._model.model_copy(deep=True)
         code_rep = self._last_code_report
         abq_res = self._last_abaqus_result

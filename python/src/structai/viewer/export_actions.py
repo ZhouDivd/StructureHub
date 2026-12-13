@@ -38,6 +38,28 @@ def _call_with_supported_kwargs(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return fn(*args, **filtered)
 
 
+def _format_yjk_import_summary(model: Any, report: Any, ydb_path: str | Path) -> str:
+    """Format a concise summary string for an imported YJK model and results."""
+    stories = int(getattr(report, "story_count", 0) or 0)
+    cols = int(getattr(report, "column_count", sum(1 for m in model.members if m.role == "column")) or 0)
+    beams = int(getattr(report, "beam_count", sum(1 for m in model.members if m.role == "beam")) or 0)
+    slabs = int(getattr(report, "slab_count", len(model.areas)) or 0)
+    loads = int(getattr(report, "load_count", 0) or 0)
+    cases = len(getattr(report, "result_cases", []) or [])
+    if not cases:
+        cases = int(getattr(report, "result_case_count", 0) or 0)
+    source = (
+        getattr(report, "source", "")
+        or getattr(report, "ydb_path", "")
+        or str(ydb_path)
+    )
+    return (
+        f"已导入 YJK 模型 <- {source}\n"
+        f"楼层={stories}, 构件={len(model.members)} (柱={cols}, 梁={beams}), "
+        f"楼板={slabs}, 荷载={loads}, 结果工况={cases}"
+    )
+
+
 class ExportActionsMixin:
     """Mixin providing screenshot/model export, file open, and member dialog actions."""
 
@@ -46,7 +68,8 @@ class ExportActionsMixin:
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         self.plotter.render()
-        eff_scale = max(1, min(4, int(scale if scale is not None else getattr(self._options, "export_scale", 2))))
+        raw_scale = scale if scale is not None else getattr(self._options, "export_scale", 2)
+        eff_scale = max(1, min(4, int(raw_scale)))
         try:
             image = np.asarray(self.plotter.screenshot(return_img=True, scale=eff_scale))
         except TypeError:
@@ -110,6 +133,102 @@ class ExportActionsMixin:
             dlg.show()
             self._column_pmm_dialog = dlg
         return dlg
+
+    def _apply_imported_yjk_params(self, raw_params: Any) -> None:
+        if not raw_params:
+            return
+        try:
+            from structai.yjk.params import YjkPreprocessParams
+
+            base = (
+                getattr(self, "_yjk_preprocess_params", None)
+                or getattr(self, "_yjk_params", None)
+                or YjkPreprocessParams()
+            )
+            base_dict = base.model_dump() if hasattr(base, "model_dump") else dict(base)
+            extra = (
+                raw_params.model_dump()
+                if hasattr(raw_params, "model_dump")
+                else dict(raw_params)
+            )
+            merged = YjkPreprocessParams(**{**base_dict, **extra})
+            self._yjk_preprocess_params = merged
+            self._yjk_params = merged
+        except Exception:
+            pass
+
+    def import_yjk_ydb(
+        self,
+        ydb_path: str | Path,
+        *,
+        calc_ydb_path: str | Path | None = None,
+        design_dir: str | Path | None = None,
+        save_usm_path: str | Path | None = None,
+        primary_cases_only: bool = True,
+    ) -> Any:
+        """Import a YJK ``.ydb`` (and optional calc/design outputs) into the viewer."""
+        from structai.yjk import import_yjk_project_to_usm
+
+        model, report = import_yjk_project_to_usm(
+            ydb_path,
+            calc_ydb_path=calc_ydb_path,
+            design_dir=design_dir,
+            output_usm_path=save_usm_path,
+            primary_cases_only=primary_cases_only,
+        )
+        self._apply_imported_yjk_params(getattr(report, "preprocess_params", None))
+        target_path = Path(save_usm_path) if save_usm_path else None
+        if target_path is None:
+            self._model_path = None
+        self.load_model(model, path=target_path)
+        if hasattr(self, "_add_recent_file"):
+            self._add_recent_file(Path(ydb_path))
+        msg = _format_yjk_import_summary(model, report, ydb_path)
+        self.log_message(msg.replace("\n", " | "))
+        return report
+
+    def _start_import_yjk_ydb(self, ydb_path: str | Path, *, show_popup: bool = True) -> None:
+        ydb_p = Path(ydb_path)
+
+        def _task(token: Any) -> tuple[Any, Any]:
+            from structai.yjk import import_yjk_project_to_usm
+
+            token.raise_if_cancelled()
+            result = import_yjk_project_to_usm(ydb_p, output_usm_path=None)
+            token.raise_if_cancelled()
+            return result
+
+        def _done(payload: tuple[Any, Any]) -> None:
+            model, report = payload
+            self._apply_imported_yjk_params(getattr(report, "preprocess_params", None))
+            self._model_path = None
+            self.load_model(model, path=None)
+            if hasattr(self, "_add_recent_file"):
+                self._add_recent_file(ydb_p)
+            msg = _format_yjk_import_summary(model, report, ydb_p)
+            self.log_message(msg.replace("\n", " | "))
+            self.statusBar().showMessage(f"已导入 YJK 模型: {ydb_p.name}", 5000)
+            if show_popup and not getattr(self, "_headless", False):
+                QMessageBox.information(self, "导入 YJK 成功", msg)
+
+        def _failed(error: str) -> None:
+            self.log_message(f"YJK import failed: {error}")
+            if not getattr(self, "_headless", False):
+                QMessageBox.critical(self, "导入 YJK 失败", error)
+
+        self._launch_background_task("Import YJK (.ydb)", _task, _done, _failed)
+
+    def _on_import_yjk_ydb_dialog(self) -> None:
+        start_dir = str(self._model_path.parent) if self._model_path is not None else ""
+        path_str, _ = QFileDialog.getOpenFileName(
+            self,
+            "导入 YJK 模型/结果 (.ydb)",
+            start_dir,
+            "YJK Database (*.ydb);;All Files (*)",
+        )
+        if not path_str:
+            return
+        self._start_import_yjk_ydb(Path(path_str), show_popup=True)
 
     def _on_open_dialog(self) -> None:
         start_dir = str(self._model_path.parent) if self._model_path is not None else ""
@@ -195,8 +314,16 @@ class ExportActionsMixin:
     def _on_export_yjk_dialog(self) -> None:
         if self._model is None:
             return
-        default_stem = self._model_path.stem if self._model_path is not None else (self._model.meta.project or "structai_model")
-        default_dir = str(self._model_path.parent) if self._model_path is not None else "."
+        default_stem = (
+            self._model_path.stem
+            if self._model_path is not None
+            else (self._model.meta.project or "structai_model")
+        )
+        default_dir = (
+            str(self.get_project_output_dir())
+            if hasattr(self, "get_project_output_dir")
+            else (str(self._model_path.parent) if self._model_path is not None else ".")
+        )
         default_path = str(Path(default_dir) / f"{default_stem}.ydb")
         path_str, _ = QFileDialog.getSaveFileName(
             self, "导出 YJK 模型 (.ydb)", default_path, "YJK Database (*.ydb)"
@@ -242,8 +369,16 @@ class ExportActionsMixin:
     def _on_export_etabs_dialog(self) -> None:
         if self._model is None:
             return
-        default_stem = self._model_path.stem if self._model_path is not None else (self._model.meta.project or "structai_model")
-        default_dir = str(self._model_path.parent) if self._model_path is not None else "."
+        default_stem = (
+            self._model_path.stem
+            if self._model_path is not None
+            else (self._model.meta.project or "structai_model")
+        )
+        default_dir = (
+            str(self.get_project_output_dir())
+            if hasattr(self, "get_project_output_dir")
+            else (str(self._model_path.parent) if self._model_path is not None else ".")
+        )
         default_path = str(Path(default_dir) / f"{default_stem}.edb")
         path_str, _ = QFileDialog.getSaveFileName(
             self, "导出 ETABS 模型 (.edb)", default_path, "ETABS Model (*.edb)"
@@ -254,28 +389,18 @@ class ExportActionsMixin:
             path_str += ".edb"
         target_edb = Path(path_str)
         try:
-            self._ensure_saved_usm_path()
+            usm_in = self._ensure_saved_usm_path()
         except Exception as exc:
             QMessageBox.critical(self, "导出 ETABS 失败", str(exc))
             return
 
-        # Always stage ETABS COM/save in pure-ASCII directory (rule: never launch ETABS in non-ASCII dirs).
-        staging_dir = Path(r"C:\Temp\structai_run")
-        staging_dir.mkdir(parents=True, exist_ok=True)
-        ascii_usm = staging_dir / "workbench_etabs_export.json"
-        self.save_model(ascii_usm)
-        ascii_edb = staging_dir / "workbench_etabs_export.edb"
-
         def _task(token: Any) -> Path:
-            import shutil
             from structai.runners import EtabsCliRunner
 
             token.raise_if_cancelled()
-            EtabsCliRunner().push(ascii_usm, ascii_edb)
-            token.raise_if_cancelled()
             target_edb.parent.mkdir(parents=True, exist_ok=True)
-            if target_edb.resolve() != ascii_edb.resolve():
-                shutil.copy2(ascii_edb, target_edb)
+            EtabsCliRunner().push(usm_in, target_edb)
+            token.raise_if_cancelled()
             return target_edb
 
         def _done(out_path: Path) -> None:

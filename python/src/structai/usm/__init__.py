@@ -3,6 +3,7 @@
 from structai.usm.axes import compute_csi_axes
 from structai.usm.combos_gb import generate_gb50009_combos
 from structai.usm.materials_gb import gb_concrete, gb_steel
+from structai.usm.naming import area_section_label
 from structai.usm.schema import (
     AnalysisOptions,
     Area,
@@ -68,6 +69,7 @@ __all__ = [
     "UnitConverter",
     "UsmModel",
     "UsmResults",
+    "area_section_label",
     "assert_valid_usm",
     "compute_csi_axes",
     "gb_concrete",

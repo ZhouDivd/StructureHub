@@ -297,5 +297,37 @@ def test_viewer_workbench_manual_operations_and_vtu(tmp_path: Path) -> None:
 
         win.exit_vtu_mode()
         assert win.workbench_panel.exit_vtu_btn.isEnabled() is False
+
+        # Mixed selection breakdown, Revit-style filter_selection & SelectionFilterBar
+        win.set_selection(
+            [("member", "C1"), ("member", "B1"), ("area", "S1"), ("node", "N5")],
+            append=False,
+        )
+        bd = win.get_selection_breakdown()
+        assert bd["total"] == 4
+        assert bd["counts"]["column"] == 1
+        assert bd["counts"]["beam"] == 1
+        assert bd["counts"]["slab"] == 1
+        assert bd["counts"]["node"] == 1
+        assert win.selection_filter_bar.isHidden() is False
+
+        # Mixed selection + AreaLoad auto-filters out S1 cleanly
+        assert win.workbench_panel.load_kind_combo.count() == 3
+        area_idx = win.workbench_panel.load_kind_combo.findData("area")
+        win.workbench_panel.load_kind_combo.setCurrentIndex(area_idx)
+        win.workbench_panel.area_load_spin.setValue(3.5)
+        win._on_apply_load_clicked()
+        assert any(
+            al.area_id == "S1" and al.value == 3.5 for al in win._model.loads.area
+        )
+
+        # Narrow selection to slabs via filter_selection
+        kept = win.filter_selection(roles={"slab"})
+        assert kept == [("area", "S1")]
+
+        # HUD story quick switcher sync
+        assert win.viewport_hud.story_quick_combo.count() >= 2
+        win.set_pick_mask("slab")
+        assert win.get_pick_mask() == "slab"
     finally:
         win.close()

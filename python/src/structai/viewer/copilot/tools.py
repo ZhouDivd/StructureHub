@@ -7,7 +7,13 @@ from pathlib import Path
 from typing import Any, Callable, Literal, Protocol
 
 from structai.usm import UsmModel
+from structai.usm.naming import area_section_label as _area_section_label
 from structai.viewer.editor import ModelEditSession
+from structai.viewer.state import (
+    extract_story_elevations,
+    infer_area_story,
+    infer_member_story,
+)
 
 RiskLevel = Literal["read", "edit", "heavy"]
 
@@ -59,6 +65,26 @@ class CopilotHost(Protocol):
 
     def load_usm_file(self, path: str | Path) -> None: ...
 
+    def select_objects(
+        self,
+        *,
+        member_ids: list[str] | None = None,
+        area_ids: list[str] | None = None,
+        node_ids: list[str] | None = None,
+        append: bool = False,
+    ) -> list[tuple[str, str]]: ...
+
+    def set_view_filter(
+        self,
+        *,
+        stories: list[str] | None = None,
+        roles: list[str] | None = None,
+        section_id: str | None = None,
+        plan_story: str | None = None,
+        elevation_axis: str | None = None,
+        reset: bool = False,
+    ) -> dict[str, Any]: ...
+
 
 @dataclass
 class ToolSpec:
@@ -82,6 +108,103 @@ class ToolSpec:
         }
 
 
+_UNDERLAY_KEYWORDS = (
+    "dxf",
+    "pdf",
+    "cad",
+    "底图",
+    "轴网",
+    "识别",
+    "图纸",
+    "underlay",
+    "导入图",
+)
+_RHINO_KEYWORDS = ("rhino", "犀牛", "grasshopper", "gh", "3dm")
+_WEB_KEYWORDS = ("搜索", "联网", "规范", "查一下", "http://", "https://", "web", "search")
+_RESULTS_TOOLS = frozenset(
+    {
+        "query_results",
+        "run_gb_code_check",
+        "run_code_check",
+        "build_calculation_report",
+        "export_abaqus_node",
+    }
+)
+_RESULTS_KEYWORDS = (
+    "结果",
+    "内力",
+    "位移",
+    "周期",
+    "振型",
+    "应力比",
+    "校核",
+    "规范",
+    "计算书",
+    "报告",
+    "abaqus",
+    "节点",
+    "有限元",
+    "result",
+    "report",
+    "check",
+    "yjk",
+    "etabs",
+    "分析",
+    "求解",
+    "dtlcalc",
+)
+_SOLVER_TOOLS = frozenset(
+    {
+        "run_etabs_analysis",
+        "yjk_run_and_pull",
+        "yjk_export_ydb",
+        "yjk_configure_params",
+    }
+)
+_SOLVER_KEYWORDS = (
+    "yjk",
+    "ydb",
+    "etabs",
+    "分析",
+    "计算",
+    "求解",
+    "导入",
+    "导出",
+    "工况",
+    "阻尼",
+)
+_YJK_IMPORT_KEYWORDS = ("yjk", "ydb", "dtlcalc", "导入", "模型")
+
+
+def _should_include_tool(name: str, context: dict[str, Any]) -> bool:
+    """Return whether a tool should be exposed for the given workspace context and intent."""
+    user_text_lower = str(context.get("user_text", "") or "").lower()
+    has_model = bool(context.get("has_model"))
+    has_results = bool(context.get("has_results"))
+    has_underlay = bool(context.get("has_underlay"))
+    web_search_enabled = bool(context.get("web_search_enabled"))
+
+    if name.startswith("underlay_") or name == "layout2d_apply_detected_candidates":
+        return has_underlay or any(kw in user_text_lower for kw in _UNDERLAY_KEYWORDS)
+
+    if name.startswith("rhino_"):
+        return any(kw in user_text_lower for kw in _RHINO_KEYWORDS)
+
+    if name in ("web_search", "web_fetch"):
+        return web_search_enabled or any(kw in user_text_lower for kw in _WEB_KEYWORDS)
+
+    if name in _RESULTS_TOOLS:
+        return has_results or any(kw in user_text_lower for kw in _RESULTS_KEYWORDS)
+
+    if name == "yjk_import_ydb":
+        return (not has_model) or any(kw in user_text_lower for kw in _YJK_IMPORT_KEYWORDS)
+
+    if name in _SOLVER_TOOLS:
+        return has_model or any(kw in user_text_lower for kw in _SOLVER_KEYWORDS)
+
+    return True
+
+
 class ToolRegistry:
     """Allow-listed registry of Copilot tools."""
 
@@ -97,8 +220,19 @@ class ToolRegistry:
     def list_specs(self) -> list[ToolSpec]:
         return list(self._specs.values())
 
-    def to_openai_tools(self) -> list[dict[str, Any]]:
-        return [spec.to_openai_schema() for spec in self._specs.values()]
+    def to_openai_tools(
+        self,
+        *,
+        context: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Serialize registered tools into OpenAI schemas, optionally filtered by context."""
+        if context is None:
+            return [spec.to_openai_schema() for spec in self._specs.values()]
+        return [
+            spec.to_openai_schema()
+            for spec in self._specs.values()
+            if _should_include_tool(spec.name, context)
+        ]
 
     def execute(
         self,
@@ -132,10 +266,97 @@ def _require_session(host: CopilotHost) -> ModelEditSession:
     return session
 
 
-def _resolve_member_ids(host: CopilotHost, args: dict[str, Any]) -> list[str]:
+def _resolve_area_ids(host: CopilotHost, args: dict[str, Any]) -> list[str]:
+    """Resolve target area IDs from explicit list, scoped filters, or current selection."""
+    model = _require_model(host)
+    valid_ids = {a.id for a in model.areas}
+    raw_ids = args.get("area_ids")
+    if isinstance(raw_ids, list) and raw_ids:
+        targets = [str(aid).strip() for aid in raw_ids if str(aid).strip() in valid_ids]
+        if not targets:
+            raise ValueError("None of the specified area_ids exist in the model.")
+        return targets
+
+    story = str(args.get("story") or "").strip().lower()
+    section_id = str(args.get("section_id") or "").strip().lower()
+    area_type = str(args.get("area_type") or "").strip().lower()
+    apply_to_all = bool(args.get("apply_to_all", False))
+
+    if story or section_id or area_type or apply_to_all:
+        node_map = {n.id: n for n in model.nodes} if story else {}
+        story_elevs = extract_story_elevations(model) if story else []
+        targets: list[str] = []
+        for area in model.areas:
+            if story and infer_area_story(area, node_map, story_elevs).strip().lower() != story:
+                continue
+            if area_type and (area.type or "slab").strip().lower() != area_type:
+                continue
+            if section_id and _area_section_label(area).lower() != section_id:
+                continue
+            targets.append(area.id)
+        if not targets:
+            raise ValueError("No matching areas exist in the model.")
+        return targets
+
+    selected = [obj_id for obj_type, obj_id in host.get_selection() if obj_type == "area" and obj_id]
+    if not selected:
+        raise ValueError(
+            "No area_ids provided and no areas are currently selected. "
+            "Pass area_ids, story/section_id/area_type, or set apply_to_all=true."
+        )
+    return selected
+
+
+def _resolve_member_ids(
+    host: CopilotHost,
+    args: dict[str, Any],
+    *,
+    allow_filters: bool = True,
+) -> list[str]:
+    """Resolve target member IDs from explicit list, scoped filters, or current selection."""
     raw = args.get("member_ids")
     if isinstance(raw, list) and raw:
         return [str(mid) for mid in raw if str(mid).strip()]
+
+    if allow_filters:
+        story = str(args.get("story") or "").strip().lower()
+        role = str(args.get("role") or "").strip().lower()
+        section_id = str(args.get("section_id") or "").strip().lower()
+        apply_to_all = bool(args.get("apply_to_all", False))
+
+        if story or section_id or apply_to_all:
+            model = _require_model(host)
+            node_map = {n.id: n for n in model.nodes} if story else {}
+            story_elevs = extract_story_elevations(model) if story else []
+            targets: list[str] = []
+            for member in model.members:
+                if (
+                    story
+                    and infer_member_story(member, node_map, story_elevs).strip().lower() != story
+                ):
+                    continue
+                if role and (member.role or "").strip().lower() != role:
+                    continue
+                if section_id and (member.section_id or "").strip().lower() != section_id:
+                    continue
+                targets.append(member.id)
+            if not targets:
+                raise ValueError("No matching members exist in the model.")
+            return targets
+
+        selected = [
+            obj_id for obj_type, obj_id in host.get_selection() if obj_type == "member" and obj_id
+        ]
+        if not selected:
+            raise ValueError("No member_ids provided and no members are currently selected.")
+        if role:
+            model = _require_model(host)
+            role_map = {m.id: (m.role or "").strip().lower() for m in model.members}
+            selected = [mid for mid in selected if role_map.get(mid) == role]
+            if not selected:
+                raise ValueError(f"No selected members match role '{role}'.")
+        return selected
+
     selected = [obj_id for obj_type, obj_id in host.get_selection() if obj_type == "member" and obj_id]
     if not selected:
         raise ValueError("No member_ids provided and no members are currently selected.")
@@ -199,9 +420,11 @@ __all__ = [
     "ToolOutcome",
     "ToolRegistry",
     "ToolSpec",
+    "_area_section_label",
     "_collect_member_ratios",
     "_require_model",
     "_require_session",
+    "_resolve_area_ids",
     "_resolve_member_ids",
     "_resolve_node_ids",
     "build_default_registry",

@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -14,9 +15,13 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLayout,
+    QLineEdit,
+    QListWidget,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -30,6 +35,13 @@ from PySide6.QtWidgets import (
 
 from structai.yjk.params import (
     YJK_CONSTRUCTION_SIMS,
+    YJK_DAMPING_MODES,
+    YJK_DETAILING_GRADE_ADJUSTS,
+    YJK_ECCENTRICITY_METHODS,
+    YJK_EIGEN_TYPES,
+    YJK_ELASTIC_SLAB_LOAD_METHODS,
+    YJK_MEMBRANE_TYPES,
+    YJK_RIGID_DIAPHRAGM_MODES,
     YJK_SEISMIC_GRADES,
     YJK_SEISMIC_INTENSITIES,
     YJK_SITE_CLASSES,
@@ -125,6 +137,161 @@ def _collect_kv_table(table: QTableWidget) -> dict[int, str]:
     return out
 
 
+def _collect_widget_search_text(widget: QWidget) -> str:
+    """Gather searchable text from a widget and its descendants."""
+    parts: list[str] = []
+    for node in [widget, *widget.findChildren(QWidget)]:
+        tip = node.toolTip().strip()
+        if tip:
+            parts.append(tip)
+        if isinstance(node, (QLabel, QCheckBox, QPushButton)):
+            txt = node.text().strip()
+            if txt:
+                parts.append(txt)
+        elif isinstance(node, QGroupBox):
+            title = node.title().strip()
+            if title:
+                parts.append(title)
+        elif isinstance(node, QComboBox):
+            for idx in range(node.count()):
+                txt = node.itemText(idx).strip()
+                if txt:
+                    parts.append(txt)
+        elif isinstance(node, (QSpinBox, QDoubleSpinBox)):
+            for val in (node.prefix(), node.suffix(), node.specialValueText()):
+                if val.strip():
+                    parts.append(val.strip())
+        elif isinstance(node, QTableWidget):
+            for col in range(node.columnCount()):
+                hdr = node.horizontalHeaderItem(col)
+                if hdr is not None and hdr.text().strip():
+                    parts.append(hdr.text().strip())
+            for r in range(node.rowCount()):
+                for c in range(node.columnCount()):
+                    cell = node.item(r, c)
+                    if cell is not None and cell.text().strip():
+                        parts.append(cell.text().strip())
+    return " ".join(parts).lower()
+
+
+def _token_matches(token: str, haystack: str) -> bool:
+    if token in haystack:
+        return True
+    if len(token) < 2:
+        return False
+    max_span = len(token) + 2
+    start = 0
+    first_ch = token[0]
+    while True:
+        first = haystack.find(first_ch, start)
+        if first < 0:
+            return False
+        pos = first
+        matched = True
+        for ch in token[1:]:
+            nxt = haystack.find(ch, pos + 1)
+            if nxt < 0 or (nxt - first + 1) > max_span:
+                matched = False
+                break
+            pos = nxt
+        if matched:
+            return True
+        start = first + 1
+
+
+def _matches_search(haystack: str, query: str) -> bool:
+    tokens = [tok for tok in query.lower().split() if tok]
+    return all(_token_matches(tok, haystack) for tok in tokens)
+
+
+def _filter_layout(layout: QLayout, query: str) -> int:
+    """Recursively filter form/box/grid layout rows and return match count."""
+    if isinstance(layout, QFormLayout):
+        matches = 0
+        for row in range(layout.rowCount()):
+            row_widgets: list[QWidget] = []
+            for role in (
+                QFormLayout.ItemRole.LabelRole,
+                QFormLayout.ItemRole.FieldRole,
+                QFormLayout.ItemRole.SpanningRole,
+            ):
+                item = layout.itemAt(row, role)
+                if item is not None and item.widget() is not None:
+                    row_widgets.append(item.widget())
+            if not row_widgets:
+                continue
+
+            group_boxes = [w for w in row_widgets if isinstance(w, QGroupBox)]
+            if group_boxes:
+                sub_matches = sum(_filter_container(gb, query) for gb in group_boxes)
+                visible = (not query) or (sub_matches > 0)
+                for gb in group_boxes:
+                    gb.setVisible(visible)
+                layout.setRowVisible(row, visible)
+                if query:
+                    matches += sub_matches
+                continue
+
+            if not query:
+                layout.setRowVisible(row, True)
+                continue
+
+            haystack = " ".join(_collect_widget_search_text(w) for w in row_widgets)
+            matched = _matches_search(haystack, query)
+            layout.setRowVisible(row, matched)
+            if matched:
+                matches += 1
+        return matches
+
+    matches = 0
+    for idx in range(layout.count()):
+        item = layout.itemAt(idx)
+        if item is None:
+            continue
+        sub_layout = item.layout()
+        if sub_layout is not None:
+            matches += _filter_layout(sub_layout, query)
+            continue
+        w = item.widget()
+        if w is None:
+            continue
+        if isinstance(w, QGroupBox):
+            sub_matches = _filter_container(w, query)
+            w.setVisible((not query) or (sub_matches > 0))
+            if query:
+                matches += sub_matches
+        elif w.property("_search_unit"):
+            if not query:
+                w.setVisible(True)
+            else:
+                matched = _matches_search(_collect_widget_search_text(w), query)
+                w.setVisible(matched)
+                if matched:
+                    matches += 1
+        elif w.layout() is not None:
+            matches += _filter_container(w, query)
+        else:
+            if not query:
+                w.setVisible(True)
+            else:
+                matched = _matches_search(_collect_widget_search_text(w), query)
+                w.setVisible(matched)
+                if matched:
+                    matches += 1
+    return matches
+
+
+def _filter_container(container: QWidget, query: str) -> int:
+    """Filter a tab page or container widget by ``query`` and return match count."""
+    target = container
+    if isinstance(container, QScrollArea) and container.widget() is not None:
+        target = container.widget()
+    layout = target.layout()
+    if layout is None:
+        return 0
+    return _filter_layout(layout, query)
+
+
 class YjkPreprocessDialog(QDialog):
     """Complete 8-tab dialog for manually configuring YJK 8.1 pre-processing parameters."""
 
@@ -138,7 +305,7 @@ class YjkPreprocessDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("YJK 8.1 完整前处理计算参数")
-        self.resize(740, 620)
+        self.resize(840, 640)
         self._on_apply = on_apply
         self._default_dir = str(default_json_dir or ".")
         initial = (
@@ -158,10 +325,27 @@ class YjkPreprocessDialog(QDialog):
         intro.setWordWrap(True)
         root.addWidget(intro)
 
-        self.tabs = QTabWidget(self)
-        root.addWidget(self.tabs, 1)
+        self.search_edit = QLineEdit(self)
+        self.search_edit.setPlaceholderText("搜索参数（如 阻尼 / 偏心 / 刚性板 / 振型 / 折减）...")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.textChanged.connect(self._on_search_changed)
+        root.addWidget(self.search_edit)
 
-        # --- Tab 1: 总体与控制 ---
+        body_row = QHBoxLayout()
+        body_row.setContentsMargins(0, 0, 0, 0)
+        body_row.setSpacing(8)
+
+        self.nav_list = QListWidget(self)
+        self.nav_list.setFixedWidth(164)
+        self.nav_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body_row.addWidget(self.nav_list)
+
+        self.tabs = QTabWidget(self)
+        self.tabs.tabBar().hide()
+        body_row.addWidget(self.tabs, 1)
+        root.addLayout(body_row, 1)
+
+        # --- Tab 1: 总体与计算控制 ---
         f1 = _scroll_tab(self.tabs, "1. 总体与控制")
         self.structure_system_combo = _make_combo(YJK_STRUCTURE_SYSTEMS)
         self.structure_material_combo = _make_combo(YJK_STRUCTURE_MATERIALS)
@@ -175,13 +359,36 @@ class YjkPreprocessDialog(QDialog):
         self.base_elev_auto_check = QCheckBox("自动取模型底层底标高（取消勾选可手动覆盖 ID 109）")
         self.base_elev_spin = _make_dspin(-100.0, 100.0, 0.5, 3, " m")
         self.base_elev_auto_check.toggled.connect(lambda auto: self.base_elev_spin.setEnabled(not auto))
-        self.calc_wind_check = QCheckBox("计算风荷载 (ID 119)")
+        self.calc_wind_check = QCheckBox("计算风荷载")
         self.calc_seismic_check = QCheckBox("计算水平地震作用 (ID 120)")
-        self.rigid_diaphragm_check = QCheckBox("全楼采用强制刚性楼板假定 (60301)")
+        self.use_general_code_check = QCheckBox("执行通用规范 (ID 126)")
+        self.use_gb50010_2024_check = QCheckBox("执行《混凝土结构设计标准》2024 (ID 131)")
+        self.rigid_diaphragm_check = QCheckBox("全楼采用强制刚性楼板假定 (60301 快捷覆写)")
+        self.rigid_diaphragm_mode_combo = _make_combo(YJK_RIGID_DIAPHRAGM_MODES)
+        self.basement_rigid_diaphragm_check = QCheckBox("地下室楼板强制采用刚性楼板假定 (ID 638)")
         self.horiz_angle_spin = _make_dspin(-360.0, 360.0, 15.0, 2, " °")
         self.coupling_ratio_spin = _make_dspin(1.0, 12.0, 0.5, 2)
+        self.coupling_conc_same_wall_check = QCheckBox("普通梁连梁砼等级默认同墙 (ID 119)")
         self.wall_mesh_spin = _make_dspin(0.2, 10.0, 0.1, 2, " m")
         self.slab_mesh_spin = _make_dspin(0.2, 10.0, 0.1, 2, " m")
+        self.short_wall_auto_mesh_check = QCheckBox("短墙肢自动加密 (ID 640)")
+        self.elastic_slab_load_combo = _make_combo(YJK_ELASTIC_SLAB_LOAD_METHODS)
+        self.membrane_type_combo = _make_combo(YJK_MEMBRANE_TYPES)
+        self.beam_end_rigid_check = QCheckBox("考虑梁端刚域 (ID 609)")
+        self.col_end_rigid_check = QCheckBox("考虑柱端刚域 (ID 650)")
+        self.mid_span_node_slave_check = QCheckBox("墙梁跨中节点作为刚性楼板从节点 (ID 639)")
+        self.beam_elastic_slab_compat_check = QCheckBox("梁与弹性板变形协调 (ID 646)")
+        self.elastic_slab_beam_offset_check = QCheckBox("弹性板与梁协调时考虑梁向下相对偏移 (ID 649)")
+        self.auto_multi_tower_check = QCheckBox("自动划分多塔 (ID 626)")
+        self.multi_tower_ignore_base_check = QCheckBox("自动划分不考虑地下室 (ID 636)")
+        self.multi_tower_ref_story_spin = _make_ispin(0, 200, " 层")
+        self.calc_hollow_slab_check = QCheckBox("计算现浇空心板 (ID 645)")
+        self.calc_unreduced_disp_check = QCheckBox("增加计算连梁刚度不折减地震位移 (ID 643)")
+        self.output_node_disp_check = QCheckBox("输出节点位移 (ID 624)")
+        self.deduct_bw_col_wt_check = QCheckBox("梁墙自重扣除与柱重叠部分 (ID 651)")
+        self.deduct_slab_bw_wt_check = QCheckBox("楼板自重扣除与梁墙重叠部分 (ID 659)")
+        self.seismic_all_slab6_check = QCheckBox("地震内力按全楼弹性板6计算 (ID 660)")
+        self.portal_frame_2d_check = QCheckBox("门式刚架按平面结构方式计算 (ID 685)")
         self.solver_steps_spin = _make_ispin(1, 200)
         self.solver_iter_spin = _make_ispin(1, 200)
         self.solver_disp_tol_spin = _make_dspin(0.00001, 0.1, 0.0005, 5)
@@ -198,13 +405,35 @@ class YjkPreprocessDialog(QDialog):
         f1.addRow("加强层所在层号 (ID 108):", self.strengthened_story_spin)
         f1.addRow("底层基础底标高模式:", self.base_elev_auto_check)
         f1.addRow("与基础相连最大底标高 (ID 109):", self.base_elev_spin)
-        f1.addRow("荷载开关:", self.calc_wind_check)
+        f1.addRow("荷载与规范开关:", self.calc_wind_check)
         f1.addRow("", self.calc_seismic_check)
-        f1.addRow("楼板假定:", self.rigid_diaphragm_check)
+        f1.addRow("", self.use_general_code_check)
+        f1.addRow("", self.use_gb50010_2024_check)
+        f1.addRow("刚性楼板假定 (ID 606):", self.rigid_diaphragm_mode_combo)
+        f1.addRow("", self.basement_rigid_diaphragm_check)
+        f1.addRow("", self.rigid_diaphragm_check)
         f1.addRow("水平力与整体坐标夹角 (ID 622):", self.horiz_angle_spin)
         f1.addRow("连梁按墙元控制跨高比 (ID 629):", self.coupling_ratio_spin)
-        f1.addRow("墙元细分最大控制长度 (ID 637):", self.wall_mesh_spin)
-        f1.addRow("板元细分最大控制长度 (ID 658):", self.slab_mesh_spin)
+        f1.addRow("", self.coupling_conc_same_wall_check)
+        f1.addRow("墙元 / 板元细分长度 (ID 605/637):", self._pair(self.wall_mesh_spin, self.slab_mesh_spin))
+        f1.addRow("", self.short_wall_auto_mesh_check)
+        f1.addRow("弹性板荷载计算方式 (ID 118):", self.elastic_slab_load_combo)
+        f1.addRow("膜单元类型 (ID 657):", self.membrane_type_combo)
+        f1.addRow("刚域与变形协调:", self.beam_end_rigid_check)
+        f1.addRow("", self.col_end_rigid_check)
+        f1.addRow("", self.mid_span_node_slave_check)
+        f1.addRow("", self.beam_elastic_slab_compat_check)
+        f1.addRow("", self.elastic_slab_beam_offset_check)
+        f1.addRow("多塔与空心板:", self.auto_multi_tower_check)
+        f1.addRow("", self.multi_tower_ignore_base_check)
+        f1.addRow("可确定最多塔数参考层号 (ID 634):", self.multi_tower_ref_story_spin)
+        f1.addRow("", self.calc_hollow_slab_check)
+        f1.addRow("位移与自重扣除:", self.calc_unreduced_disp_check)
+        f1.addRow("", self.output_node_disp_check)
+        f1.addRow("", self.deduct_bw_col_wt_check)
+        f1.addRow("", self.deduct_slab_bw_wt_check)
+        f1.addRow("", self.seismic_all_slab6_check)
+        f1.addRow("", self.portal_frame_2d_check)
         f1.addRow("分析加载步数 / 迭代上限:", self._pair(self.solver_steps_spin, self.solver_iter_spin))
         f1.addRow(
             "位移 / 荷载控制收敛精度:", self._pair(self.solver_disp_tol_spin, self.solver_force_tol_spin)
@@ -220,17 +449,35 @@ class YjkPreprocessDialog(QDialog):
         self.frame_grade_combo = _make_combo(YJK_SEISMIC_GRADES)
         self.steel_grade_combo = _make_combo(YJK_SEISMIC_GRADES)
         self.wall_grade_combo = _make_combo(YJK_SEISMIC_GRADES)
+        self.detailing_adjust_combo = _make_combo(YJK_DETAILING_GRADE_ADJUSTS)
+        self.eigen_type_combo = _make_combo(YJK_EIGEN_TYPES)
+        self.modal_mode_combo = _make_combo([(0, "用户定义振型数 (0)"), (1, "程序自动确定振型数 (1)")])
         self.modal_count_spin = _make_ispin(3, 200, " 个")
+        self.modal_mass_pct_spin = _make_dspin(50.0, 100.0, 5.0, 1, " %")
+        self.max_modal_count_spin = _make_ispin(3, 500, " 个")
         self.tg_spin = _make_dspin(0.10, 1.50, 0.05, 2, " s")
         self.alpha_max_spin = _make_dspin(0.01, 1.50, 0.02, 3)
         self.alpha_rare_spin = _make_dspin(0.05, 3.00, 0.05, 2)
+        self.vert_seismic_min_spin = _make_dspin(0.00, 1.00, 0.01, 2)
         self.period_red_spin = _make_dspin(0.50, 1.00, 0.05, 2)
+        self.damping_mode_combo = _make_combo(YJK_DAMPING_MODES)
         self.damping_spin = _make_dspin(0.50, 15.00, 0.50, 2, " %")
+        self.steel_damp_spin = _make_dspin(0.50, 15.00, 0.50, 2, " %")
+        self.conc_damp_spin = _make_dspin(0.50, 15.00, 0.50, 2, " %")
+        self.src_damp_spin = _make_dspin(0.50, 15.00, 0.50, 2, " %")
         self.live_mass_spin = _make_dspin(0.00, 1.00, 0.05, 2)
-        self.eccentricity_check = QCheckBox("考虑偶然偏心 (ID 315)")
-        self.bidir_torsion_check = QCheckBox("考虑双向地震扭转效应 (ID 317)")
-        self.oblique_angle_spin = _make_dspin(0.0, 180.0, 15.0, 1, " °")
+        self.eccentricity_check = QCheckBox("考虑偶然偏心 (ID 304)")
+        self.ecc_x_spin = _make_dspin(0.00, 0.50, 0.01, 2)
+        self.ecc_y_spin = _make_dspin(0.00, 0.50, 0.01, 2)
+        self.ecc_method_combo = _make_combo(YJK_ECCENTRICITY_METHODS)
+        self.bidir_torsion_check = QCheckBox("考虑双向地震作用 (ID 307)")
+        self.auto_unfav_seis_check = QCheckBox("自动计算最不利地震方向的地震作用 (ID 317)")
+        self.oblique_angle_spin = _make_dspin(0.0, 90.0, 15.0, 1, " °")
         self.oblique_count_spin = _make_ispin(0, 12, " 个")
+
+        self.damping_mode_combo.currentIndexChanged.connect(self._sync_seismic_enable_states)
+        self.modal_mode_combo.currentIndexChanged.connect(self._sync_seismic_enable_states)
+        self.eccentricity_check.toggled.connect(self._sync_seismic_enable_states)
 
         f2.addRow("设防烈度 (ID 302):", self.seismic_intensity_combo)
         f2.addRow("设计地震分组 (ID 301):", self.seismic_group_combo)
@@ -238,19 +485,37 @@ class YjkPreprocessDialog(QDialog):
         f2.addRow("", self.auto_gb_seismic_btn)
         f2.addRow("特征周期 Tg (ID 312):", self.tg_spin)
         f2.addRow("多遇地震影响系数最大值 α_max (ID 313):", self.alpha_max_spin)
-        f2.addRow("罕遇地震影响系数最大值 (ID 314):", self.alpha_rare_spin)
+        f2.addRow("12层以下规则砼框架薄弱层/罕遇 α_max (ID 314):", self.alpha_rare_spin)
+        f2.addRow("竖向地震作用系数底线值 (ID 320):", self.vert_seismic_min_spin)
         f2.addRow("砼框架抗震等级 (ID 701):", self.frame_grade_combo)
         f2.addRow("钢框架抗震等级 (ID 702):", self.steel_grade_combo)
         f2.addRow("剪力墙抗震等级 (ID 703):", self.wall_grade_combo)
-        f2.addRow("计算振型数 (ID 308):", self.modal_count_spin)
+        f2.addRow("抗震构造措施抗震等级 (ID 704):", self.detailing_adjust_combo)
+        f2.addRow("特征值分析类型 (ID 324):", self.eigen_type_combo)
+        f2.addRow("振型数确定方式 (ID 319):", self.modal_mode_combo)
+        f2.addRow("用户定义振型数 (ID 308):", self.modal_count_spin)
+        f2.addRow(
+            "质量参与系数(%) / 最多振型数 (321/323):",
+            self._pair(self.modal_mass_pct_spin, self.max_modal_count_spin),
+        )
         f2.addRow("周期折减系数 (ID 310):", self.period_red_spin)
-        f2.addRow("结构阻尼比 (ID 311):", self.damping_spin)
+        f2.addRow("阻尼比确定方法 (ID 325):", self.damping_mode_combo)
+        f2.addRow("全楼统一阻尼比 (ID 311):", self.damping_spin)
+        f2.addRow(
+            "按材料区分阻尼比 — 钢 / 混凝土 (330):",
+            self._pair(self.steel_damp_spin, self.conc_damp_spin),
+        )
+        f2.addRow("按材料区分阻尼比 — 型钢混凝土 (330):", self.src_damp_spin)
         f2.addRow("活荷重力代表值组合系数 (ID 309):", self.live_mass_spin)
         f2.addRow(
-            "斜交抗侧力方向角度 / 附加数:", self._pair(self.oblique_angle_spin, self.oblique_count_spin)
+            "斜交抗侧力角度 / 附加地震数 (322/315):",
+            self._pair(self.oblique_angle_spin, self.oblique_count_spin),
         )
-        f2.addRow("扭转/偏心控制:", self.eccentricity_check)
-        f2.addRow("", self.bidir_torsion_check)
+        f2.addRow("偶然偏心开关 (ID 304):", self.eccentricity_check)
+        f2.addRow("偶然偏心 X / Y 比例 (ID 305/306):", self._pair(self.ecc_x_spin, self.ecc_y_spin))
+        f2.addRow("偶然偏心计算方法 (ID 318):", self.ecc_method_combo)
+        f2.addRow("双向与最不利方向:", self.bidir_torsion_check)
+        f2.addRow("", self.auto_unfav_seis_check)
 
         # --- Tab 3: 风荷载与刚度 ---
         f3 = _scroll_tab(self.tabs, "3. 风荷载与刚度")
@@ -266,9 +531,18 @@ class YjkPreprocessDialog(QDialog):
         self.auto_wind_wd_check = QCheckBox("自动计算结构宽深 (ID 272)")
         self.cross_wind_check = QCheckBox("考虑横向风振 (ID 273)")
         self.torsion_wind_check = QCheckBox("考虑扭转风振 (ID 274)")
+        self.beam_stiff_amp_by_code_check = QCheckBox("梁刚度放大系数按《砼规》5.2.4 取值 (ID 630)")
         self.mid_beam_amp_spin = _make_dspin(1.00, 5.00, 0.10, 2)
+        self.edge_beam_amp_spin = _make_dspin(1.00, 5.00, 0.10, 2)
+        self.wall_creep_check = QCheckBox("竖向荷载砼墙轴向刚度考虑徐变收缩 (ID 122)")
+        self.wall_axial_stiff_spin = _make_dspin(0.10, 2.00, 0.05, 2)
         self.coupling_stiff_spin = _make_dspin(0.10, 2.00, 0.05, 2)
         self.coupling_wind_stiff_spin = _make_dspin(0.10, 2.00, 0.05, 2)
+        self.infill_wall_stiff_check = QCheckBox("考虑填充墙刚度 (ID 680)")
+        self.stair_stiff_check = QCheckBox("结构计算时考虑楼梯刚度 (ID 641)")
+        self.p_delta_check = QCheckBox("考虑 P-Δ 重力二阶效应 (ID 608)")
+        self.p_delta_dead_spin = _make_dspin(0.50, 2.50, 0.05, 2)
+        self.p_delta_live_spin = _make_dspin(0.50, 2.50, 0.05, 2)
 
         f3.addRow("地面粗糙度类别 (ID 201):", self.wind_roughness_combo)
         f3.addRow("修正后的基本风压 w0 (ID 202):", self.wind_pressure_spin)
@@ -280,9 +554,24 @@ class YjkPreprocessDialog(QDialog):
         f3.addRow("", self.auto_wind_wd_check)
         f3.addRow("", self.cross_wind_check)
         f3.addRow("", self.torsion_wind_check)
-        f3.addRow("中梁刚度放大系数上限 (ID 631):", self.mid_beam_amp_spin)
-        f3.addRow("地震下连梁刚度折减系数 (ID 610):", self.coupling_stiff_spin)
-        f3.addRow("风荷载下连梁刚度折减系数 (ID 611):", self.coupling_wind_stiff_spin)
+        f3.addRow("刚度与二阶效应:", self.beam_stiff_amp_by_code_check)
+        f3.addRow(
+            "中梁 / 边梁刚度放大上限 (ID 631/663):",
+            self._pair(self.mid_beam_amp_spin, self.edge_beam_amp_spin),
+        )
+        f3.addRow(
+            "地震 / 风下连梁刚度折减 (ID 610/611):",
+            self._pair(self.coupling_stiff_spin, self.coupling_wind_stiff_spin),
+        )
+        f3.addRow("", self.wall_creep_check)
+        f3.addRow("墙轴向刚度折减系数 (ID 123):", self.wall_axial_stiff_spin)
+        f3.addRow("", self.infill_wall_stiff_check)
+        f3.addRow("", self.stair_stiff_check)
+        f3.addRow("", self.p_delta_check)
+        f3.addRow(
+            "P-Δ 恒 / 活荷载分项系数 (ID 652/653):",
+            self._pair(self.p_delta_dead_spin, self.p_delta_live_spin),
+        )
 
         # --- Tab 4: 内力调整与活载 ---
         f4 = _scroll_tab(self.tabs, "4. 内力调整与活载")
@@ -413,17 +702,40 @@ class YjkPreprocessDialog(QDialog):
         # --- Tab 8: 高级原始 YDB 键值 ---
         t8 = QWidget(self.tabs)
         l8 = QVBoxLayout(t8)
-        l8.setSpacing(6)
-        l8.addWidget(QLabel("tblProjectPara 原始覆盖（填写 YJK ID 与 ParaVal 字符串，优先于上面表单）:"))
-        self.extra_proj_table = self._build_kv_table(["ProjectPara ID", "ParaVal"])
-        l8.addWidget(self.extra_proj_table, 1)
-        l8.addLayout(self._kv_buttons(self.extra_proj_table))
+        l8.setSpacing(8)
 
-        l8.addWidget(QLabel("tblStdFlrPara 全楼层覆盖（填写 Kind 编号与 ParaVal 字符串）:"))
+        proj_sec = QWidget(t8)
+        proj_sec.setProperty("_search_unit", True)
+        proj_layout = QVBoxLayout(proj_sec)
+        proj_layout.setContentsMargins(0, 0, 0, 0)
+        proj_layout.setSpacing(6)
+        proj_layout.addWidget(
+            QLabel("tblProjectPara 原始覆盖（填写 YJK ID 与 ParaVal 字符串，优先于上面表单）:")
+        )
+        self.extra_proj_table = self._build_kv_table(["ProjectPara ID", "ParaVal"])
+        proj_layout.addWidget(self.extra_proj_table, 1)
+        proj_layout.addLayout(self._kv_buttons(self.extra_proj_table))
+        l8.addWidget(proj_sec, 1)
+
+        flr_sec = QWidget(t8)
+        flr_sec.setProperty("_search_unit", True)
+        flr_layout = QVBoxLayout(flr_sec)
+        flr_layout.setContentsMargins(0, 0, 0, 0)
+        flr_layout.setSpacing(6)
+        flr_layout.addWidget(QLabel("tblStdFlrPara 全楼层覆盖（填写 Kind 编号与 ParaVal 字符串）:"))
         self.extra_flr_table = self._build_kv_table(["StdFlrPara Kind", "ParaVal"])
-        l8.addWidget(self.extra_flr_table, 1)
-        l8.addLayout(self._kv_buttons(self.extra_flr_table))
+        flr_layout.addWidget(self.extra_flr_table, 1)
+        flr_layout.addLayout(self._kv_buttons(self.extra_flr_table))
+        l8.addWidget(flr_sec, 1)
+
         self.tabs.addTab(t8, "8. 原始键值覆盖")
+
+        self._tab_titles: list[str] = [self.tabs.tabText(i) for i in range(self.tabs.count())]
+        for title in self._tab_titles:
+            self.nav_list.addItem(title)
+        self.nav_list.setCurrentRow(0)
+        self.nav_list.currentRowChanged.connect(self._on_nav_row_changed)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
 
         # Bottom action buttons
         btn_row = QHBoxLayout()
@@ -489,6 +801,23 @@ class YjkPreprocessDialog(QDialog):
         self.alpha_max_spin.setValue(alpha_max)
         self.alpha_rare_spin.setValue(alpha_rare)
 
+    def _sync_seismic_enable_states(self) -> None:
+        by_mat = int(self.damping_mode_combo.currentData() or 32501) == 32502
+        self.damping_spin.setEnabled(not by_mat)
+        self.steel_damp_spin.setEnabled(by_mat)
+        self.conc_damp_spin.setEnabled(by_mat)
+        self.src_damp_spin.setEnabled(by_mat)
+
+        auto_modes = int(self.modal_mode_combo.currentData() or 0) == 1
+        self.modal_count_spin.setEnabled(not auto_modes)
+        self.modal_mass_pct_spin.setEnabled(auto_modes)
+        self.max_modal_count_spin.setEnabled(auto_modes)
+
+        ecc_on = bool(self.eccentricity_check.isChecked())
+        self.ecc_x_spin.setEnabled(ecc_on)
+        self.ecc_y_spin.setEnabled(ecc_on)
+        self.ecc_method_combo.setEnabled(ecc_on)
+
     def apply_params(self, params: YjkPreprocessParams | dict[str, Any]) -> None:
         p = YjkPreprocessParams.from_input(params)
 
@@ -508,11 +837,34 @@ class YjkPreprocessDialog(QDialog):
         self.base_elev_spin.setValue(p.base_connect_max_elev_m or 0.0)
         self.calc_wind_check.setChecked(p.calc_wind_load)
         self.calc_seismic_check.setChecked(p.calc_seismic_action)
+        self.use_general_code_check.setChecked(p.use_general_code)
+        self.use_gb50010_2024_check.setChecked(p.use_gb50010_2024)
         self.rigid_diaphragm_check.setChecked(p.rigid_diaphragm)
+        _select_combo_data(self.rigid_diaphragm_mode_combo, p.rigid_diaphragm_mode)
+        self.basement_rigid_diaphragm_check.setChecked(p.basement_rigid_diaphragm)
         self.horiz_angle_spin.setValue(p.horiz_force_angle_deg)
         self.coupling_ratio_spin.setValue(p.coupling_beam_span_height_ratio)
+        self.coupling_conc_same_wall_check.setChecked(p.coupling_beam_conc_same_as_wall)
         self.wall_mesh_spin.setValue(p.wall_mesh_size_m)
         self.slab_mesh_spin.setValue(p.slab_mesh_size_m)
+        self.short_wall_auto_mesh_check.setChecked(p.short_wall_auto_mesh)
+        _select_combo_data(self.elastic_slab_load_combo, p.elastic_slab_load_method)
+        _select_combo_data(self.membrane_type_combo, p.membrane_element_type)
+        self.beam_end_rigid_check.setChecked(p.beam_end_rigid_zone)
+        self.col_end_rigid_check.setChecked(p.col_end_rigid_zone)
+        self.mid_span_node_slave_check.setChecked(p.mid_span_node_slave)
+        self.beam_elastic_slab_compat_check.setChecked(p.beam_elastic_slab_compat)
+        self.elastic_slab_beam_offset_check.setChecked(p.elastic_slab_beam_offset)
+        self.auto_multi_tower_check.setChecked(p.auto_multi_tower)
+        self.multi_tower_ignore_base_check.setChecked(p.multi_tower_ignore_basement)
+        self.multi_tower_ref_story_spin.setValue(p.multi_tower_ref_story)
+        self.calc_hollow_slab_check.setChecked(p.calc_hollow_slab)
+        self.calc_unreduced_disp_check.setChecked(p.calc_unreduced_coupling_disp)
+        self.output_node_disp_check.setChecked(p.output_node_disp)
+        self.deduct_bw_col_wt_check.setChecked(p.deduct_beam_wall_col_overlap_wt)
+        self.deduct_slab_bw_wt_check.setChecked(p.deduct_slab_beam_wall_overlap_wt)
+        self.seismic_all_slab6_check.setChecked(p.seismic_force_all_elastic_slab6)
+        self.portal_frame_2d_check.setChecked(p.portal_frame_2d_calc)
         self.solver_steps_spin.setValue(p.solver_load_steps)
         self.solver_iter_spin.setValue(p.solver_max_iterations)
         self.solver_disp_tol_spin.setValue(p.solver_disp_tol)
@@ -525,17 +877,32 @@ class YjkPreprocessDialog(QDialog):
         _select_combo_data(self.frame_grade_combo, p.frame_seismic_grade)
         _select_combo_data(self.steel_grade_combo, p.steel_frame_seismic_grade)
         _select_combo_data(self.wall_grade_combo, p.wall_seismic_grade)
+        _select_combo_data(self.detailing_adjust_combo, p.detailing_seismic_grade_adjust)
+        _select_combo_data(self.eigen_type_combo, p.eigen_analysis_type)
+        _select_combo_data(self.modal_mode_combo, 1 if p.modal_count_auto else 0)
         self.modal_count_spin.setValue(p.modal_count)
+        self.modal_mass_pct_spin.setValue(p.modal_mass_participation_pct)
+        self.max_modal_count_spin.setValue(p.max_modal_count)
         self.tg_spin.setValue(p.tg_s)
         self.alpha_max_spin.setValue(p.alpha_max)
         self.alpha_rare_spin.setValue(p.alpha_max_rare)
+        self.vert_seismic_min_spin.setValue(p.vertical_seismic_min_factor)
         self.period_red_spin.setValue(p.period_reduction_factor)
+        _select_combo_data(self.damping_mode_combo, p.damping_mode)
         self.damping_spin.setValue(p.damping_ratio_pct)
+        self.steel_damp_spin.setValue(p.steel_damping_pct)
+        self.conc_damp_spin.setValue(p.concrete_damping_pct)
+        self.src_damp_spin.setValue(p.src_damping_pct)
         self.live_mass_spin.setValue(p.live_load_mass_factor)
         self.eccentricity_check.setChecked(p.accidental_eccentricity)
+        self.ecc_x_spin.setValue(p.eccentricity_x)
+        self.ecc_y_spin.setValue(p.eccentricity_y)
+        _select_combo_data(self.ecc_method_combo, p.eccentricity_method)
         self.bidir_torsion_check.setChecked(p.bidirectional_torsion)
+        self.auto_unfav_seis_check.setChecked(p.auto_most_unfavorable_seismic)
         self.oblique_angle_spin.setValue(p.oblique_seismic_angle_deg)
         self.oblique_count_spin.setValue(p.oblique_seismic_count)
+        self._sync_seismic_enable_states()
 
         # 3. Wind & stiffness
         _select_combo_data(self.wind_roughness_combo, p.wind_roughness)
@@ -550,9 +917,18 @@ class YjkPreprocessDialog(QDialog):
         self.auto_wind_wd_check.setChecked(p.auto_wind_width_depth)
         self.cross_wind_check.setChecked(p.cross_wind_vibration)
         self.torsion_wind_check.setChecked(p.torsion_wind_vibration)
+        self.beam_stiff_amp_by_code_check.setChecked(p.beam_stiff_amp_by_code)
         self.mid_beam_amp_spin.setValue(p.mid_beam_stiff_amp_limit)
+        self.edge_beam_amp_spin.setValue(p.edge_beam_stiff_amp_limit)
+        self.wall_creep_check.setChecked(p.wall_axial_creep_shrinkage)
+        self.wall_axial_stiff_spin.setValue(p.wall_axial_stiff_factor)
         self.coupling_stiff_spin.setValue(p.coupling_beam_stiff_factor_seismic)
         self.coupling_wind_stiff_spin.setValue(p.coupling_beam_stiff_factor_wind)
+        self.infill_wall_stiff_check.setChecked(p.consider_infill_wall_stiff)
+        self.stair_stiff_check.setChecked(p.consider_stair_stiff)
+        self.p_delta_check.setChecked(p.consider_p_delta)
+        self.p_delta_dead_spin.setValue(p.p_delta_dead_gamma)
+        self.p_delta_live_spin.setValue(p.p_delta_live_gamma)
 
         # 4. Force adjustments
         self.shear_weight_check.setChecked(p.shear_weight_ratio_adjust)
@@ -637,11 +1013,34 @@ class YjkPreprocessDialog(QDialog):
             ),
             calc_wind_load=bool(self.calc_wind_check.isChecked()),
             calc_seismic_action=bool(self.calc_seismic_check.isChecked()),
+            use_general_code=bool(self.use_general_code_check.isChecked()),
+            use_gb50010_2024=bool(self.use_gb50010_2024_check.isChecked()),
             rigid_diaphragm=bool(self.rigid_diaphragm_check.isChecked()),
+            rigid_diaphragm_mode=int(self.rigid_diaphragm_mode_combo.currentData()),
+            basement_rigid_diaphragm=bool(self.basement_rigid_diaphragm_check.isChecked()),
             horiz_force_angle_deg=round(float(self.horiz_angle_spin.value()), 3),
             coupling_beam_span_height_ratio=round(float(self.coupling_ratio_spin.value()), 3),
+            coupling_beam_conc_same_as_wall=bool(self.coupling_conc_same_wall_check.isChecked()),
             wall_mesh_size_m=round(float(self.wall_mesh_spin.value()), 3),
             slab_mesh_size_m=round(float(self.slab_mesh_spin.value()), 3),
+            short_wall_auto_mesh=bool(self.short_wall_auto_mesh_check.isChecked()),
+            elastic_slab_load_method=int(self.elastic_slab_load_combo.currentData()),
+            membrane_element_type=int(self.membrane_type_combo.currentData()),
+            beam_end_rigid_zone=bool(self.beam_end_rigid_check.isChecked()),
+            col_end_rigid_zone=bool(self.col_end_rigid_check.isChecked()),
+            mid_span_node_slave=bool(self.mid_span_node_slave_check.isChecked()),
+            beam_elastic_slab_compat=bool(self.beam_elastic_slab_compat_check.isChecked()),
+            elastic_slab_beam_offset=bool(self.elastic_slab_beam_offset_check.isChecked()),
+            auto_multi_tower=bool(self.auto_multi_tower_check.isChecked()),
+            multi_tower_ignore_basement=bool(self.multi_tower_ignore_base_check.isChecked()),
+            multi_tower_ref_story=int(self.multi_tower_ref_story_spin.value()),
+            calc_hollow_slab=bool(self.calc_hollow_slab_check.isChecked()),
+            calc_unreduced_coupling_disp=bool(self.calc_unreduced_disp_check.isChecked()),
+            output_node_disp=bool(self.output_node_disp_check.isChecked()),
+            deduct_beam_wall_col_overlap_wt=bool(self.deduct_bw_col_wt_check.isChecked()),
+            deduct_slab_beam_wall_overlap_wt=bool(self.deduct_slab_bw_wt_check.isChecked()),
+            seismic_force_all_elastic_slab6=bool(self.seismic_all_slab6_check.isChecked()),
+            portal_frame_2d_calc=bool(self.portal_frame_2d_check.isChecked()),
             solver_load_steps=int(self.solver_steps_spin.value()),
             solver_max_iterations=int(self.solver_iter_spin.value()),
             solver_disp_tol=round(float(self.solver_disp_tol_spin.value()), 6),
@@ -652,15 +1051,29 @@ class YjkPreprocessDialog(QDialog):
             frame_seismic_grade=int(self.frame_grade_combo.currentData()),
             steel_frame_seismic_grade=int(self.steel_grade_combo.currentData()),
             wall_seismic_grade=int(self.wall_grade_combo.currentData()),
+            detailing_seismic_grade_adjust=int(self.detailing_adjust_combo.currentData()),
+            eigen_analysis_type=int(self.eigen_type_combo.currentData()),
+            modal_count_auto=bool(int(self.modal_mode_combo.currentData()) == 1),
             modal_count=int(self.modal_count_spin.value()),
+            modal_mass_participation_pct=round(float(self.modal_mass_pct_spin.value()), 2),
+            max_modal_count=int(self.max_modal_count_spin.value()),
             live_load_mass_factor=round(float(self.live_mass_spin.value()), 4),
             period_reduction_factor=round(float(self.period_red_spin.value()), 4),
+            damping_mode=int(self.damping_mode_combo.currentData()),
             damping_ratio_pct=round(float(self.damping_spin.value()), 4),
+            steel_damping_pct=round(float(self.steel_damp_spin.value()), 4),
+            concrete_damping_pct=round(float(self.conc_damp_spin.value()), 4),
+            src_damping_pct=round(float(self.src_damp_spin.value()), 4),
             tg_s=round(float(self.tg_spin.value()), 4),
             alpha_max=round(float(self.alpha_max_spin.value()), 4),
             alpha_max_rare=round(float(self.alpha_rare_spin.value()), 4),
+            vertical_seismic_min_factor=round(float(self.vert_seismic_min_spin.value()), 4),
             accidental_eccentricity=bool(self.eccentricity_check.isChecked()),
+            eccentricity_x=round(float(self.ecc_x_spin.value()), 4),
+            eccentricity_y=round(float(self.ecc_y_spin.value()), 4),
+            eccentricity_method=int(self.ecc_method_combo.currentData()),
             bidirectional_torsion=bool(self.bidir_torsion_check.isChecked()),
+            auto_most_unfavorable_seismic=bool(self.auto_unfav_seis_check.isChecked()),
             oblique_seismic_angle_deg=round(float(self.oblique_angle_spin.value()), 2),
             oblique_seismic_count=int(self.oblique_count_spin.value()),
             wind_roughness=int(self.wind_roughness_combo.currentData()),
@@ -675,9 +1088,18 @@ class YjkPreprocessDialog(QDialog):
             auto_wind_width_depth=bool(self.auto_wind_wd_check.isChecked()),
             cross_wind_vibration=bool(self.cross_wind_check.isChecked()),
             torsion_wind_vibration=bool(self.torsion_wind_check.isChecked()),
+            beam_stiff_amp_by_code=bool(self.beam_stiff_amp_by_code_check.isChecked()),
             mid_beam_stiff_amp_limit=round(float(self.mid_beam_amp_spin.value()), 4),
+            edge_beam_stiff_amp_limit=round(float(self.edge_beam_amp_spin.value()), 4),
+            wall_axial_creep_shrinkage=bool(self.wall_creep_check.isChecked()),
+            wall_axial_stiff_factor=round(float(self.wall_axial_stiff_spin.value()), 4),
             coupling_beam_stiff_factor_seismic=round(float(self.coupling_stiff_spin.value()), 4),
             coupling_beam_stiff_factor_wind=round(float(self.coupling_wind_stiff_spin.value()), 4),
+            consider_infill_wall_stiff=bool(self.infill_wall_stiff_check.isChecked()),
+            consider_stair_stiff=bool(self.stair_stiff_check.isChecked()),
+            consider_p_delta=bool(self.p_delta_check.isChecked()),
+            p_delta_dead_gamma=round(float(self.p_delta_dead_spin.value()), 4),
+            p_delta_live_gamma=round(float(self.p_delta_live_spin.value()), 4),
             shear_weight_ratio_adjust=bool(self.shear_weight_check.isChecked()),
             beam_moment_redistribution=round(float(self.beam_redist_spin.value()), 4),
             beam_torsion_reduction=round(float(self.beam_torsion_spin.value()), 4),
@@ -734,6 +1156,44 @@ class YjkPreprocessDialog(QDialog):
             extra_project_paras=_collect_kv_table(self.extra_proj_table),
             extra_std_flr_paras=_collect_kv_table(self.extra_flr_table),
         )
+
+    def _on_nav_row_changed(self, row: int) -> None:
+        if 0 <= row < self.tabs.count() and self.tabs.currentIndex() != row:
+            self.tabs.setCurrentIndex(row)
+
+    def _on_tab_changed(self, index: int) -> None:
+        if 0 <= index < self.nav_list.count() and self.nav_list.currentRow() != index:
+            with QSignalBlocker(self.nav_list):
+                self.nav_list.setCurrentRow(index)
+
+    def _on_search_changed(self, text: str) -> None:
+        query = text.strip()
+        counts: list[int] = []
+        for idx in range(self.tabs.count()):
+            page = self.tabs.widget(idx)
+            count = _filter_container(page, query) if page is not None else 0
+            counts.append(count)
+            item = self.nav_list.item(idx)
+            if item is None:
+                continue
+            base_title = self._tab_titles[idx]
+            if not query:
+                item.setText(base_title)
+                item.setData(Qt.ItemDataRole.ForegroundRole, None)
+            elif count > 0:
+                item.setText(f"{base_title} ({count})")
+                item.setData(Qt.ItemDataRole.ForegroundRole, None)
+            else:
+                item.setText(base_title)
+                item.setForeground(QColor("#64748b"))
+
+        if query:
+            cur = self.tabs.currentIndex()
+            if not (0 <= cur < len(counts)) or counts[cur] == 0:
+                for idx, cnt in enumerate(counts):
+                    if cnt > 0:
+                        self.tabs.setCurrentIndex(idx)
+                        break
 
     def _on_reset(self) -> None:
         self.apply_params(YjkPreprocessParams())

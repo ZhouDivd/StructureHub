@@ -409,6 +409,13 @@ def populate_plotter(
     if getattr(options, "show_value_labels", True):
         _add_member_value_labels(plotter, model, scene, options, light_bg=light_bg)
 
+    if (
+        getattr(options, "show_loads", False)
+        and getattr(scene, "load_label_positions", None) is not None
+        and len(getattr(scene, "load_label_texts", ())) > 0
+    ):
+        _add_load_value_labels(plotter, scene, options, light_bg=light_bg)
+
     plotter.add_axes()
     if reset_camera:
         apply_camera_preset(plotter, options.camera_preset, compute_model_bounds(model))
@@ -425,7 +432,8 @@ def _add_member_value_labels(
     max_labels: int = 160,
 ) -> None:
     """Annotate member midpoints with D/C utilization ratios or peak internal forces."""
-    color_by_val = getattr(getattr(options, "color_by", None), "value", str(getattr(options, "color_by", "role")))
+    color_by = getattr(options, "color_by", None)
+    color_by_val = getattr(color_by, "value", str(color_by or "role"))
     is_dc = options.mode == ViewerMode.UTILIZATION or (
         options.mode == ViewerMode.MODEL and color_by_val == "dc_band"
     )
@@ -492,17 +500,74 @@ def _add_member_value_labels(
         candidates.sort(key=lambda item: item[0], reverse=True)
         candidates = candidates[:max_labels]
 
+    pts = np.asarray([c[1] for c in candidates], dtype=np.float64)
+    labels = [c[2] for c in candidates]
+    text_color = "#0f172a" if light_bg else "#fef08a"
+    _render_point_text_labels(
+        plotter,
+        pts,
+        labels,
+        options,
+        text_color=text_color,
+        actor_name="value_labels-labels",
+        point_labels_name="value_labels",
+    )
+
+
+def _add_load_value_labels(
+    plotter: Any,
+    scene: SceneBuildResult,
+    options: DisplayOptions,
+    *,
+    light_bg: bool,
+) -> None:
+    """Render 3D load magnitude labels at area, line, and point load positions."""
+    pos = getattr(scene, "load_label_positions", None)
+    texts = list(getattr(scene, "load_label_texts", ()) or ())
+    if pos is None or not texts:
+        return
+    pts = np.asarray(pos, dtype=np.float64)
+    text_color = "#b45309" if light_bg else "#f59e0b"
+    _render_point_text_labels(
+        plotter,
+        pts,
+        texts,
+        options,
+        text_color=text_color,
+        actor_name="load_labels",
+        point_labels_name="load_labels",
+    )
+
+
+def _hex_to_rgb01(hex_color: str) -> tuple[float, float, float]:
+    raw = hex_color.lstrip("#")
+    return (
+        int(raw[0:2], 16) / 255.0,
+        int(raw[2:4], 16) / 255.0,
+        int(raw[4:6], 16) / 255.0,
+    )
+
+
+def _render_point_text_labels(
+    plotter: Any,
+    pts: np.ndarray,
+    labels: list[str],
+    options: DisplayOptions,
+    *,
+    text_color: str,
+    actor_name: str,
+    point_labels_name: str,
+) -> None:
+    if len(pts) == 0 or len(labels) == 0:
+        return
     font_size = max(6, min(32, int(getattr(options, "label_font_size", 10))))
     font_family = str(getattr(options, "label_font_family", "arial") or "arial").lower()
     if font_family not in ("arial", "courier", "times"):
         font_family = "arial"
-
-    pts = np.asarray([c[1] for c in candidates], dtype=np.float64)
-    labels = [c[2] for c in candidates]
     try:
         # Use vtkLabeledDataMapper directly instead of vtkLabelPlacementMapper (add_point_labels):
         # vtkLabelPlacementMapper uses an octree that culls/hides labels when zooming in closely,
-        # whereas vtkLabeledDataMapper projects every visible 3D midpoint cleanly at all zoom levels.
+        # whereas vtkLabeledDataMapper projects every visible 3D position cleanly at all zoom levels.
         import vtk
 
         vtk_pts = vtk.vtkPoints()
@@ -534,27 +599,29 @@ def _add_member_value_labels(
         prop.SetShadow(True)
         prop.SetJustificationToCentered()
         prop.SetVerticalJustificationToCentered()
-        if light_bg:
-            prop.SetColor(0.06, 0.09, 0.16)  # #0f172a
-        else:
-            prop.SetColor(0.996, 0.941, 0.541)  # #fef08a
+        prop.SetColor(*_hex_to_rgb01(text_color))
 
         actor = vtk.vtkActor2D()
         actor.SetMapper(mapper)
         if hasattr(plotter, "add_actor"):
-            plotter.add_actor(actor, name="value_labels-labels", pickable=False, reset_camera=False)
+            plotter.add_actor(actor, name=actor_name, pickable=False, reset_camera=False)
             renderer = getattr(plotter, "renderer", None)
-            if renderer is not None and hasattr(renderer, "actors") and "value_labels-labels" not in renderer.actors:
-                renderer.actors["value_labels-labels"] = actor
+            if (
+                renderer is not None
+                and hasattr(renderer, "actors")
+                and actor_name not in renderer.actors
+            ):
+                renderer.actors[actor_name] = actor
         else:
             plotter.add_point_labels(
                 pts,
                 labels,
                 font_size=font_size,
                 font_family=font_family,
+                text_color=text_color,
                 show_points=False,
                 always_visible=True,
-                name="value_labels",
+                name=point_labels_name,
             )
     except Exception:
         pass

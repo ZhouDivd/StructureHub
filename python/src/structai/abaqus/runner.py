@@ -213,16 +213,21 @@ class AbaqusJointRunner:
     def __init__(
         self,
         abaqus_exe: str | Path | None = None,
-        staging_root: str | Path = r"C:\Temp\structai_abaqus",
+        staging_root: str | Path | None = None,
         num_cpus: int = 2,
         timeout_s: int = 300,
-        keep_odb: bool = False,
+        keep_odb: bool = True,
+        cleanup_staging: bool = True,
     ) -> None:
+        self._explicit_staging_root = staging_root
         self._explicit_exe = abaqus_exe
-        self.staging_root = Path(staging_root)
+        self.staging_root = (
+            Path(staging_root) if staging_root is not None else Path(r"C:\Temp\structai_abaqus")
+        )
         self.num_cpus = max(1, int(num_cpus))
         self.timeout_s = max(1, int(timeout_s))
         self.keep_odb = bool(keep_odb)
+        self.cleanup_staging = bool(cleanup_staging)
 
     def run(
         self,
@@ -241,12 +246,6 @@ class AbaqusJointRunner:
         assert_handoff_solvable(spec)
         exemption = equilibrium_exemption(spec.equilibrium)
         equilibrium_info = _equilibrium_info(spec, exemption)
-        if not str(self.staging_root).isascii():
-            raise ValueError(
-                f"Abaqus staging root must be a pure-ASCII path, got '{self.staging_root}'. "
-                "Use e.g. C:\\Temp\\structai_abaqus; never pass a Chinese/non-ASCII path "
-                "to the Abaqus 2025 solver."
-            )
         exe = find_abaqus_executable(self._explicit_exe)
 
         try:
@@ -256,10 +255,21 @@ class AbaqusJointRunner:
                 "structai.abaqus.templates is required to generate Abaqus joint scripts."
             ) from exc
 
+        out_dir = Path(output_dir).resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
         raw_job = job_name if job_name is not None else f"{spec.node_id}_{spec.case_name}"
         safe_job = sanitize_ascii_job_name(raw_job)
 
-        staging_dir = self.staging_root / safe_job
+        if self._explicit_staging_root is None and str(out_dir).isascii():
+            staging_dir = out_dir
+        else:
+            if not str(self.staging_root).isascii():
+                raise ValueError(
+                    f"Abaqus staging root must be a pure-ASCII path, got '{self.staging_root}'. "
+                    "Use e.g. C:\\Temp\\structai_abaqus; never pass a Chinese/non-ASCII path "
+                    "to the Abaqus 2025 solver."
+                )
+            staging_dir = (self.staging_root / safe_job).resolve()
         staging_dir.mkdir(parents=True, exist_ok=True)
         _clean_stale_job_files(staging_dir, safe_job)
 
@@ -356,42 +366,52 @@ class AbaqusJointRunner:
 
         summary = load_abaqus_result_summary(stage_summary)
 
-        out_dir = Path(output_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
+        def _copy_if_different(src: Path, dst: Path) -> None:
+            if src.is_file() and src.resolve() != dst.resolve():
+                shutil.copy2(src, dst)
+
         out_handoff = out_dir / "handoff_spec.json"
         out_vtu = out_dir / f"{safe_job}.vtu"
         out_summary = out_dir / f"{safe_job}_summary.json"
         out_sta = out_dir / f"{safe_job}.sta"
+        out_dat = out_dir / f"{safe_job}.dat"
+        out_msg = out_dir / f"{safe_job}.msg"
         out_cae = out_dir / f"{safe_job}.cae"
         out_inp = out_dir / f"{safe_job}.inp"
+        out_odb = out_dir / f"{safe_job}.odb"
+        stage_dat = staging_dir / f"{safe_job}.dat"
+        stage_msg = staging_dir / f"{safe_job}.msg"
         stage_cae = staging_dir / f"{safe_job}.cae"
         stage_inp = staging_dir / f"{safe_job}.inp"
 
-        shutil.copy2(stage_handoff, out_handoff)
-        shutil.copy2(stage_vtu, out_vtu)
-        shutil.copy2(stage_summary, out_summary)
-        if stage_sta.is_file():
-            shutil.copy2(stage_sta, out_sta)
+        _copy_if_different(stage_handoff, out_handoff)
+        _copy_if_different(stage_vtu, out_vtu)
+        _copy_if_different(stage_summary, out_summary)
+        _copy_if_different(stage_sta, out_sta)
+        _copy_if_different(stage_dat, out_dat)
+        _copy_if_different(stage_msg, out_msg)
+        _copy_if_different(stage_run_script, out_dir / stage_run_script.name)
+        _copy_if_different(stage_export_script, out_dir / stage_export_script.name)
+
         final_cae_path = ""
         if stage_cae.is_file():
-            shutil.copy2(stage_cae, out_cae)
+            _copy_if_different(stage_cae, out_cae)
             final_cae_path = str(out_cae)
         final_inp_path = ""
         if stage_inp.is_file():
-            shutil.copy2(stage_inp, out_inp)
+            _copy_if_different(stage_inp, out_inp)
             final_inp_path = str(out_inp)
 
         final_odb_path = stage_odb
-        if self.keep_odb:
-            out_odb = out_dir / f"{safe_job}.odb"
-            shutil.copy2(stage_odb, out_odb)
+        if self.keep_odb and stage_odb.is_file():
+            _copy_if_different(stage_odb, out_odb)
             final_odb_path = out_odb
 
         jgj7_report: Jgj7ComparisonReport | None = None
         if spec.joint_type == JointType.WELDED_HOLLOW_SPHERE:
             jgj7_report = compare_abaqus_vs_jgj7(spec, summary.model_dump())
 
-        log_tail = _tail_text(stage_sta, max_lines=15) or "\n".join(
+        log_tail = _tail_text(out_sta if out_sta.is_file() else stage_sta, max_lines=15) or "\n".join(
             cae_proc.stdout.splitlines()[-15:]
         )
         elapsed_s = time.perf_counter() - t0
@@ -412,15 +432,24 @@ class AbaqusJointRunner:
             manifest_outputs.append(out_cae)
         if final_inp_path:
             manifest_outputs.append(out_inp)
+        if self.keep_odb and out_odb.is_file():
+            manifest_outputs.append(out_odb)
         manifest_path = _write_abaqus_manifest(
             spec=spec,
             started_utc=started_utc,
             elapsed_s=time.perf_counter() - t0,
-            inputs=[stage_handoff, out_handoff],
+            inputs=[out_handoff],
             outputs=manifest_outputs,
             anchor=out_summary,
             equilibrium_info=equilibrium_info,
         )
+
+        if (
+            self.cleanup_staging
+            and self.keep_odb
+            and staging_dir.resolve() != out_dir.resolve()
+        ):
+            shutil.rmtree(staging_dir, ignore_errors=True)
 
         return AbaqusRunResult(
             job_name=safe_job,

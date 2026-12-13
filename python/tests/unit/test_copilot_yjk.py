@@ -142,14 +142,14 @@ def test_yjk_status_tool(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     assert out.data["yjk_launcher_running"] is True
 
 
-def test_yjk_export_ydb_stages_active_model_and_copies_non_ascii_target(
+def test_yjk_export_ydb_exports_directly_to_chinese_target_without_temp(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     import structai.runners.yjk_bridge as yjk_bridge
     import structai.yjk.runner as yjk_runner
 
-    stage_root = tmp_path / "ascii_stage"
+    stage_root = tmp_path / "unused_temp_stage"
     monkeypatch.setattr(yjk_runner, "DEFAULT_YJK_STAGE_ROOT", stage_root)
 
     captured: dict[str, Any] = {}
@@ -182,9 +182,10 @@ def test_yjk_export_ydb_stages_active_model_and_copies_non_ascii_target(
     monkeypatch.setattr(yjk_bridge, "export_ydb", _fake_export_ydb)
 
     reg = build_default_registry()
+    model_file = tmp_path / "扩建模型.usm"
     host = _DummyHost(
         _make_zero_load_frame_model(),
-        model_path=tmp_path / "扩建模型.usm",
+        model_path=model_file,
     )
     target_ydb = tmp_path / "输出" / "扩建模型.ydb"
     out = reg.execute(
@@ -201,8 +202,9 @@ def test_yjk_export_ydb_stages_active_model_and_copies_non_ascii_target(
         },
     )
     assert out.ok is True
-    assert all(ord(c) < 128 for c in str(captured["usm_path"]))
-    assert all(ord(c) < 128 for c in str(captured["ydb_path"]))
+    assert captured["usm_path"] == model_file.resolve()
+    assert captured["ydb_path"] == target_ydb.resolve()
+    assert not stage_root.exists()
     assert captured["usm_path"].exists()
     pre = captured["kwargs"]["preprocess_params"]
     assert pre.seismic_intensity == 30204

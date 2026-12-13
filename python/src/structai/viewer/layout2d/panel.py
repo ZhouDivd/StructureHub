@@ -941,7 +941,18 @@ class Layout2DPanel(QWidget):
         try:
             sess = self._active_session()
             mats = [m.id for m in sess.model.materials]
-            dlg = AddSectionDialog(existing_materials=mats, parent=self)
+            tool = self.canvas.state_machine.tool
+            if tool == DrawToolKind.SLAB:
+                default_shape = "slab"
+            elif tool in (DrawToolKind.WALL, DrawToolKind.ARC_WALL):
+                default_shape = "wall"
+            else:
+                default_shape = "rect"
+            dlg = AddSectionDialog(
+                existing_materials=mats,
+                default_shape=default_shape,
+                parent=self,
+            )
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 return
             sec_id, shape, dims_m, mat_id = dlg.values()
@@ -952,9 +963,14 @@ class Layout2DPanel(QWidget):
                 dims_m=dims_m,
                 material_id=mat_id,
             )
-            if self.section_combo.findText(sec.id) < 0:
-                self.section_combo.addItem(sec.id)
-            self.section_combo.setCurrentText(sec.id)
+            if sec.shape in ("slab", "wall") and "thickness" in sec.dims:
+                t_mm = int(round(sec.dims["thickness"] * 1000.0))
+                clamped = max(self.thickness_spin.minimum(), min(self.thickness_spin.maximum(), t_mm))
+                self.thickness_spin.setValue(clamped)
+            else:
+                if self.section_combo.findText(sec.id) < 0:
+                    self.section_combo.addItem(sec.id)
+                self.section_combo.setCurrentText(sec.id)
             self._finish_edit(f"已手动添加自定义截面 {sec.id} ({sec.shape}, {sec.material_id})")
         except Exception as exc:
             QMessageBox.critical(self, "新建截面失败", str(exc))

@@ -79,6 +79,43 @@ YJK_STEEL_GRADES: list[tuple[int, str]] = [
     (80205, "Q460 (80205)"),
 ]
 
+YJK_ELASTIC_SLAB_LOAD_METHODS: list[tuple[int, str]] = [
+    (11801, "平面导荷 (11801)"),
+    (11802, "有限元计算 (11802)"),
+]
+
+YJK_MEMBRANE_TYPES: list[tuple[int, str]] = [
+    (65701, "经典膜元 QA4 (65701)"),
+    (65702, "改进膜元 NQ6Star (65702)"),
+]
+
+YJK_RIGID_DIAPHRAGM_MODES: list[tuple[int, str]] = [
+    (0, "不强制采用刚性楼板假定 (0)"),
+    (1, "对所有楼层采用强制刚性楼板假定 (1)"),
+    (2, "整体指标计算采用强刚，其它计算非强刚 (2)"),
+]
+
+YJK_DAMPING_MODES: list[tuple[int, str]] = [
+    (32501, "全楼统一阻尼比 (32501)"),
+    (32502, "按材料区分阻尼比 (32502)"),
+]
+
+YJK_ECCENTRICITY_METHODS: list[tuple[int, str]] = [
+    (31801, "等效扭矩法（传统法）(31801)"),
+    (31802, "瑞利-里兹投影反射谱法（新算法）(31802)"),
+]
+
+YJK_EIGEN_TYPES: list[tuple[int, str]] = [
+    (32402, "Ritz 向量法 (32402)"),
+    (32403, "子空间迭代法 (32403)"),
+    (32401, "Lanczos 法 (32401)"),
+]
+
+YJK_DETAILING_GRADE_ADJUSTS: list[tuple[int, str]] = [
+    (0, "不改变 (0)"),
+    (1, "提高一级 (1)"),
+]
+
 # GB 50011-2010 Table 5.1.4-1 & 5.1.4-2 lookup tables
 _TG_TABLE_BY_GROUP: dict[int, dict[int, float]] = {
     1: {30301: 0.20, 30302: 0.25, 30303: 0.35, 30304: 0.45, 30305: 0.65},
@@ -127,10 +164,38 @@ class YjkPreprocessParams(BaseModel):
     calc_wind_load: bool = True
     calc_seismic_action: bool = True
     rigid_diaphragm: bool = False
+    rigid_diaphragm_mode: int = Field(default=2, ge=0, le=2)
+    basement_rigid_diaphragm: bool = False
+    use_general_code: bool = True
+    use_gb50010_2024: bool = True
     horiz_force_angle_deg: float = Field(default=0.0, ge=-360.0, le=360.0)
     coupling_beam_span_height_ratio: float = Field(default=4.0, ge=1.0, le=12.0)
+    coupling_beam_conc_same_as_wall: bool = True
     wall_mesh_size_m: float = Field(default=1.0, ge=0.2, le=10.0)
     slab_mesh_size_m: float = Field(default=1.0, ge=0.2, le=10.0)
+    short_wall_auto_mesh: bool = True
+    elastic_slab_load_method: int = 11801
+    membrane_element_type: int = 65701
+    beam_end_rigid_zone: bool = True
+    col_end_rigid_zone: bool = True
+    mid_span_node_slave: bool = False
+    beam_elastic_slab_compat: bool = False
+    elastic_slab_beam_offset: bool = False
+    auto_multi_tower: bool = True
+    multi_tower_ignore_basement: bool = False
+    multi_tower_ref_story: int = Field(default=0, ge=0, le=200)
+    calc_hollow_slab: bool = False
+    calc_unreduced_coupling_disp: bool = False
+    output_node_disp: bool = False
+    deduct_beam_wall_col_overlap_wt: bool = True
+    deduct_slab_beam_wall_overlap_wt: bool = False
+    seismic_force_all_elastic_slab6: bool = False
+    portal_frame_2d_calc: bool = False
+    consider_p_delta: bool = False
+    p_delta_dead_gamma: float = Field(default=1.30, ge=0.5, le=2.5)
+    p_delta_live_gamma: float = Field(default=1.50, ge=0.5, le=2.5)
+    consider_infill_wall_stiff: bool = False
+    consider_stair_stiff: bool = False
     solver_load_steps: int = Field(default=10, ge=1, le=200)
     solver_max_iterations: int = Field(default=30, ge=1, le=200)
     solver_disp_tol: float = Field(default=0.001, ge=1e-6, le=0.1)
@@ -144,16 +209,30 @@ class YjkPreprocessParams(BaseModel):
     steel_frame_seismic_grade: int = 70104
     wall_seismic_grade: int = 70104
     modal_count: int = Field(default=9, ge=3, le=200)
+    eigen_analysis_type: int = 32402
+    modal_count_auto: bool = False
+    modal_mass_participation_pct: float = Field(default=90.0, ge=50.0, le=100.0)
+    max_modal_count: int = Field(default=150, ge=3, le=500)
     live_load_mass_factor: float = Field(default=0.50, ge=0.0, le=1.0)
     period_reduction_factor: float = Field(default=1.00, ge=0.5, le=1.0)
+    damping_mode: int = 32501
     damping_ratio_pct: float = Field(default=5.00, ge=0.5, le=15.0)
+    steel_damping_pct: float = Field(default=2.00, ge=0.5, le=15.0)
+    concrete_damping_pct: float = Field(default=5.00, ge=0.5, le=15.0)
+    src_damping_pct: float = Field(default=5.00, ge=0.5, le=15.0)
     tg_s: float = Field(default=0.25, ge=0.10, le=1.50)
     alpha_max: float = Field(default=0.04, ge=0.01, le=1.50)
     alpha_max_rare: float = Field(default=0.28, ge=0.05, le=3.00)
+    vertical_seismic_min_factor: float = Field(default=0.08, ge=0.0, le=1.00)
     accidental_eccentricity: bool = False
+    eccentricity_x: float = Field(default=0.05, ge=0.0, le=0.50)
+    eccentricity_y: float = Field(default=0.05, ge=0.0, le=0.50)
+    eccentricity_method: int = 31801
     bidirectional_torsion: bool = False
-    oblique_seismic_angle_deg: float = Field(default=90.0, ge=0.0, le=180.0)
+    auto_most_unfavorable_seismic: bool = False
+    oblique_seismic_angle_deg: float = Field(default=0.0, ge=0.0, le=90.0)
     oblique_seismic_count: int = Field(default=0, ge=0, le=12)
+    detailing_seismic_grade_adjust: int = Field(default=0, ge=0, le=1)
 
     # 3. Wind & stiffness factors
     wind_roughness: int = 20101
@@ -168,7 +247,11 @@ class YjkPreprocessParams(BaseModel):
     auto_wind_width_depth: bool = True
     cross_wind_vibration: bool = False
     torsion_wind_vibration: bool = False
+    beam_stiff_amp_by_code: bool = True
     mid_beam_stiff_amp_limit: float = Field(default=2.00, ge=1.0, le=5.0)
+    edge_beam_stiff_amp_limit: float = Field(default=1.50, ge=1.0, le=5.0)
+    wall_axial_creep_shrinkage: bool = False
+    wall_axial_stiff_factor: float = Field(default=0.60, ge=0.1, le=2.0)
     coupling_beam_stiff_factor_seismic: float = Field(default=0.70, ge=0.1, le=2.0)
     coupling_beam_stiff_factor_wind: float = Field(default=1.00, ge=0.1, le=2.0)
 

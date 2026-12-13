@@ -165,16 +165,64 @@ def _area_unit_normal(coords: np.ndarray) -> np.ndarray:
     return normal / norm
 
 
-def build_loads_glyphs(model: UsmModel, span: float) -> pv.PolyData | None:
+def _resolve_active_pattern(model: UsmModel, active_pattern: str | None) -> str | None:
+    pat_key = (active_pattern or "").strip().lower()
+    if not pat_key:
+        return None
+    all_loads = (*model.loads.point, *model.loads.line, *model.loads.area)
+    if any((getattr(ld, "pattern", "") or "").strip().lower() == pat_key for ld in all_loads):
+        return pat_key
+    return None
+
+
+def _matches_pattern(load: object, resolved_pattern: str | None) -> bool:
+    if resolved_pattern is None:
+        return True
+    return (getattr(load, "pattern", "") or "").strip().lower() == resolved_pattern
+
+
+def _short_pattern_tag(pat: str) -> str:
+    cleaned = pat.strip()
+    upper = cleaned.upper()
+    if upper in ("DEAD", "DL", "D"):
+        return "D"
+    if upper in ("LIVE", "LL", "L"):
+        return "L"
+    return cleaned[:4] or "L"
+
+
+def _fmt_point_comp(axis: str, val: float) -> str:
+    if abs(val - round(val)) < 0.05:
+        rounded = int(round(val))
+        if rounded != 0:
+            return f"{axis}{rounded}"
+        return f"{axis}{val:.2f}"
+    return f"{axis}{val:.1f}"
+
+
+def build_loads_glyphs(
+    model: UsmModel,
+    span: float,
+    *,
+    visible_member_ids: set[str] | None = None,
+    visible_area_ids: set[str] | None = None,
+    visible_node_ids: set[str] | None = None,
+    active_pattern: str | None = None,
+) -> pv.PolyData | None:
     """Build a single batched arrow mesh for point, line, and area loads."""
     node_map = {n.id: n for n in model.nodes}
     member_map = {m.id: m for m in model.members}
     area_map = {a.id: a for a in model.areas}
+    resolved_pat = _resolve_active_pattern(model, active_pattern)
 
     targets: list[np.ndarray] = []
     vectors: list[np.ndarray] = []
 
     for pl in model.loads.point:
+        if visible_node_ids is not None and pl.node_id not in visible_node_ids:
+            continue
+        if not _matches_pattern(pl, resolved_pat):
+            continue
         node = node_map.get(pl.node_id)
         if node is None:
             continue
@@ -184,6 +232,10 @@ def build_loads_glyphs(model: UsmModel, span: float) -> pv.PolyData | None:
             vectors.append(vec)
 
     for ll in model.loads.line:
+        if visible_member_ids is not None and ll.member_id not in visible_member_ids:
+            continue
+        if not _matches_pattern(ll, resolved_pat):
+            continue
         mem = member_map.get(ll.member_id)
         if mem is None:
             continue
@@ -193,8 +245,6 @@ def build_loads_glyphs(model: UsmModel, span: float) -> pv.PolyData | None:
             continue
         pi = np.asarray(ni.xyz, dtype=np.float64)
         pj = np.asarray(nj.xyz, dtype=np.float64)
-        t_mid = 0.5 * (float(ll.dist_i) + float(ll.dist_j))
-        pos = (1.0 - t_mid) * pi + t_mid * pj
         axes = mem.local_axes
         if axes is not None:
             loc = (
@@ -209,13 +259,30 @@ def build_loads_glyphs(model: UsmModel, span: float) -> pv.PolyData | None:
                 np.asarray(comp.e2, dtype=np.float64),
                 np.asarray(comp.e3, dtype=np.float64),
             )
-        val = 0.5 * (float(ll.val_i) + float(ll.val_j))
-        vec = _direction_vector(ll.direction, loc) * val
-        if float(np.linalg.norm(vec)) > 1e-9:
-            targets.append(pos)
-            vectors.append(vec)
+        dir_vec = _direction_vector(ll.direction, loc)
+        d_i = float(ll.dist_i)
+        d_j = float(ll.dist_j)
+        v_i = float(ll.val_i)
+        v_j = float(ll.val_j)
+        if abs(d_j - d_i) < 1e-4:
+            stations = [(d_i, v_i)]
+        else:
+            stations = [
+                (d_i, v_i),
+                (0.5 * (d_i + d_j), 0.5 * (v_i + v_j)),
+                (d_j, v_j),
+            ]
+        for t, val in stations:
+            vec = dir_vec * val
+            if float(np.linalg.norm(vec)) > 1e-9:
+                targets.append((1.0 - t) * pi + t * pj)
+                vectors.append(vec)
 
     for al in model.loads.area:
+        if visible_area_ids is not None and al.area_id not in visible_area_ids:
+            continue
+        if not _matches_pattern(al, resolved_pat):
+            continue
         area = area_map.get(al.area_id)
         if area is None:
             continue
@@ -362,7 +429,146 @@ def build_local_axes_glyphs(
     return mesh
 
 
+def build_load_labels(
+    model: UsmModel,
+    *,
+    visible_member_ids: set[str] | None = None,
+    visible_area_ids: set[str] | None = None,
+    visible_node_ids: set[str] | None = None,
+    active_pattern: str | None = None,
+    max_labels: int = 240,
+) -> tuple[np.ndarray, list[str]]:
+    """Aggregate visible area, line, and point load annotations with pattern tags."""
+    if max_labels <= 0:
+        return np.empty((0, 3), dtype=np.float64), []
+
+    node_map = {n.id: n for n in model.nodes}
+    member_map = {m.id: m for m in model.members}
+    area_map = {a.id: a for a in model.areas}
+    resolved_pat = _resolve_active_pattern(model, active_pattern)
+
+    area_agg: dict[str, tuple[np.ndarray, dict[str, float]]] = {}
+    for al in model.loads.area:
+        if visible_area_ids is not None and al.area_id not in visible_area_ids:
+            continue
+        if not _matches_pattern(al, resolved_pat):
+            continue
+        area = area_map.get(al.area_id)
+        if area is None:
+            continue
+        coords = np.asarray(
+            [node_map[nid].xyz for nid in area.node_ids if nid in node_map],
+            dtype=np.float64,
+        )
+        if len(coords) < 3:
+            continue
+        pressure = float(getattr(al, "value", getattr(al, "pressure", 0.0)))
+        if abs(pressure) <= 1e-9:
+            continue
+        tag = _short_pattern_tag(str(getattr(al, "pattern", "") or ""))
+        if al.area_id not in area_agg:
+            area_agg[al.area_id] = (coords.mean(axis=0), {})
+        by_tag = area_agg[al.area_id][1]
+        by_tag[tag] = by_tag.get(tag, 0.0) + pressure
+
+    area_items: list[tuple[np.ndarray, str]] = []
+    for centroid, by_tag in area_agg.values():
+        parts = [f"{tag}:{val:.1f}" for tag, val in by_tag.items() if abs(val) > 1e-9]
+        if parts:
+            area_items.append((centroid, " ".join(parts)))
+
+    line_agg: dict[str, tuple[list[np.ndarray], dict[str, float]]] = {}
+    for ll in model.loads.line:
+        if visible_member_ids is not None and ll.member_id not in visible_member_ids:
+            continue
+        if not _matches_pattern(ll, resolved_pat):
+            continue
+        mem = member_map.get(ll.member_id)
+        if mem is None:
+            continue
+        ni = node_map.get(mem.i_node)
+        nj = node_map.get(mem.j_node)
+        if ni is None or nj is None:
+            continue
+        val = 0.5 * (float(ll.val_i) + float(ll.val_j))
+        if abs(val) <= 1e-9:
+            continue
+        pi = np.asarray(ni.xyz, dtype=np.float64)
+        pj = np.asarray(nj.xyz, dtype=np.float64)
+        t_mid = 0.5 * (float(ll.dist_i) + float(ll.dist_j))
+        pos = (1.0 - t_mid) * pi + t_mid * pj
+        tag = _short_pattern_tag(str(getattr(ll, "pattern", "") or ""))
+        if ll.member_id not in line_agg:
+            line_agg[ll.member_id] = ([], {})
+        line_agg[ll.member_id][0].append(pos)
+        by_tag = line_agg[ll.member_id][1]
+        by_tag[tag] = by_tag.get(tag, 0.0) + val
+
+    line_items: list[tuple[np.ndarray, str]] = []
+    for pos_list, by_tag in line_agg.values():
+        parts = [f"{tag}:{val:.1f}" for tag, val in by_tag.items() if abs(val) > 1e-9]
+        if parts:
+            line_items.append((np.mean(pos_list, axis=0), " ".join(parts)))
+
+    point_agg: dict[str, tuple[np.ndarray, dict[str, list[float]]]] = {}
+    for pl in model.loads.point:
+        if visible_node_ids is not None and pl.node_id not in visible_node_ids:
+            continue
+        if not _matches_pattern(pl, resolved_pat):
+            continue
+        node = node_map.get(pl.node_id)
+        if node is None:
+            continue
+        fx = float(pl.forces[0]) if len(pl.forces) > 0 else 0.0
+        fy = float(pl.forces[1]) if len(pl.forces) > 1 else 0.0
+        fz = float(pl.forces[2]) if len(pl.forces) > 2 else 0.0
+        if abs(fx) <= 1e-9 and abs(fy) <= 1e-9 and abs(fz) <= 1e-9:
+            continue
+        tag = _short_pattern_tag(str(getattr(pl, "pattern", "") or ""))
+        if pl.node_id not in point_agg:
+            point_agg[pl.node_id] = (np.asarray(node.xyz, dtype=np.float64), {})
+        by_tag = point_agg[pl.node_id][1]
+        acc = by_tag.setdefault(tag, [0.0, 0.0, 0.0])
+        acc[0] += fx
+        acc[1] += fy
+        acc[2] += fz
+
+    point_items: list[tuple[np.ndarray, str]] = []
+    for pos, by_tag in point_agg.values():
+        tag_parts: list[str] = []
+        for tag, comps in by_tag.items():
+            comp_parts = [
+                _fmt_point_comp(axis, val)
+                for axis, val in zip(("Fx", "Fy", "Fz"), comps)
+                if abs(val) > 1e-9
+            ]
+            if comp_parts:
+                tag_parts.append(f"{tag}:{','.join(comp_parts)}")
+        if tag_parts:
+            point_items.append((pos, " ".join(tag_parts)))
+
+    selected: list[tuple[np.ndarray, str]] = []
+    remaining = int(max_labels)
+    for group in (area_items, line_items, point_items):
+        if remaining <= 0:
+            break
+        if len(group) <= remaining:
+            selected.extend(group)
+            remaining -= len(group)
+        else:
+            pick = np.linspace(0, len(group) - 1, remaining, dtype=int)
+            selected.extend(group[i] for i in pick)
+            remaining = 0
+
+    if not selected:
+        return np.empty((0, 3), dtype=np.float64), []
+    positions = np.asarray([item[0] for item in selected], dtype=np.float64)
+    texts = [item[1] for item in selected]
+    return positions, texts
+
+
 __all__ = [
+    "build_load_labels",
     "build_loads_glyphs",
     "build_local_axes_glyphs",
     "build_nodes_cloud",

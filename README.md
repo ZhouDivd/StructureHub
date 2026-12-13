@@ -6,7 +6,7 @@
 
 以 **Rhino 9 / Grasshopper 1 (C#)** 为建模前端、**内置二维语义布置工作台（DXF/PDF 底图 + 2D/3D 分屏直绘）** 与 **ETABS 22 (C# 强类型 OAPI)** / **YJK 8.1 盈建科 (`.ydb` + 无头文本计算书闭环)** 做整体结构分析与规范配筋、**Abaqus 2025 (Python Headless)** 做关键节点壳/实体有限元细部分析、**PySide6 + VTK / PyVista** 做统一三维桌面后处理与 **内置 AI Copilot** 工作台、**Antigravity AI + MCP** 统一调度的跨软件结构工程中台。
 
-> **English Summary**: *StructAI Hub* is an open-source, cross-software structural engineering hub bridging **Rhino 9 / Grasshopper 1 (C#)**, a **2D Semantic Layout & DXF/PDF Underlay Workbench (`layout2d` + DXF export + resizable 2D/3D split)**, **CSI ETABS 22 (OAPI)**, **YJK 8.1 (`.ydb` export, headless solve, `.out` calculation parsing & 8-tab pre-processing UI)**, **Abaqus 2025 (Headless Shell/Solid `C3D8R` FEA)**, **GB Code Checking & Word/Markdown Reports**, and a **PySide6 + VTK/PyVista + Embedded AI Copilot (32 tools, 5 skills, full transcript logging)** desktop workbench via a single **Unified Structural Model (`schemas/usm.schema.json`, `.usm`/`.json`, `kN-m-°C`)** and **MCP** orchestration (`structai-mcp` + `yjk-mcp`).
+> **English Summary**: *StructAI Hub* is an open-source, cross-software structural engineering hub bridging **Rhino 9 / Grasshopper 1 (C#)**, a **2D Semantic Layout & DXF/PDF Underlay Workbench (`layout2d` + DXF export + resizable 2D/3D split)**, **CSI ETABS 22 (OAPI)**, **YJK 8.1 (`.ydb` export, deep `.ydb`/`dtlCalc.ydb` reverse import, headless solve, `.out` calculation parsing & searchable 8-category pre-processing UI)**, **Abaqus 2025 (Headless Shell/Solid `C3D8R` FEA)**, **GB Code Checking & Word/Markdown Reports**, and a **PySide6 + VTK/PyVista + Embedded AI Copilot (36 tools with context-aware dynamic routing, 5 skills, full transcript logging)** desktop workbench via a single **Unified Structural Model (`schemas/usm.schema.json`, `.usm`/`.json`, `kN-m-°C`)** and **MCP** orchestration (`structai-mcp` + `yjk-mcp`).
 
 ---
 
@@ -38,8 +38,8 @@ StructAI Hub 采用 **“C# 强类型几何与 CSI/YJK 引擎层 + Python 有限
   - `StructAI.Yjk`（`structai-yjk.exe`）：原生生成 YJK 8.1 SQLite **`.ydb`** 数据库（楼层/节点/网格/梁柱墙板/恒活荷载/钢筋与砼材料标签），支持 **`--params <json>` 完整前处理计算参数覆盖**（`tblProjectPara` + `tblStdFlrPara`）。
 - **Python 科学计算、三维工作台与 AI 编排层（`Python 3.11+`）**
   - `structai.usm` & `structai.runners`：Pydantic v2 严密契约模型、GB 50009 / GB 50011 组合生成器，以及 ETABS / YJK / Rhino / GH / CAD 桥接器。
-  - `structai.yjk`：YJK 8.1 无头调度（`C:\Temp\structai_yjk_run`）、**8 大类完整前处理参数模型（`YjkPreprocessParams`）与 GB 50011 特征周期/α_max 自动推算**、`.out` 文本计算书全量解析（`wmass.out / wdisp.out / wzq.out / wwnl.out / wpj.out`）并回写 USM。
-  - `structai.viewer`：基于 **PySide6 + VTK / PyVista** 的 **B+C 融合布局** 桌面工作台（Activity Rail + 多文档视口标签 + **2D 语义布置工作台与可拖拽 2D-3D 分屏对照** + 悬浮检查器 + View Cut + PMM 曲线 + **8 页签 YJK 前处理参数面板** + **内置 AI Copilot 32 工具侧栏**）与离屏高清渲染管线；`viewer/layout2d` 基于 `ezdxf` + `PyMuPDF` 提供 DXF/矢量 PDF 底图校准与捕捉、拓扑自动打断语义绘模、底图柱墙识别及标准分层 DXF 提资导出。
+  - `structai.yjk`：YJK 8.1 无头调度（默认跟随项目目录，无需手动搬运 Temp）、**完整 `.ydb` 与 `dtlCalc.ydb` 工程逆向导入（网格/次梁/偏心/材料标号/工况组合/配筋设计指标）**、**8 大类完整前处理参数模型（`YjkPreprocessParams`）与 GB 50011 特征周期/α_max 自动推算**、`.out` 文本计算书全量解析（`wmass.out / wdisp.out / wzq.out / wwnl.out / wpj.out`）并回写 USM。
+  - `structai.viewer`：基于 **PySide6 + VTK / PyVista** 的 **B+C 融合布局** 桌面工作台（Activity Rail + 多文档视口标签 + **2D 语义布置工作台与可拖拽 2D-3D 分屏对照** + **精简悬浮 HUD 与楼层/立面快速切换** + **选区角色色点过滤条 (`SelectionFilterBar`) 与右键交互菜单** + **3D 点/线/面荷载矢量箭头与数值标注** + **可实时搜索参数的侧边导航式 YJK 前处理面板** + **内置 AI Copilot 36 工具与上下文动态路由侧栏**）；`viewer/layout2d` 基于 `ezdxf` + `PyMuPDF` 提供 DXF/矢量 PDF 底图校准与捕捉、拓扑自动打断语义绘模、底图柱墙识别及标准分层 DXF 提资导出。
   - `structai.abaqus`：整体 → 局部 6 分量内力转换与平衡门禁（自由节点残差 `< 0.5%`）、**Abaqus 2025 Python 3.10** 无头模板（支持 **壳单元 `S4R` 与六面体实体单元 `C3D8R`**）、`.cae` / `.inp` / `.odb` → `.vtu` 自动导出、JGJ 7 解析对比与 12 阶 Abaqus Rainbow 四向剖切云图。
   - `structai.codes` & `structai.report`：GB 50017 / GB 50011 / GB 50010 规范校核（含 YJK/ETABS 原生混凝土配筋整合）及白底高清 Word (`.docx`) / Markdown 计算书自动生成（含 **`2.6 YJK 文本计算书专项指标汇总`**）。
   - `structai.mcp_server`、`structai.yjk_mcp` & `plugin/structai-hub`：`structai-mcp`（12 工具）与独立 `yjk-mcp`（5 工具）统一编排，打包为 Antigravity 标准插件。
@@ -133,11 +133,11 @@ cd ..
 ```
 
 #### 核心操作与功能说明
-1. **B+C 融合布局与多文档视口**：
-   - 左侧 **Activity Rail** 一键切换「模型与选区 / 求解与规范 / 剖切与 VTU / AI Copilot」；顶部支持 **多文档标签页（Multi-Document Tabs）** 与紧凑折叠菜单，视口内配备 **HUD 视角控制与悬浮属性卡片**。
-   - **空间结构无楼层建模适配**：针对单层/双层网壳、网架等空间曲面结构，自动保持真实节点 `Z` 坐标，支持 **圆形截面圆管实体放样渲染**。
-2. **CAD / ETABS 鼠标交互逻辑与防误改保护**：
-   - **左键单击 / Window & Crossing 框选**（从左向右全包含，从右向左碰线即选），配合 `Ctrl` 多选批量编辑截面/约束/释放；右键旋转、中键平移、滚轮缩放。
+1. **B+C 融合布局、悬浮 HUD 与多文档视口**：
+   - 左侧 **Activity Rail** 一键切换「模型与选区（统一构件树+多维过滤）/ 求解与规范 / 剖切与 VTU / AI Copilot」；顶部支持 **多文档标签页（Multi-Document Tabs）** 与紧凑折叠菜单，视口内配备 **精简单行 HUD（含楼层/立面快速切换与收敛在「显示 ▾」的画布背景设定）、选区角色色点过滤条 (`SelectionFilterBar`) 与悬浮属性卡片**。
+   - **大模型性能自适应与空间结构适配**：针对单层/双层网壳、网架等空间曲面结构自动保持真实节点 `Z` 坐标，支持 **圆形截面圆管实体放样渲染**；当导入模型杆件数 **`>= 2000`** 时自动启用 **线框优先 LOD**，并在加载阶段渲染 **3D 点/线/面荷载矢量箭头与数值标注**。
+2. **CAD / ETABS 鼠标交互逻辑、右键菜单与 `.ydb` 拖拽直达**：
+   - **左键单击 / Window & Crossing 框选**（支持点/梁柱/楼板剪力墙面单元混合框选）+ **3D 视口右键上下文菜单**（选中同截面、隔离选中、查内力/PMM、节点下传 Abaqus 等）；支持直接将 **`.usm` / `.json` / `.ydb`**（含 `dtlCalc.ydb`）拖入窗口或从近期文件快速打开。
    - 右侧属性与荷载面板数字框/下拉框已屏蔽滚轮误触。
 3. **显示模式与自动结果联动**：
    - 支持 **建筑/结构模型、变形云图、内力图（`P/V2/V3/T/M2/M3`）、模态振型动画、应力比 / 配筋（支持 YJK/ETABS 混凝土柱梁配筋表达式）** 5 大模式，默认展示 **`最不利组合包络 / Governing`**。
@@ -146,8 +146,8 @@ cd ..
    - 选中杆件或 **`Ctrl + 左键`** 点击杆件即弹窗查看内力图；选中框架柱点击 **`绘制柱 PMM 曲线`** 可校核 `P-M3 / P-M2 / M2-M3 / 3D 屈服面`。
 5. **Abaqus `.vtu` 云图查看与实时 View Cut 剖切**：
    - 加载 `.vtu` 后按 **Abaqus 原生 12 阶 Rainbow 色带** 渲染，支持 `X / Y / Z` 单平面实时拖动剖切、三维盒体剖切及一键导出四向剖切图。
-6. **嵌入式 AI Copilot 助手侧栏（32 工具集 + 5 工程技能 + 完整对话日志）**：
-   - 内置 **GPT (OpenAI) / DeepSeek / Kimi (Moonshot) / GLM (智谱) / Custom (Ollama 本地模型)** 多模型配置预设，支持推理过程折叠、自适应宽度表格与 Markdown 渲染、**`web_search` / `web_fetch` 联网检索**、Rhino 9 联动、结构改模/求解/出图工具、**YJK 8.1 原生导模与无头计算（`yjk_status` / `yjk_export_ydb` / `yjk_run_and_pull` / `yjk_read_results`）**，以及 **DXF/PDF 底图识别与分区主次梁布置**（自动解析 `BM450x1000`、`HN1100` / `HN800` 等国标截面简写）。
+6. **嵌入式 AI Copilot 助手侧栏（36 工具动态路由 + 5 工程技能 + 完整对话日志）**：
+   - 内置 **GPT (OpenAI) / DeepSeek / Kimi (Moonshot) / GLM (智谱) / Custom (Ollama 本地模型)** 多模型配置预设，按当前画布/结果/底图/用户输入意图 **动态按需路由工具 Schema（常规建模可省约 30%~40% Prompt Token）**；支持推理过程折叠、自适应宽度表格与 Markdown 渲染、**`web_search` / `web_fetch` 联网检索**、Rhino 9 联动、选区过滤与楼层切换、**YJK 8.1 原生导模/逆向导入（`yjk_import_ydb` / `yjk_export_ydb` / `yjk_run_and_pull`）** 以及 **DXF/PDF 底图识别与分区主次梁布置**。
    - **完整对话日志输出**：自动按会话保存未截断的 Markdown / JSON 完整对话记录至 `output/copilot_logs/`，面板右上角 **「日志」** 下拉菜单支持一键保存 `.md`/`.json`、复制完整对话或精简诊断报告。
 
 ---
@@ -269,7 +269,8 @@ render_abaqus_section_cuts(res.vtu_path, "output/abaqus_N00_1/view_cuts", backgr
 | **M5** | **Phase 5** | `structai-mcp` 12 工具统一编排、ETABS 高级分析与设计回读（变截面/P-Δ/屈曲/温震/原生设计）、`StructAI.Cad` 无头翻模 | 已完成 |
 | **M6** | **Phase 6 (v1.1+)** | **YJK 8.1 完整闭环**（`StructAI.Yjk` / `yjk-mcp` / 8 页签前处理面板 / `.out` 计算书解析与报告 2.6 节）、**内置 AI Copilot 侧栏**、`.usm` 扩展名与 **空间结构无楼层建模/圆管放样** | 已完成 |
 | **M7** | **Phase 7 (2D Layout Workbench)** | **`structai.viewer.layout2d` 二维语义布置工作台 (M1–M6)**：DXF/矢量 PDF 底图校准与 `SpatialSnapIndex` 捕捉、可拖拽 2D-3D 分屏联动、正交/标准/弧形轴网与梁柱墙板开洞/批量次梁绘图、自定义截面、拓扑 `Auto-Split` 与 CAD 修改命令、标准分层 DXF 提资导出 | 已完成（`.dwg` 直读后续跟进） |
-| **M8** | **Phase 8 (Copilot & YJK Hub)** | **AI Copilot 32 工具集与工程体验升级**：国标截面简写解析（`BM/KL/KZ` + `HN1100/HN800`）、分区自动定位与零 Area 次梁布置、YJK 8.1 原生 `.ydb`/无头计算工具（`yjk_*`）、`web_search/web_fetch`、自适应宽度气泡/表格渲染与完整 Markdown/JSON 对话日志导出 | 已完成 |
+| **M8** | **Phase 8 (Copilot & YJK Hub)** | **AI Copilot 36 工具集与工程体验升级**：国标截面简写解析（`BM/KL/KZ` + `HN1100/HN800`）、选区过滤/楼层切换、YJK 8.1 原生 `.ydb`/无头计算工具、`web_search/web_fetch`、自适应宽度气泡/表格渲染与完整 Markdown/JSON 对话日志导出 | 已完成 |
+| **M9** | **Phase 9 (YDB 逆向与全面打磨)** | **YJK `.ydb` / `dtlCalc.ydb` 深度逆向导入**（材料标号/次梁/梁偏心/荷载组合/砼配筋结果）、**3D 荷载矢量与数值标注**、**3D 右键上下文菜单与 `.ydb` 拖拽打开**、**精简 HUD + `SelectionFilterBar` 角色色点 + 侧边可搜索 YJK 参数面板**、**Copilot 上下文动态工具路由** 与 **大模型线框优先 LOD** | 已完成 |
 
 ---
 

@@ -27,6 +27,8 @@ _SHAPE_OPTIONS: tuple[tuple[str, str], ...] = (
     ("box", "箱形 / 方管 (box: b × h × tw × tf, mm)"),
     ("pipe", "圆管 (pipe: d × t, mm)"),
     ("tapered", "变截面工字/矩形 (tapered: h_i, h_j, bf, tw, tf, mm)"),
+    ("slab", "楼板截面 (slab: 板厚 thickness, mm)"),
+    ("wall", "剪力墙截面 (wall: 墙厚 thickness, mm)"),
 )
 
 _SHAPE_VISIBLE_FIELDS: dict[str, tuple[str, ...]] = {
@@ -35,6 +37,8 @@ _SHAPE_VISIBLE_FIELDS: dict[str, tuple[str, ...]] = {
     "box": ("b", "h", "tw", "tf"),
     "pipe": ("d", "t"),
     "tapered": ("h_i", "h_j", "bf", "tw", "tf"),
+    "slab": ("thickness",),
+    "wall": ("thickness",),
 }
 
 _STANDARD_MATERIALS: tuple[str, ...] = ("C30", "C35", "C40", "Q235", "Q345", "Q355")
@@ -72,7 +76,9 @@ class AddSectionDialog(QDialog):
         id_row = QHBoxLayout()
         id_row.setSpacing(6)
         self.section_id_edit = QLineEdit(self)
-        self.section_id_edit.setPlaceholderText("例如 BEAM350x700 / H400x200x8x12")
+        self.section_id_edit.setPlaceholderText(
+            "例如 BEAM350x700 / H400x200x8x12 / SLAB_150 / WALL_250"
+        )
         self.section_id_edit.textEdited.connect(self._on_id_manually_edited)
         self.auto_name_check = QCheckBox("按尺寸自动命名", self)
         self.auto_name_check.setChecked(True)
@@ -122,6 +128,7 @@ class AddSectionDialog(QDialog):
             ("tf", "翼缘厚度 tf (mm):", 12.0),
             ("d", "圆管外径 d (mm):", 300.0),
             ("t", "圆管壁厚 t (mm):", 10.0),
+            ("thickness", "板厚 / 墙厚 t (mm):", 120.0),
         )
         for key, label, default_val in dim_specs:
             spin = QDoubleSpinBox(self)
@@ -144,6 +151,7 @@ class AddSectionDialog(QDialog):
         self.tf_spin = self._dim_spins["tf"]
         self.d_spin = self._dim_spins["d"]
         self.t_spin = self._dim_spins["t"]
+        self.thickness_spin = self._dim_spins["thickness"]
 
         root.addLayout(self.dims_form)
 
@@ -202,7 +210,7 @@ class AddSectionDialog(QDialog):
             self.dims_form.setRowVisible(spin, key in active_keys)
 
         if not self._material_edited_by_user:
-            target_mat = "C30" if shape == "rect" else "Q355"
+            target_mat = "C30" if shape in ("rect", "slab", "wall") else "Q355"
             idx = self.material_combo.findText(target_mat)
             if idx >= 0:
                 self.material_combo.setCurrentIndex(idx)
@@ -235,6 +243,10 @@ class AddSectionDialog(QDialog):
                 f"x{_fmt_mm(self.bf_spin.value())}x{_fmt_mm(self.tw_spin.value())}"
                 f"x{_fmt_mm(self.tf_spin.value())}"
             )
+        elif shape == "slab":
+            name = f"SLAB_{_fmt_mm(self.thickness_spin.value())}"
+        elif shape == "wall":
+            name = f"WALL_{_fmt_mm(self.thickness_spin.value())}"
         else:
             name = f"SEC_{shape.upper()}"
         self.section_id_edit.setText(name)
@@ -328,6 +340,8 @@ class AddSectionDialog(QDialog):
                 "ei33_var": 3.0,
                 "ei22_var": 1.0,
             }
+        elif shape in ("slab", "wall"):
+            dims_m = {"thickness": _m("thickness")}
         else:
             dims_m = {key: _m(key) for key in _SHAPE_VISIBLE_FIELDS.get(shape, ())}
 

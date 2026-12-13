@@ -56,6 +56,10 @@ _SYSTEM_PROMPT = (
     "识别全部封闭柱跨并按 `x_range`/`y_range` 过滤，严禁因 `areas == 0` 拒绝执行或索要 `area_id`！\n"
     "   - “Y向3道次梁”= 每跨沿 Y 向布置 3 道次梁（`y_beam_count=3`，4 等分 X 向跨度）；“X向2道次梁”= "
     "`x_beam_count=2`。\n"
+    "   - **选区过滤、楼层视图与按层/截面布荷载**：用 `select_and_filter_objects` 可从混合选区或全模按\n"
+    "     `story` / `roles` / `section_id` 精筛并更新选中（严禁要求用户手动重选）；`set_story_view_filter`\n"
+    "     可切换平面楼层、立面轴线或按构件角色过滤视图；`edit_area_loads` / `edit_line_loads` 可自动过滤\n"
+    "     混合选区中的楼板/杆件，或直接按 `story` / `section_id` / `role` / `apply_to_all` 批量赋荷载。\n"
     "3. **国标截面简写自动解析**：收到简写（如 `HN1100`、`HN800`、`BM450x1000`）时，工具会自动匹配"
     "模型现有同系列截面（如 `HN800` -> `HN800x300x14x26`）或补全为 GB/T 11263 标准 4 参数 H 型钢，"
     "直接传给 `edit_member_section` / `layout2d_infill_secondary_beams` / `layout2d_draw_elements` 即可。\n"
@@ -63,9 +67,11 @@ _SYSTEM_PROMPT = (
     "`underlay_detect_grids`、`underlay_detect_columns_walls`、`layout2d_apply_detected_candidates`、"
     "`layout2d_draw_elements` 及 `run_modeling_script`（预注入 `model` 与只读 `underlay`）构建 USM。\n"
     "5. **求解通道与工具路由（含 YJK 8.1 / ETABS 22 / Rhino 9）**：\n"
-    "   - **盈建科 YJK 8.1（原生支持）**：已内置 `yjk_status`、`yjk_export_ydb`（可直接将当前 USM\n"
-    "     导出为 `.ydb`，即使尚无荷载也可直接导模）、`yjk_run_and_pull`（无头计算并回传结果至工作台）\n"
-    "     与 `yjk_read_results`，严禁回复“工作台没有 YDB 导出 / YJK 工具”。\n"
+    "   - **盈建科 YJK 8.1（原生支持）**：已内置 `yjk_status`、`yjk_import_ydb`（可将已有 `.ydb`\n"
+    "     （`dtlmodel.ydb`/`model.ydb`）连同 `dtlCalc.ydb` / `设计结果` 逆向导入为 USM 并加载至\n"
+    "     三维工作台）、`yjk_export_ydb`（可直接将当前 USM 导出为 `.ydb`，即使尚无荷载也可直接导模）、\n"
+    "     `yjk_run_and_pull`（无头计算并回传结果至工作台）与 `yjk_read_results`，\n"
+    "     严禁回复“工作台没有 YDB 导入导出 / YJK 工具”。\n"
     "   - **ETABS 22 与计算书**：可调用 `run_etabs_analysis` 与 `build_calculation_report`。\n"
     "   - **Rhino 9 与联网检索**：仅涉及 NURBS/自由曲面或 Rhino 模型互导时调用 `rhino_*`；\n"
     "     规范/资料检索调用 `web_search` / `web_fetch`。高风险写入与求解由系统弹窗确认。\n"
@@ -149,12 +155,22 @@ class _LlmTurnWorker(QObject):
         thread.start()
 
 
-def _registry_openai_tools(registry: ToolRegistry) -> list[dict[str, Any]]:
+def _registry_openai_tools(
+    registry: ToolRegistry,
+    *,
+    context: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """Extract OpenAI-compatible function tool schemas from a ToolRegistry."""
     if hasattr(registry, "openai_tools"):
-        return list(registry.openai_tools())
+        try:
+            return list(registry.openai_tools(context=context))
+        except TypeError:
+            return list(registry.openai_tools())
     if hasattr(registry, "to_openai_tools"):
-        return list(registry.to_openai_tools())
+        try:
+            return list(registry.to_openai_tools(context=context))
+        except TypeError:
+            return list(registry.to_openai_tools())
     if hasattr(registry, "list_specs"):
         specs = registry.list_specs()
     elif hasattr(registry, "specs"):
@@ -316,6 +332,7 @@ class CopilotController(QObject):
         self._cancel_event = threading.Event()
         self._current_stream_text: str = ""
         self._current_reasoning_text: str = ""
+        self._last_user_text: str = ""
         self._last_error: str = ""
         self._queued_tool_calls: list[ToolCall] = []
         self._pending_approval: PendingApproval | None = None
@@ -563,6 +580,7 @@ class CopilotController(QObject):
         self._run_id += 1
         self._step = 0
         self._cancel_event = threading.Event()
+        self._last_user_text = ""
         self._last_error = ""
         self._queued_tool_calls.clear()
         self._pending_approval = None
@@ -588,6 +606,7 @@ class CopilotController(QObject):
             provider=self.config.provider,
             model=self.config.model,
         )
+        self._last_user_text = clean_text
         contextual_prompt = f"[当前工作台上下文: {snapshot['summary']}]\n\n{clean_text}"
         self._messages.append({"role": "user", "content": contextual_prompt})
         self._trim_history()
@@ -675,6 +694,7 @@ class CopilotController(QObject):
         self._last_saved_json_path = None
         self._session_id = new_session_id()
         self._session_started_at = now_timestamp()
+        self._last_user_text = ""
         self._last_error = ""
         self._pending_action_chips.clear()
         resolved = self.skill_router.get(self._pinned_skill_id) if self._pinned_skill_id else None
@@ -753,6 +773,22 @@ class CopilotController(QObject):
             self._busy = busy
             self.busyChanged.emit(busy)
 
+    def _build_tool_routing_context(self) -> dict[str, Any]:
+        """Build live workspace and user-intent context for dynamic tool routing."""
+        model = self._safe_host_call("get_model", None)
+        code_report = self._safe_host_call("get_last_code_report", None)
+        underlay = self._safe_host_call("get_underlay", None)
+        display_state = self._safe_host_call("get_display_state", {})
+        disp_dict = display_state if isinstance(display_state, dict) else {}
+        return {
+            "has_model": model is not None,
+            "has_results": (getattr(model, "results", None) is not None) or (code_report is not None),
+            "has_underlay": underlay is not None,
+            "web_search_enabled": bool(getattr(self.config, "web_search_enabled", True)),
+            "user_text": self._last_user_text,
+            "mode": str(disp_dict.get("mode", "model")),
+        }
+
     def _start_llm_round(self) -> None:
         if self._cancel_event.is_set():
             self._set_busy(False)
@@ -795,8 +831,9 @@ class CopilotController(QObject):
             )
 
         payload_messages = [{"role": "system", "content": sys_prompt}, *self._messages]
-        tools = _registry_openai_tools(self.registry)
-        if not bool(getattr(self.config, "web_search_enabled", True)):
+        tool_ctx = self._build_tool_routing_context()
+        tools = _registry_openai_tools(self.registry, context=tool_ctx)
+        if not tool_ctx["web_search_enabled"]:
             tools = [
                 t for t in tools if (t.get("function") or {}).get("name") not in ("web_search", "web_fetch")
             ]
