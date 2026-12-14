@@ -29,7 +29,7 @@ _VTU_SCALAR_ITEMS: tuple[tuple[str, str], ...] = (
 
 
 class DocumentViewportTabs(QWidget):
-    """Tabbed central viewport with Global 3D, Abaqus VTU, Results Table, 2D Layout, and split views."""
+    """Tabbed central viewport for Global 3D, VTU, Results, 2D Layout, Walkthrough, and split views."""
 
     activeTabChanged = Signal(int)
     splitCompareToggled = Signal(bool)
@@ -42,6 +42,7 @@ class DocumentViewportTabs(QWidget):
         global_widget: QWidget,
         results_table_widget: QWidget,
         layout2d_widget: QWidget | None = None,
+        walkthrough_widget: QWidget | None = None,
         headless: bool = False,
         parent: QWidget | None = None,
     ) -> None:
@@ -151,6 +152,12 @@ class DocumentViewportTabs(QWidget):
             self._layout2d_host_layout.addWidget(layout2d_widget)
         self.tab_widget.addTab(self._layout2d_host, "2D 布置")
 
+        # Tab 4 (optional): Interactive 3D Walkthrough
+        self.walkthrough_widget = walkthrough_widget
+        self._walkthrough_tab_index: int | None = None
+        if walkthrough_widget is not None:
+            self._walkthrough_tab_index = self.tab_widget.addTab(walkthrough_widget, "游戏漫游")
+
     def _on_split_btn_toggled(self, checked: bool) -> None:
         self.set_global_vtu_split(checked)
         self.splitCompareToggled.emit(checked)
@@ -181,6 +188,18 @@ class DocumentViewportTabs(QWidget):
             self.set_current_index(0)
         else:
             self.set_current_index(3)
+
+    def show_walkthrough_tab(self) -> None:
+        """Switch to the interactive 3D walkthrough tab if attached."""
+        if self._walkthrough_tab_index is not None:
+            self.set_current_index(self._walkthrough_tab_index)
+
+    def is_walkthrough_tab_active(self) -> bool:
+        """Return True when the interactive 3D walkthrough tab is currently selected."""
+        return (
+            self._walkthrough_tab_index is not None
+            and self.current_index() == self._walkthrough_tab_index
+        )
 
     def is_split_active(self) -> bool:
         """Return whether Global 3D + Abaqus VTU side-by-side split is active."""
@@ -251,11 +270,17 @@ class DocumentViewportTabs(QWidget):
         self.vtu_path_label.setText(vtu_name or "未加载 Abaqus VTU")
 
     def shutdown(self) -> None:
-        """Safely close the VTU plotter during teardown."""
+        """Safely close the VTU plotter and walkthrough asset server during teardown."""
         try:
             plotter = getattr(self, "vtu_plotter", None)
             if plotter is not None:
                 plotter.close()
+        except Exception:
+            pass
+        try:
+            wt = getattr(self, "walkthrough_widget", None)
+            if wt is not None and callable(getattr(wt, "cleanup", None)):
+                wt.cleanup()
         except Exception:
             pass
 

@@ -151,6 +151,9 @@ class StyleActionsMixin:
         interactor_w = getattr(self.plotter, "interactor", None) if hasattr(self, "plotter") else None
         if not self._headless and interactor_w is not None and obj is interactor_w:
             etype = event.type()
+            if etype == QEvent.Type.KeyPress and hasattr(self, "_handle_viewer_key_press"):
+                if self._handle_viewer_key_press(event):
+                    return True
             if etype == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
                 dpr = float(obj.devicePixelRatioF()) if hasattr(obj, "devicePixelRatioF") else 1.0
                 pos = event.position()

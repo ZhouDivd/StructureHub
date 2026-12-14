@@ -243,6 +243,7 @@ class ActivityRail(QFrame):
         ("vtu", "节点", "Abaqus 节点与剖切 (Node FEA & View Cut)"),
         ("solve", "求解", "分析求解与规范校核 (Analysis & Code Check)"),
         ("style", "样式", "色阶与显示样式 (Colormap & Display Style)"),
+        ("scene", "场景", "游戏场景与建筑配景 (Rhino 3DM / GLB / OBJ / STL)"),
     )
 
     def __init__(self, parent: QWidget | None = None) -> None:

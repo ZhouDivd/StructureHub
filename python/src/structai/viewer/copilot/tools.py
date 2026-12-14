@@ -178,6 +178,71 @@ _SOLVER_KEYWORDS = (
     "阻尼",
 )
 _YJK_IMPORT_KEYWORDS = ("yjk", "ydb", "dtlcalc", "导入", "模型")
+_EXPORT_TOOLS = frozenset(
+    {
+        "export_digital_asset",
+        "export_walkthrough_html",
+        "import_scene_asset",
+        "manage_scene_assets",
+        "generate_surrounding_scene",
+        "add_scene_elements",
+    }
+)
+_EXPORT_KEYWORDS = (
+    "glb",
+    "gltf",
+    "obj",
+    "ifc",
+    "bim",
+    "blender",
+    "漫游",
+    "数字资产",
+    "网页",
+    "html",
+    "导出",
+    "export",
+    "walkthrough",
+    "巡检",
+    "3dm",
+    "brep",
+    "mesh",
+    "stl",
+    "场景",
+    "配景",
+    "幕墙",
+    "表皮",
+    "地形",
+    "楼梯",
+    "碰撞",
+    "周围",
+    "周边",
+    "环境",
+    "绿化",
+    "树",
+    "樱花",
+    "道路",
+    "马路",
+    "广场",
+    "公园",
+    "草坪",
+    "草地",
+    "路灯",
+    "配楼",
+    "建筑群",
+    "滨水",
+    "水池",
+    "湖",
+    "园区",
+    "停车",
+    "城市",
+    "长椅",
+    "park",
+    "city",
+    "tree",
+    "road",
+    "environment",
+    "surrounding",
+)
 
 
 def _should_include_tool(name: str, context: dict[str, Any]) -> bool:
@@ -205,6 +270,9 @@ def _should_include_tool(name: str, context: dict[str, Any]) -> bool:
 
     if name in _SOLVER_TOOLS:
         return has_model or any(kw in user_text_lower for kw in _SOLVER_KEYWORDS)
+
+    if name in _EXPORT_TOOLS:
+        return has_model or any(kw in user_text_lower for kw in _EXPORT_KEYWORDS)
 
     return True
 
@@ -402,9 +470,10 @@ def _collect_member_ratios(
 
 
 def build_default_registry() -> ToolRegistry:
-    """Build and return the default registry of 38 allow-listed Copilot tools."""
+    """Build and return the default registry of 44 allow-listed Copilot tools."""
     from structai.viewer.copilot.tools_abaqus import register_abaqus_tools
     from structai.viewer.copilot.tools_edit import register_edit_tools
+    from structai.viewer.copilot.tools_export import register_export_tools
     from structai.viewer.copilot.tools_external import register_external_tools
     from structai.viewer.copilot.tools_layout2d import register_layout2d_tools
     from structai.viewer.copilot.tools_query import register_query_tools
@@ -417,6 +486,7 @@ def build_default_registry() -> ToolRegistry:
     register_layout2d_tools(reg)
     register_yjk_tools(reg)
     register_abaqus_tools(reg)
+    register_export_tools(reg)
     return reg
 
 

@@ -205,7 +205,7 @@ def build_extruded_members_mesh(
     *,
     material_map: dict[str, Any] | None = None,
     detail_level: str = "auto",
-    fine_member_threshold: int = 4000,
+    fine_member_threshold: int = 15000,
 ) -> pv.PolyData | None:
     """Build a vectorized extruded solid mesh for all frame members."""
     valid_indices: list[int] = []

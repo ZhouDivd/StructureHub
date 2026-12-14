@@ -450,7 +450,7 @@ def test_tools_module_has_zero_pyside6_imports() -> None:
 def test_registry_contains_16_tools_and_openai_schemas() -> None:
     reg: ToolRegistry = build_default_registry()
     specs = reg.list_specs()
-    assert len(specs) == 38
+    assert len(specs) == 44
     names = {s.name for s in specs}
     assert names == {
         "get_model_summary",
@@ -491,9 +491,15 @@ def test_registry_contains_16_tools_and_openai_schemas() -> None:
         "abaqus_node_run",
         "web_search",
         "web_fetch",
+        "export_digital_asset",
+        "export_walkthrough_html",
+        "import_scene_asset",
+        "manage_scene_assets",
+        "generate_surrounding_scene",
+        "add_scene_elements",
     }
     openai_tools = reg.to_openai_tools()
-    assert len(openai_tools) == 38
+    assert len(openai_tools) == 44
     assert all(t["type"] == "function" and "name" in t["function"] for t in openai_tools)
 
 

@@ -112,7 +112,7 @@ def test_copilot_dynamic_tool_routing() -> None:
     reg = build_default_registry()
     all_tools = reg.to_openai_tools()
     all_names = {t["function"]["name"] for t in all_tools}
-    assert len(all_tools) == 38
+    assert len(all_tools) == 44
 
     modeling_tools = reg.to_openai_tools(
         context={

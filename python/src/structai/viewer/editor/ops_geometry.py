@@ -1,0 +1,625 @@
+"""Geometry, section, restraint, and release editing mixin for ``ModelEditSession``."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from structai.usm import (
+    Area,
+    LocalAxes,
+    Material,
+    Member,
+    Node,
+    PointLoad,
+    Section,
+    compute_csi_axes,
+    parse_section,
+    resolve_section_spec,
+)
+
+from .edits import (
+    _AREA_THICK_SHORT_RE,
+    _VALID_ROLES,
+    RESTRAINT_PRESETS,
+    _as_dof6,
+    _DeleteMembersEdit,
+    _GeometryPatchEdit,
+    _IndexedSwap,
+)
+
+
+class EditorGeometryMixin:
+    """Node, member, area, section, restraint, and release editing commands."""
+
+    def _swap_members(
+        self,
+        label: str,
+        targets: set[str],
+        **updates: Any,
+    ) -> int:
+        items: list[tuple[int, Any, Any]] = []
+        for index, member in enumerate(self.model.members):
+            if member.id in targets:
+                items.append((index, member, member.model_copy(update=updates)))
+        if not items:
+            return 0
+        self._record(_IndexedSwap(label=label, collection="members", items=items))
+        return len(items)
+
+    def assign_member_section(
+        self,
+        member_ids: list[str],
+        section_spec: str,
+        *,
+        material_id: str | None = None,
+    ) -> int:
+        """Assign an existing section ID or newly parsed GB section spec to ``member_ids``."""
+        targets = set(member_ids)
+        if not targets:
+            return 0
+        spec_clean = section_spec.strip()
+        if not spec_clean:
+            raise ValueError("Section specification cannot be empty.")
+        spec_clean = resolve_section_spec(spec_clean, [s.id for s in self.model.sections])
+
+        matched_existing = any(s.id == spec_clean for s in self.model.sections)
+        if matched_existing:
+            new_sec = None
+            target_sec_id = spec_clean
+        else:
+            default_mat = material_id or (
+                self.model.materials[0].id if self.model.materials else "Q355"
+            )
+            parsed = parse_section(spec_clean, default_mat)
+            if not any(s.id == parsed.id for s in self.model.sections):
+                new_sec = parsed
+            else:
+                new_sec = None
+            target_sec_id = parsed.id
+
+        items: list[tuple[int, Any, Any]] = []
+        for index, member in enumerate(self.model.members):
+            if member.id in targets:
+                items.append((index, member, member.model_copy(update={"section_id": target_sec_id})))
+        if not items:
+            return 0
+        self._record(
+            _IndexedSwap(
+                label=f"Assign section {target_sec_id} ({len(items)} members)",
+                collection="members",
+                items=items,
+                added_section=new_sec,
+            )
+        )
+        return len(items)
+
+    def assign_area_section(
+        self,
+        area_ids: list[str],
+        section_spec: str,
+        *,
+        thickness_m: float | None = None,
+        material_id: str | None = None,
+    ) -> int:
+        """Assign a slab/wall section (or numeric thickness shorthand) to ``area_ids``."""
+        targets = set(area_ids)
+        if not targets:
+            return 0
+        spec_clean = section_spec.strip()
+        if not spec_clean:
+            raise ValueError("Section specification cannot be empty.")
+
+        matched_areas = [
+            (index, area) for index, area in enumerate(self.model.areas) if area.id in targets
+        ]
+        if not matched_areas:
+            return 0
+
+        dominant_type = (matched_areas[0][1].type or "slab").strip().lower()
+        default_mat = material_id or (
+            matched_areas[0][1].material_id
+            or (self.model.materials[0].id if self.model.materials else "C30")
+        )
+
+        new_sec: Section | None = None
+        resolved_thick = float(thickness_m) if thickness_m is not None else None
+        resolved_mat = material_id
+
+        existing = next(
+            (s for s in self.model.sections if s.id.strip().lower() == spec_clean.lower()),
+            None,
+        )
+        if existing is not None:
+            target_sec_id = existing.id
+            if resolved_thick is None:
+                dim_t = float(existing.dims.get("thickness") or existing.dims.get("t") or 0.0)
+                if dim_t > 0.0:
+                    resolved_thick = dim_t
+            if resolved_mat is None and existing.material_id:
+                resolved_mat = existing.material_id
+        else:
+            parse_token = spec_clean
+            num_m = _AREA_THICK_SHORT_RE.match(spec_clean)
+            if num_m:
+                val = float(num_m.group(1))
+                unit = (num_m.group(2) or "").lower()
+                t_m = val / 1000.0 if (unit == "mm" or (not unit and val > 5.0)) else val
+                prefix = "WALL" if dominant_type == "wall" else "SLAB"
+                parse_token = f"{prefix}_{int(round(t_m * 1000))}"
+            parsed = parse_section(parse_token, default_mat)
+            if resolved_thick is None:
+                dim_t = float(parsed.dims.get("thickness") or parsed.dims.get("t") or 0.0)
+                if dim_t > 0.0:
+                    resolved_thick = dim_t
+            dup = next((s for s in self.model.sections if s.id == parsed.id), None)
+            if dup is None:
+                new_sec = parsed
+            target_sec_id = parsed.id
+
+        items: list[tuple[int, Any, Any]] = []
+        for index, area in matched_areas:
+            updates: dict[str, Any] = {"section_id": target_sec_id}
+            if resolved_thick is not None and resolved_thick > 0.0:
+                updates["thickness"] = resolved_thick
+            if resolved_mat:
+                updates["material_id"] = resolved_mat
+            items.append((index, area, area.model_copy(update=updates)))
+
+        self._record(
+            _IndexedSwap(
+                label=f"Assign area section {target_sec_id} ({len(items)} areas)",
+                collection="areas",
+                items=items,
+                added_section=new_sec,
+            )
+        )
+        return len(items)
+
+    def assign_member_role(
+        self,
+        member_ids: list[str],
+        role: Literal["column", "beam", "brace", "truss", "other"] | str,
+    ) -> int:
+        """Assign structural role to ``member_ids``."""
+        role_norm = role.strip().lower()
+        if role_norm not in _VALID_ROLES:
+            raise ValueError(f"Unsupported member role '{role}'. Expected one of {sorted(_VALID_ROLES)}")
+        targets = set(member_ids)
+        return self._swap_members(f"Assign role {role_norm}", targets, role=role_norm)
+
+    def assign_member_releases(
+        self,
+        member_ids: list[str],
+        releases_i: tuple[bool, ...] | list[bool],
+        releases_j: tuple[bool, ...] | list[bool],
+    ) -> int:
+        """Assign 6-DOF end releases ``[U1,U2,U3,R1,R2,R3]`` to ``member_ids``."""
+        ri = _as_dof6(releases_i)
+        rj = _as_dof6(releases_j)
+        targets = set(member_ids)
+        return self._swap_members(
+            "Assign releases", targets, releases_i=ri, releases_j=rj
+        )
+
+    def set_member_alignment(
+        self,
+        member_ids: list[str],
+        *,
+        cardinal_point: int | None = None,
+        beta: float | None = None,
+        offset_local: tuple[float, float, float] | None = None,
+    ) -> int:
+        """Assign cardinal point, roll angle ``beta`` (deg), and/or offset to ``member_ids``."""
+        targets = set(member_ids)
+        if not targets or (
+            cardinal_point is None and beta is None and offset_local is None
+        ):
+            return 0
+        if cardinal_point is not None and not (1 <= int(cardinal_point) <= 11):
+            raise ValueError(f"cardinal_point must be in 1..11, got {cardinal_point}")
+        node_pos = {n.id: n.xyz for n in self.model.nodes} if beta is not None else {}
+        items: list[tuple[int, Any, Any]] = []
+        for index, member in enumerate(self.model.members):
+            if member.id not in targets:
+                continue
+            updates: dict[str, Any] = {}
+            if cardinal_point is not None:
+                updates["cardinal_point"] = int(cardinal_point)
+            if beta is not None:
+                beta_val = float(beta)
+                updates["beta"] = beta_val
+                p_i = node_pos.get(member.i_node)
+                p_j = node_pos.get(member.j_node)
+                if p_i is not None and p_j is not None:
+                    updates["local_axes"] = self._compute_axes_for_endpoints(
+                        p_i, p_j, beta=beta_val
+                    )
+            if offset_local is not None:
+                updates["offset_local"] = (
+                    float(offset_local[0]),
+                    float(offset_local[1]),
+                    float(offset_local[2]),
+                )
+            items.append((index, member, member.model_copy(update=updates)))
+        if not items:
+            return 0
+        self._record(
+            _IndexedSwap(
+                label=f"Set alignment ({len(items)} members)",
+                collection="members",
+                items=items,
+            )
+        )
+        return len(items)
+
+    def assign_node_restraint(
+        self,
+        node_ids: list[str],
+        restraint: tuple[bool, ...] | list[bool],
+    ) -> int:
+        """Assign 6-DOF support restraints ``[U1,U2,U3,R1,R2,R3]`` to ``node_ids``."""
+        rest = _as_dof6(restraint)
+        targets = set(node_ids)
+        items: list[tuple[int, Any, Any]] = []
+        for index, node in enumerate(self.model.nodes):
+            if node.id in targets:
+                items.append((index, node, node.model_copy(update={"restraint": rest})))
+        if not items:
+            return 0
+        self._record(
+            _IndexedSwap(
+                label=f"Assign restraint ({len(items)} nodes)",
+                collection="nodes",
+                items=items,
+            )
+        )
+        return len(items)
+
+    def delete_members(self, member_ids: list[str]) -> int:
+        """Delete ``member_ids`` and associated line loads."""
+        targets = set(member_ids)
+        members = [
+            (index, m) for index, m in enumerate(self.model.members) if m.id in targets
+        ]
+        if not members:
+            return 0
+        line_loads = [
+            (index, ll)
+            for index, ll in enumerate(self.model.loads.line)
+            if ll.member_id in targets
+        ]
+        self._record(
+            _DeleteMembersEdit(
+                label=f"Delete {len(members)} member(s)",
+                members=members,
+                line_loads=line_loads,
+                member_ids=targets,
+            )
+        )
+        return len(members)
+
+    def delete_areas(self, area_ids: list[str], *, prune_orphan_nodes: bool = True) -> int:
+        """Delete ``area_ids`` (walls/slabs) and optionally prune orphaned corner nodes."""
+        targets = set(area_ids)
+        removed_areas = [(i, a) for i, a in enumerate(self.model.areas) if a.id in targets]
+        if not removed_areas:
+            return 0
+        removed_nodes: list[tuple[int, Node]] = []
+        removed_point_loads: list[tuple[int, PointLoad]] = []
+        if prune_orphan_nodes:
+            cand_nids: set[str] = {
+                nid for _i, area in removed_areas for nid in area.node_ids
+            }
+            still_used: set[str] = set()
+            for m in self.model.members:
+                still_used.add(m.i_node)
+                still_used.add(m.j_node)
+            for a in self.model.areas:
+                if a.id not in targets:
+                    still_used.update(a.node_ids)
+            for pl in self.model.loads.point:
+                still_used.add(pl.node_id)
+            orphan_nids = cand_nids - still_used
+            if orphan_nids:
+                removed_nodes = [
+                    (i, n) for i, n in enumerate(self.model.nodes) if n.id in orphan_nids
+                ]
+        self.commit_geometry_patch(
+            label=f"Delete {len(removed_areas)} area(s)",
+            removed_areas=removed_areas,
+            removed_nodes=removed_nodes,
+            removed_point_loads=removed_point_loads,
+        )
+        return len(removed_areas)
+
+    # ------------------------------------------------------------------
+    # Geometry edits (nodes & members)
+    # ------------------------------------------------------------------
+    def _next_unique_id(self, prefix: str, existing: set[str]) -> str:
+        idx = len(existing) + 1
+        while f"{prefix}{idx}" in existing:
+            idx += 1
+        return f"{prefix}{idx}"
+
+    def _compute_axes_for_endpoints(
+        self,
+        p_i: tuple[float, float, float],
+        p_j: tuple[float, float, float],
+        beta: float = 0.0,
+    ) -> LocalAxes:
+        axes = compute_csi_axes(p_i, p_j, beta_deg=beta)
+        if isinstance(axes, LocalAxes):
+            return axes
+        if isinstance(axes, dict):
+            return LocalAxes(**axes)
+        e1, e2, e3 = axes
+        return LocalAxes(
+            e1=(float(e1[0]), float(e1[1]), float(e1[2])),
+            e2=(float(e2[0]), float(e2[1]), float(e2[2])),
+            e3=(float(e3[0]), float(e3[1]), float(e3[2])),
+        )
+
+    def move_node(
+        self,
+        node_id: str,
+        xyz: tuple[float, float, float],
+    ) -> bool:
+        """Move ``node_id`` to ``xyz`` (m) and recompute incident members' CSI local axes."""
+        new_xyz = (float(xyz[0]), float(xyz[1]), float(xyz[2]))
+        node_idx = next((i for i, n in enumerate(self.model.nodes) if n.id == node_id), -1)
+        if node_idx < 0:
+            raise ValueError(f"Node '{node_id}' does not exist in model.")
+        old_node = self.model.nodes[node_idx]
+        new_node = old_node.model_copy(update={"xyz": new_xyz})
+
+        node_pos = {n.id: n.xyz for n in self.model.nodes}
+        node_pos[node_id] = new_xyz
+
+        member_swaps: list[tuple[int, Member, Member]] = []
+        for idx, mem in enumerate(self.model.members):
+            if mem.i_node == node_id or mem.j_node == node_id:
+                p_i = node_pos.get(mem.i_node)
+                p_j = node_pos.get(mem.j_node)
+                if p_i is None or p_j is None:
+                    continue
+                axes = self._compute_axes_for_endpoints(p_i, p_j, beta=mem.beta)
+                member_swaps.append((idx, mem, mem.model_copy(update={"local_axes": axes})))
+
+        self._record(
+            _GeometryPatchEdit(
+                label=f"Move node {node_id} -> ({new_xyz[0]:.2f}, {new_xyz[1]:.2f}, {new_xyz[2]:.2f})",
+                node_swaps=[(node_idx, old_node, new_node)],
+                member_swaps=member_swaps,
+            )
+        )
+        return True
+
+    def add_node(
+        self,
+        xyz: tuple[float, float, float],
+        *,
+        node_id: str | None = None,
+        restraint: tuple[bool, ...] | list[bool] | None = None,
+    ) -> str:
+        """Add a new structural ``Node`` at ``xyz`` (m) and return its ID."""
+        existing = {n.id for n in self.model.nodes}
+        nid = (node_id or "").strip() or self._next_unique_id("N_G", existing)
+        if nid in existing:
+            raise ValueError(f"Node '{nid}' already exists.")
+        rest = _as_dof6(restraint) if restraint is not None else RESTRAINT_PRESETS["FREE"]
+        node = Node(id=nid, xyz=(float(xyz[0]), float(xyz[1]), float(xyz[2])), restraint=rest)
+        self._record(
+            _GeometryPatchEdit(
+                label=f"Add node {nid}",
+                added_nodes=[node],
+            )
+        )
+        return nid
+
+    def add_member(
+        self,
+        i_node: str,
+        j_node: str,
+        section_spec: str = "",
+        role: str = "beam",
+        *,
+        beta: float = 0.0,
+        cardinal_point: int | None = None,
+        member_id: str | None = None,
+    ) -> str:
+        """Create a new frame ``Member`` connecting ``i_node`` and ``j_node``."""
+        i_id = i_node.strip()
+        j_id = j_node.strip()
+        if not i_id or not j_id or i_id == j_id:
+            raise ValueError("Start and end nodes must be distinct non-empty node IDs.")
+        node_map = {n.id: n for n in self.model.nodes}
+        if i_id not in node_map or j_id not in node_map:
+            raise ValueError(f"Both nodes '{i_id}' and '{j_id}' must exist in model.")
+
+        role_clean = role.strip().lower() if role else "beam"
+        if role_clean not in _VALID_ROLES:
+            role_clean = "beam"
+
+        sec_clean = section_spec.strip()
+        added_section: Section | None = None
+        existing_secs = {s.id: s for s in self.model.sections}
+        if not sec_clean:
+            if not self.model.sections:
+                raise ValueError("Specify a section spec (model has no existing sections).")
+            sec_clean = self.model.sections[0].id
+        elif sec_clean not in existing_secs:
+            default_mat = self.model.materials[0].id if self.model.materials else "Q355B"
+            parsed = parse_section(sec_clean, default_mat)
+            if parsed.id not in existing_secs:
+                added_section = parsed
+            sec_clean = parsed.id
+
+        existing_mids = {m.id for m in self.model.members}
+        mid = (member_id or "").strip() or self._next_unique_id("M_G", existing_mids)
+        if mid in existing_mids:
+            raise ValueError(f"Member '{mid}' already exists.")
+
+        axes = self._compute_axes_for_endpoints(node_map[i_id].xyz, node_map[j_id].xyz, beta=beta)
+        cp_val = (8 if role_clean == "beam" else 10) if cardinal_point is None else int(cardinal_point)
+        member = Member(
+            id=mid,
+            i_node=i_id,
+            j_node=j_id,
+            section_id=sec_clean,
+            role=role_clean,  # type: ignore[arg-type]
+            local_axes=axes,
+            beta=float(beta),
+            cardinal_point=cp_val,
+        )
+        self._record(
+            _GeometryPatchEdit(
+                label=f"Add member {mid} ({i_id}->{j_id})",
+                added_members=[member],
+                added_section=added_section,
+            )
+        )
+        return mid
+
+    def split_member(self, member_id: str, segments: int = 2) -> list[str]:
+        """Split ``member_id`` into ``segments`` equal segments with new intermediate nodes."""
+        n_seg = int(segments)
+        if n_seg < 2:
+            raise ValueError("segments must be >= 2.")
+        mem_idx = next((i for i, m in enumerate(self.model.members) if m.id == member_id), -1)
+        if mem_idx < 0:
+            raise ValueError(f"Member '{member_id}' does not exist in model.")
+        orig = self.model.members[mem_idx]
+        node_map = {n.id: n for n in self.model.nodes}
+        p_i = node_map[orig.i_node].xyz
+        p_j = node_map[orig.j_node].xyz
+
+        existing_nids = {n.id for n in self.model.nodes}
+        existing_mids = {m.id for m in self.model.members}
+        new_nodes: list[Node] = []
+        chain_ids: list[str] = [orig.i_node]
+        for k in range(1, n_seg):
+            t = k / n_seg
+            pt = (
+                p_i[0] + t * (p_j[0] - p_i[0]),
+                p_i[1] + t * (p_j[1] - p_i[1]),
+                p_i[2] + t * (p_j[2] - p_i[2]),
+            )
+            nid = self._next_unique_id("N_S", existing_nids)
+            existing_nids.add(nid)
+            new_nodes.append(Node(id=nid, xyz=pt))
+            chain_ids.append(nid)
+        chain_ids.append(orig.j_node)
+
+        pos_lookup = {n.id: n.xyz for n in self.model.nodes}
+        for n in new_nodes:
+            pos_lookup[n.id] = n.xyz
+
+        new_members: list[Member] = []
+        free_rel = (False, False, False, False, False, False)
+        for seg_idx in range(n_seg):
+            ni = chain_ids[seg_idx]
+            nj = chain_ids[seg_idx + 1]
+            mid = self._next_unique_id(f"{orig.id}_S", existing_mids)
+            existing_mids.add(mid)
+            axes = self._compute_axes_for_endpoints(pos_lookup[ni], pos_lookup[nj], beta=orig.beta)
+            new_members.append(
+                Member(
+                    id=mid,
+                    i_node=ni,
+                    j_node=nj,
+                    section_id=orig.section_id,
+                    role=orig.role,
+                    local_axes=axes,
+                    beta=orig.beta,
+                    releases_i=orig.releases_i if seg_idx == 0 else free_rel,
+                    releases_j=orig.releases_j if seg_idx == n_seg - 1 else free_rel,
+                    group=orig.group,
+                )
+            )
+
+        removed_line_loads = [
+            (i, ll) for i, ll in enumerate(self.model.loads.line) if ll.member_id == member_id
+        ]
+        self._record(
+            _GeometryPatchEdit(
+                label=f"Split {member_id} into {n_seg} segments",
+                added_nodes=new_nodes,
+                removed_members=[(mem_idx, orig)],
+                added_members=new_members,
+                removed_line_loads=removed_line_loads,
+            )
+        )
+        return [m.id for m in new_members]
+
+    def delete_nodes(self, node_ids: list[str]) -> int:
+        """Delete ``node_ids`` together with incident members, areas, and loads."""
+        targets = set(node_ids)
+        removed_nodes = [(i, n) for i, n in enumerate(self.model.nodes) if n.id in targets]
+        if not removed_nodes:
+            return 0
+        removed_members = [
+            (i, m)
+            for i, m in enumerate(self.model.members)
+            if m.i_node in targets or m.j_node in targets
+        ]
+        dead_mids = {m.id for _i, m in removed_members}
+        removed_areas = [
+            (i, a)
+            for i, a in enumerate(self.model.areas)
+            if any(nid in targets for nid in a.node_ids)
+        ]
+        removed_point_loads = [
+            (i, pl) for i, pl in enumerate(self.model.loads.point) if pl.node_id in targets
+        ]
+        removed_line_loads = [
+            (i, ll) for i, ll in enumerate(self.model.loads.line) if ll.member_id in dead_mids
+        ]
+        self._record(
+            _GeometryPatchEdit(
+                label=f"Delete {len(removed_nodes)} node(s) (+{len(removed_members)} member(s))",
+                removed_nodes=removed_nodes,
+                removed_members=removed_members,
+                removed_areas=removed_areas,
+                removed_point_loads=removed_point_loads,
+                removed_line_loads=removed_line_loads,
+            )
+        )
+        return len(removed_nodes)
+
+    def commit_geometry_patch(
+        self,
+        *,
+        label: str,
+        node_swaps: list[tuple[int, Node, Node]] | None = None,
+        member_swaps: list[tuple[int, Member, Member]] | None = None,
+        area_swaps: list[tuple[int, Area, Area]] | None = None,
+        added_nodes: list[Node] | None = None,
+        removed_nodes: list[tuple[int, Node]] | None = None,
+        added_members: list[Member] | None = None,
+        removed_members: list[tuple[int, Member]] | None = None,
+        added_areas: list[Area] | None = None,
+        removed_areas: list[tuple[int, Area]] | None = None,
+        removed_point_loads: list[tuple[int, PointLoad]] | None = None,
+        removed_line_loads: list[tuple[int, Any]] | None = None,
+        added_sections: list[Section] | None = None,
+        added_materials: list[Material] | None = None,
+    ) -> None:
+        """Record an atomic geometry patch into the Undo/Redo stack."""
+        self._record(
+            _GeometryPatchEdit(
+                label=label,
+                node_swaps=list(node_swaps or []),
+                member_swaps=list(member_swaps or []),
+                area_swaps=list(area_swaps or []),
+                added_nodes=list(added_nodes or []),
+                removed_nodes=list(removed_nodes or []),
+                added_members=list(added_members or []),
+                removed_members=list(removed_members or []),
+                added_areas=list(added_areas or []),
+                removed_areas=list(removed_areas or []),
+                removed_point_loads=list(removed_point_loads or []),
+                removed_line_loads=list(removed_line_loads or []),
+                added_sections=list(added_sections or []),
+                added_materials=list(added_materials or []),
+            )
+        )

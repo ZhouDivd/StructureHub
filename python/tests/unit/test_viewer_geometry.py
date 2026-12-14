@@ -436,6 +436,197 @@ def test_5000_members_extruded_performance() -> None:
     assert res.member_solids is not None
     assert len(res.member_ids_rendered) == 5000
     member_idx = res.member_solids.cell_data["member_index"]
-    assert len(member_idx) == 5000 * 6
+    assert len(member_idx) == 5000 * 18
     assert int(member_idx[0]) == 0
     assert int(member_idx[-1]) == 4999
+
+
+def test_large_span_load_glyphs_and_labels_are_bounded() -> None:
+    """Large-span models (e.g. 180 m factories) must cap load arrow lengths and thin labels."""
+    from structai.usm import LineLoad, Loads
+    from structai.viewer.glyphs import build_load_labels, build_loads_glyphs
+
+    mat = gb_steel("Q355")
+    sec = parse_section("H400x300x10x16", mat.id).model_copy(update={"id": "HM400"})
+    nodes: list[Node] = []
+    members: list[Member] = []
+    line_loads: list[LineLoad] = []
+    # 20 x 10 bay grid spanning 180 m x 90 m at Z = 9.0 m
+    for iy in range(11):
+        for ix in range(21):
+            nodes.append(Node(id=f"N_{ix}_{iy}", xyz=(ix * 9.0, iy * 9.0, 9.0)))
+    bx_axes = compute_csi_axes((0.0, 0.0, 0.0), (9.0, 0.0, 0.0))
+    for iy in range(11):
+        for ix in range(20):
+            mid = f"B_{ix}_{iy}"
+            members.append(
+                Member(
+                    id=mid,
+                    i_node=f"N_{ix}_{iy}",
+                    j_node=f"N_{ix + 1}_{iy}",
+                    section_id="HM400",
+                    role="beam",
+                    local_axes=bx_axes,
+                )
+            )
+            line_loads.append(
+                LineLoad(
+                    member_id=mid,
+                    pattern="DEAD",
+                    direction="global_z",
+                    val_i=-2.0,
+                    val_j=-2.0,
+                )
+            )
+            line_loads.append(
+                LineLoad(
+                    member_id=mid,
+                    pattern="LIVE",
+                    direction="global_z",
+                    val_i=-35.0 if ix % 2 == 0 else -3.5,
+                    val_j=-35.0 if ix % 2 == 0 else -3.5,
+                )
+            )
+
+    model = UsmModel(
+        meta=Meta(project="LargeSpanLoadTest"),
+        materials=[mat],
+        sections=[sec],
+        nodes=nodes,
+        members=members,
+        loads=Loads(line=line_loads),
+    )
+
+    glyphs = build_loads_glyphs(model, span=180.0)
+    assert glyphs is not None
+    # Arrows point downward (-Z) onto Z=9.0 m; tail Z must stay within <= 1.25 m above 9.0 m.
+    z_min, z_max = float(glyphs.bounds[4]), float(glyphs.bounds[5])
+    assert abs(z_min - 9.0) < 1e-4
+    assert z_max - z_min <= 1.26
+
+    positions, texts = build_load_labels(model)
+    assert len(positions) == len(texts)
+    assert len(texts) <= 80
+
+
+def test_force_diagram_governing_envelope_combines_yjk_combinations() -> None:
+    """FORCE_DIAGRAM under GOVERNING_CASE_KEY must superpose combinations and envelope per station."""
+    from structai.usm import Combination, MemberForceResult, UsmResults
+    from structai.viewer.diagrams import resolve_case_member_forces
+    from structai.viewer.state import GOVERNING_CASE_KEY
+
+    mat = gb_steel("Q355")
+    sec = parse_section("H400x300x10x16", mat.id).model_copy(update={"id": "HM400"})
+    n1 = Node(id="N1", xyz=(0.0, 0.0, 3.0))
+    n2 = Node(id="N2", xyz=(6.0, 0.0, 3.0))
+    mem = Member(
+        id="B1",
+        i_node="N1",
+        j_node="N2",
+        section_id="HM400",
+        role="beam",
+        local_axes=compute_csi_axes((0.0, 0.0, 3.0), (6.0, 0.0, 3.0)),
+    )
+    results = UsmResults(
+        member_forces={
+            "DEAD": {
+                "B1": MemberForceResult(
+                    stations=[0.0, 3.0, 6.0],
+                    p=[0.0, 0.0, 0.0],
+                    v2=[0.0, 0.0, 0.0],
+                    v3=[0.0, 0.0, 0.0],
+                    t=[0.0, 0.0, 0.0],
+                    m2=[0.0, 0.0, 0.0],
+                    m3=[-200.0, 400.0, -200.0],
+                )
+            },
+            "LIVE": {
+                "B1": MemberForceResult(
+                    stations=[0.0, 3.0, 6.0],
+                    p=[0.0, 0.0, 0.0],
+                    v2=[0.0, 0.0, 0.0],
+                    v3=[0.0, 0.0, 0.0],
+                    t=[0.0, 0.0, 0.0],
+                    m2=[0.0, 0.0, 0.0],
+                    m3=[-120.0, 260.0, -140.0],
+                )
+            },
+        }
+    )
+    model = UsmModel(
+        meta=Meta(project="EnvTest"),
+        materials=[mat],
+        sections=[sec],
+        nodes=[n1, n2],
+        members=[mem],
+        combinations=[
+            Combination(id="YJK_C1", factors={"DEAD": 1.3, "LIVE": 1.5}, code="YJK"),
+            Combination(id="YJK_C2", factors={"DEAD": 1.0, "LIVE": 0.5}, code="YJK"),
+        ],
+        results=results,
+    )
+
+    c1_map = resolve_case_member_forces(model, "YJK_C1")
+    assert abs(c1_map["B1"].m3[0] - (-440.0)) < 1e-4
+    assert abs(c1_map["B1"].m3[1] - 910.0) < 1e-4
+    assert abs(c1_map["B1"].m3[2] - (-470.0)) < 1e-4
+
+    scene_res = build_scene(
+        model,
+        DisplayOptions(
+            mode=ViewerMode.FORCE_DIAGRAM,
+            case_name=GOVERNING_CASE_KEY,
+            force_component=ForceComponent.M3,
+        ),
+    )
+    assert scene_res.case_used == GOVERNING_CASE_KEY
+    assert abs(scene_res.scalar_range[0] - (-470.0)) < 1e-4
+    assert abs(scene_res.scalar_range[1] - 910.0) < 1e-4
+
+
+def test_3d_member_label_orientation_and_rc_beam_rebar_formatting() -> None:
+    """Y-direction beams rotate 3D labels to 90 deg; RC beam T/B round to integers & stirrup to 1 decimal."""
+    from structai.usm import ConcreteDesignResult, UsmResults, gb_concrete
+    from structai.viewer.diagrams import compute_rc_member_rebar_cm2
+    from structai.viewer.render import _member_label_orientation_deg
+
+    assert _member_label_orientation_deg((0.0, 0.0, 3.0), (6.0, 0.0, 3.0)) == 0.0
+    assert _member_label_orientation_deg((6.0, 0.0, 3.0), (0.0, 0.0, 3.0)) == 0.0
+    assert _member_label_orientation_deg((0.0, 0.0, 3.0), (0.0, 6.0, 3.0)) == 90.0
+    assert _member_label_orientation_deg((0.0, 6.0, 3.0), (0.0, 0.0, 3.0)) == 90.0
+    assert _member_label_orientation_deg((0.0, 0.0, 0.0), (0.0, 0.0, 4.0)) == 0.0
+    assert _member_label_orientation_deg((0.0, 0.0, 3.0), (5.0, 5.0, 3.0)) == 45.0
+
+    mat = gb_concrete("C30")
+    sec = parse_section("RECT300x600", mat.id).model_copy(update={"id": "BM300x600"})
+    n1 = Node(id="N1", xyz=(0.0, 0.0, 3.0))
+    n2 = Node(id="N2", xyz=(0.0, 6.0, 3.0))
+    beam = Member(
+        id="B1",
+        i_node="N1",
+        j_node="N2",
+        section_id="BM300x600",
+        role="beam",
+        local_axes=compute_csi_axes((0.0, 0.0, 3.0), (0.0, 6.0, 3.0)),
+    )
+    model = UsmModel(
+        meta=Meta(project="RcLabelTest"),
+        materials=[mat],
+        sections=[sec],
+        nodes=[n1, n2],
+        members=[beam],
+        results=UsmResults(
+            concrete_design={
+                "B1": ConcreteDesignResult(
+                    role="beam",
+                    governing_combo="YJK_ENV",
+                    as_top_cm2=31.1,
+                    as_bot_cm2=32.6,
+                    av_maj_cm2_per_m=3.8,
+                )
+            }
+        ),
+    )
+    info = compute_rc_member_rebar_cm2(model, beam, "")
+    assert info is not None
+    assert info["label"] == "T:31/B:33 G:0.4"

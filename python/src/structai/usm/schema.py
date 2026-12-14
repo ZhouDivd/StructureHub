@@ -251,6 +251,24 @@ class UsmResults(_StrictModel):
     concrete_design: dict[str, ConcreteDesignResult] = Field(default_factory=dict)
 
 
+class SceneAsset(_StrictModel):
+    id: str
+    name: str
+    source_format: Literal["3dm", "rhino_live", "glb", "gltf", "obj", "stl", "other"] = "glb"
+    asset_path: str
+    category: Literal[
+        "facade", "curtain_wall", "interior", "terrain", "stairs", "prop", "custom"
+    ] = "facade"
+    offset_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    rotation_z_deg: float = 0.0
+    scale: float = Field(default=1.0, gt=0.0)
+    opacity: float = Field(default=1.0, ge=0.05, le=1.0)
+    visible: bool = True
+    collision: Literal["none", "solid", "floor"] = "none"
+    triangle_count: int = Field(default=0, ge=0)
+    bounds_m: list[float] | None = None
+
+
 class UsmModel(_StrictModel):
     meta: Meta
     materials: list[Material] = Field(default_factory=list)
@@ -263,6 +281,7 @@ class UsmModel(_StrictModel):
     combinations: list[Combination] = Field(default_factory=list)
     analysis_options: AnalysisOptions | None = None
     results: UsmResults | None = None
+    scene_assets: list[SceneAsset] = Field(default_factory=list)
 
 
 def load_usm(path: Path | str) -> UsmModel:

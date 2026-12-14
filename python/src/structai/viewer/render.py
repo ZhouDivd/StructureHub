@@ -667,6 +667,28 @@ def populate_plotter(
     return {k: v for k, v in actors.items() if v is not None}
 
 
+def _member_label_orientation_deg(
+    p1: tuple[float, float, float],
+    p2: tuple[float, float, float],
+) -> float:
+    """Return quantized label angle in (-90, 90] deg (0 for X/vertical, 90 for Y-beams)."""
+    dx = float(p2[0]) - float(p1[0])
+    dy = float(p2[1]) - float(p1[1])
+    dz = float(p2[2]) - float(p1[2])
+    horiz = math.hypot(dx, dy)
+    if horiz < 1e-6 or abs(dz) > horiz:
+        return 0.0
+    angle = math.degrees(math.atan2(dy, dx))
+    if angle > 90.0:
+        angle -= 180.0
+    elif angle <= -90.0:
+        angle += 180.0
+    snapped = round(angle / 15.0) * 15.0
+    if snapped <= -90.0:
+        snapped = 90.0
+    return float(snapped)
+
+
 def _add_member_value_labels(
     plotter: Any,
     model: UsmModel,
@@ -691,7 +713,7 @@ def _add_member_value_labels(
 
     node_map = {n.id: n for n in model.nodes}
     case_used = scene.case_used or options.case_name
-    candidates: list[tuple[float, tuple[float, float, float], str]] = []
+    candidates: list[tuple[float, tuple[float, float, float], str, float]] = []
 
     if is_dc:
         from structai.viewer.diagrams import (
@@ -707,23 +729,22 @@ def _add_member_value_labels(
                 continue
             p1, p2 = node_map[mem.i_node].xyz, node_map[mem.j_node].xyz
             mid = (0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]), 0.5 * (p1[2] + p2[2]))
+            orient = _member_label_orientation_deg(p1, p2)
             rc_info = compute_rc_member_rebar_cm2(
                 model, mem, case_used, section_map=section_map, material_map=material_map
             )
             if rc_info is not None:
                 rank = float(rc_info.get("uc", rc_info.get("as_top_cm2", 0.0)))
-                candidates.append((rank, mid, str(rc_info["label"])))
+                candidates.append((rank, mid, str(rc_info["label"]), orient))
             elif is_steel_member(mem, section_map, material_map):
                 dc = compute_member_utilization(
                     model, mem, case_used, section_map=section_map, material_map=material_map
                 )
-                candidates.append((abs(dc), mid, f"{dc:.2f}"))
+                candidates.append((abs(dc), mid, f"{dc:.2f}", orient))
     else:
-        forces_map = (
-            model.results.member_forces.get(case_used, {})
-            if (model.results is not None and case_used)
-            else {}
-        )
+        from structai.viewer.diagrams import resolve_case_member_forces
+
+        forces_map = resolve_case_member_forces(model, case_used) if case_used else {}
         comp = options.force_component.value
         for mem in model.members:
             if mem.id not in rendered_ids or mem.i_node not in node_map or mem.j_node not in node_map:
@@ -737,7 +758,8 @@ def _add_member_value_labels(
             peak = max(vals, key=lambda v: abs(float(v)))
             p1, p2 = node_map[mem.i_node].xyz, node_map[mem.j_node].xyz
             mid = (0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]), 0.5 * (p1[2] + p2[2]))
-            candidates.append((abs(float(peak)), mid, f"{float(peak):.1f}"))
+            orient = _member_label_orientation_deg(p1, p2)
+            candidates.append((abs(float(peak)), mid, f"{float(peak):.1f}", orient))
 
     if not candidates:
         return
@@ -746,18 +768,25 @@ def _add_member_value_labels(
         candidates.sort(key=lambda item: item[0], reverse=True)
         candidates = candidates[:max_labels]
 
-    pts = np.asarray([c[1] for c in candidates], dtype=np.float64)
-    labels = [c[2] for c in candidates]
     text_color = "#0f172a" if light_bg else "#fef08a"
-    _render_point_text_labels(
-        plotter,
-        pts,
-        labels,
-        options,
-        text_color=text_color,
-        actor_name="value_labels-labels",
-        point_labels_name="value_labels",
-    )
+    grouped: dict[float, list[tuple[tuple[float, float, float], str]]] = {}
+    for _, mid, lbl, orient in candidates:
+        grouped.setdefault(orient, []).append((mid, lbl))
+
+    for orient, items in grouped.items():
+        pts = np.asarray([it[0] for it in items], dtype=np.float64)
+        labels = [it[1] for it in items]
+        suffix = "" if abs(orient) < 1e-3 else f"_{int(orient)}"
+        _render_point_text_labels(
+            plotter,
+            pts,
+            labels,
+            options,
+            text_color=text_color,
+            actor_name=f"value_labels-labels{suffix}",
+            point_labels_name=f"value_labels{suffix}",
+            orientation_deg=orient,
+        )
 
 
 def _add_load_value_labels(
@@ -803,6 +832,7 @@ def _render_point_text_labels(
     text_color: str,
     actor_name: str,
     point_labels_name: str,
+    orientation_deg: float = 0.0,
 ) -> None:
     if len(pts) == 0 or len(labels) == 0:
         return
@@ -845,6 +875,8 @@ def _render_point_text_labels(
         prop.SetShadow(True)
         prop.SetJustificationToCentered()
         prop.SetVerticalJustificationToCentered()
+        if abs(orientation_deg) > 1e-3:
+            prop.SetOrientation(float(orientation_deg))
         prop.SetColor(*_hex_to_rgb01(text_color))
 
         actor = vtk.vtkActor2D()

@@ -97,7 +97,9 @@ def _make_solid_diaphragm(m, part_name, inner_x, inner_y, t_dia, mesh_size):
     return p
 
 
-def _make_solid_i_beam_part(m, part_name, dims, length_mm, mesh_size, haunch_drop_mm=0.0, haunch_len_mm=500.0):
+def _make_solid_i_beam_part(
+    m, part_name, dims, length_mm, mesh_size, haunch_drop_mm=0.0, haunch_len_mm=500.0
+):
     h_mm = float(dims.get('h', 400.0))
     bf_mm = float(dims.get('bf', dims.get('b', 200.0)))
     tw_mm = float(dims.get('tw', 10.0))
@@ -443,8 +445,10 @@ def build_beam_column_box():
     # Top-of-steel alignment rule (standard Chinese steel detailing):
     # All framing beams align their top flange top surface with the deepest beam (z_tos = +0.5*h_max).
     # For shallower beams:
-    #   - 0 < delta_h <= 100 mm: taper bottom flange over 500 mm at column face to meet the shared bottom diaphragm.
-    #   - delta_h > 100 mm: add a dedicated horizontal diaphragm inside the box column at the shallow beam's bottom flange.
+    #   - 0 < delta_h <= 100 mm: taper bottom flange over 500 mm at column face to meet the
+    #     shared bottom diaphragm.
+    #   - delta_h > 100 mm: add a dedicated horizontal diaphragm inside the box column at the
+    #     shallow beam's bottom flange.
     align_top = bool(geom.get('align_beam_tops', True))
     haunch_thresh_mm = float(geom.get('haunch_threshold_mm', 100.0))
     haunch_len_mm = float(geom.get('haunch_length_mm', 500.0))

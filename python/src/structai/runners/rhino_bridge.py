@@ -216,3 +216,37 @@ def build_import_csharp_script(
         "var jsonText = System.Text.Json.JsonSerializer.Serialize(summary);\n"
         'System.Console.WriteLine("STRUCTAI_IMPORT_JSON:" + jsonText);\n'
     )
+
+
+def build_export_scene_asset_csharp_script(
+    output_glb_path: Path | str,
+    *,
+    selected_only: bool = False,
+    quality: str = "standard",
+    staged_bin_dir: Path | str | None = None,
+) -> str:
+    """Emit a reflection C# script for Rhino 9 ``run_csharp`` exporting ``__rhino_doc__`` to GLB."""
+    staged_dir = _resolve_staged_dir(staged_bin_dir)
+    core_dll = _escape_verbatim(str(staged_dir / "StructAI.Core.dll"))
+    rhino_dll = _escape_verbatim(str(staged_dir / "StructAI.Rhino.dll"))
+    output_literal = _escape_verbatim(_resolve_path_str(output_glb_path))
+    selected_literal = "true" if selected_only else "false"
+
+    normalized_quality = (quality or "standard").strip().lower()
+    if normalized_quality not in {"coarse", "standard", "fine"}:
+        raise ValueError(
+            f"Unsupported meshing quality '{quality}'; expected 'coarse', 'standard', or 'fine'."
+        )
+    quality_literal = _escape_verbatim(normalized_quality)
+
+    return (
+        f'var coreAsm = System.Reflection.Assembly.LoadFrom(@"{core_dll}");\n'
+        f'var rhinoAsm = System.Reflection.Assembly.LoadFrom(@"{rhino_dll}");\n'
+        f'string outputPath = @"{output_literal}";\n'
+        'var exporterType = rhinoAsm.GetType("StructAI.Rhino.RhinoSceneAssetExporter", true)!;\n'
+        'var jsonText = (string)exporterType.GetMethod("ExportSceneToGlb")!.Invoke(\n'
+        "    null,\n"
+        f'    new object[] {{ __rhino_doc__, outputPath, {selected_literal}, @"{quality_literal}" }}\n'
+        ")!;\n"
+        'System.Console.WriteLine("STRUCTAI_SCENE_EXPORT_JSON:" + jsonText);\n'
+    )

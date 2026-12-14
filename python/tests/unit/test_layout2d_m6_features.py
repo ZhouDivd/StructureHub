@@ -585,3 +585,122 @@ def test_9_wall_delete_no_inferred_grids_and_modify_tools() -> None:
 def n_map_xy(sess: ModelEditSession, mem: object) -> tuple[tuple[float, float], tuple[float, float]]:
     nm = {n.id: n for n in sess.model.nodes}
     return ((nm[mem.i_node].xyz[0], nm[mem.i_node].xyz[1]), (nm[mem.j_node].xyz[0], nm[mem.j_node].xyz[1]))
+
+
+def test_member_label_angle_aligns_y_and_diagonal_members() -> None:
+    from structai.viewer.layout2d.canvas_widget import _member_label_angle_deg
+
+    # Horizontal X beams (+X / -X) always read left-to-right (0 deg)
+    assert _member_label_angle_deg(100.0, 0.0) == pytest.approx(0.0)
+    assert _member_label_angle_deg(-100.0, 0.0) == pytest.approx(0.0)
+
+    # Vertical Y beams (up or down in screen coords) always read bottom-to-top (-90 deg)
+    assert _member_label_angle_deg(0.0, -100.0) == pytest.approx(-90.0)
+    assert _member_label_angle_deg(0.0, 100.0) == pytest.approx(-90.0)
+
+    # Diagonal beams stay in [-90, 90) so text is never upside down
+    assert _member_label_angle_deg(100.0, -100.0) == pytest.approx(-45.0)
+    assert _member_label_angle_deg(-100.0, 100.0) == pytest.approx(-45.0)
+    assert _member_label_angle_deg(100.0, 100.0) == pytest.approx(45.0)
+    assert _member_label_angle_deg(-100.0, -100.0) == pytest.approx(45.0)
+
+
+def test_2d_default_hide_supports_and_projection_cache_perf() -> None:
+    """2D layout defaults show_supports=False and reuses QPixmap projection cache on hover/pan."""
+    import time
+
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+
+    from structai.usm import Material, Member, Meta, Node, Section, UsmModel, compute_csi_axes
+    from structai.viewer.layout2d import Layout2DPanel
+
+    _app = QApplication.instance() or QApplication([])
+    mat = Material(id="C30", type="concrete", grade="C30", e=3.0e7, nu=0.2, density=25.0, fc=14300.0)
+    sec = Section(id="BM300x600", shape="rect", dims={"b": 0.3, "h": 0.6}, material_id="C30")
+    nodes: list[Node] = []
+    members: list[Member] = []
+    # 35 x 30 grid -> ~2000 beams + 1085 nodes with restraints
+    nx, ny = 35, 30
+    for iy in range(ny):
+        for ix in range(nx):
+            nodes.append(
+                Node(
+                    id=f"N_{ix}_{iy}",
+                    xyz=(ix * 6.0, iy * 6.0, 3.6),
+                    restraint=(True,) * 6,
+                )
+            )
+    ax_x = compute_csi_axes((0.0, 0.0, 3.6), (6.0, 0.0, 3.6))
+    ax_y = compute_csi_axes((0.0, 0.0, 3.6), (0.0, 6.0, 3.6))
+    for iy in range(ny):
+        for ix in range(nx):
+            if ix + 1 < nx:
+                members.append(
+                    Member(
+                        id=f"BX_{ix}_{iy}",
+                        i_node=f"N_{ix}_{iy}",
+                        j_node=f"N_{ix + 1}_{iy}",
+                        section_id="BM300x600",
+                        role="beam",
+                        local_axes=ax_x,
+                    )
+                )
+            if iy + 1 < ny:
+                members.append(
+                    Member(
+                        id=f"BY_{ix}_{iy}",
+                        i_node=f"N_{ix}_{iy}",
+                        j_node=f"N_{ix}_{iy + 1}",
+                        section_id="BM300x600",
+                        role="beam",
+                        local_axes=ax_y,
+                    )
+                )
+
+    model = UsmModel(
+        meta=Meta(project="Perf2D"),
+        materials=[mat],
+        sections=[sec],
+        nodes=nodes,
+        members=members,
+    )
+    sess = ModelEditSession(model)
+    lp = Layout2DPanel()
+    try:
+        lp.resize(900, 640)
+        lp.show()
+        assert lp.show_supports_check.isChecked() is False
+        assert lp.canvas.show_supports is False
+
+        lp.sync_from_model(model, sess, fit_view=True)
+        _app.processEvents()
+        lp.canvas.repaint()
+        first_pm = lp.canvas._projection_cache
+        assert first_pm is not None
+
+        # Hover move in SELECT mode and selection change reuse exact same projection cache
+        ev = QMouseEvent(
+            QMouseEvent.Type.MouseMove,
+            QPointF(200.0, 200.0),
+            QPointF(200.0, 200.0),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        lp.canvas.mouseMoveEvent(ev)
+        lp.canvas.set_selected_items([("member", "BX_0_0")])
+        t0 = time.perf_counter()
+        lp.canvas.repaint()
+        dt = time.perf_counter() - t0
+        assert lp.canvas._projection_cache is first_pm
+        assert dt < 0.25
+
+        # Toggling support checkbox invalidates & updates canvas state
+        lp.show_supports_check.setChecked(True)
+        assert lp.canvas.show_supports is True
+        lp.canvas.repaint()
+        assert lp.canvas._projection_cache is not first_pm
+    finally:
+        lp.close()

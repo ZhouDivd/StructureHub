@@ -350,3 +350,81 @@ def test_beam_column_box_top_story_cap_plate(tmp_path: Path) -> None:
     assert "CapPlate" in script
     assert "Tie_CapPlate" in script
     assert "col_top_h = col_half_h if top_col_idx is not None else z_tos" in script
+
+
+def test_concrete_solid_joint_auto_governing_and_c3d8r_script(tmp_path: Path) -> None:
+    """RC joints auto-infer CONCRETE_SOLID (C3D8R), concrete E/fc, and governing combo."""
+    from structai.abaqus.templates import get_template_generator
+    from structai.usm import Combination, gb_concrete
+
+    mat = gb_concrete("C30")
+    sec_col = Section(
+        id="COL600x600",
+        shape="rect",
+        dims={"b": 0.60, "h": 0.60},
+        material_id=mat.id,
+    )
+    sec_bm = Section(
+        id="BM300x600",
+        shape="rect",
+        dims={"b": 0.30, "h": 0.60},
+        material_id=mat.id,
+    )
+    n0 = Node(id="N0", xyz=(0.0, 0.0, 4.0))
+    n1 = Node(id="N1", xyz=(0.0, 0.0, 0.0))
+    n2 = Node(id="N2", xyz=(0.0, 0.0, 8.0))
+    n3 = Node(id="N3", xyz=(3.0, 0.0, 4.0))
+    n4 = Node(id="N4", xyz=(-3.0, 0.0, 4.0))
+    members = [
+        _member("COL_BOT", n1, n0, sec_col.id, "column"),
+        _member("COL_TOP", n0, n2, sec_col.id, "column"),
+        _member("BM_PX", n0, n3, sec_bm.id, "beam"),
+        _member("BM_NX", n0, n4, sec_bm.id, "beam"),
+    ]
+    # Balanced primary DEAD & LIVE forces at N0 (2 symmetric beams + 2 columns)
+    mf_dead = {
+        "BM_PX": _fr(0.0, v2_val=-80.0, m3_i=-60.0),
+        "BM_NX": _fr(0.0, v2_val=-80.0, m3_i=-60.0),
+        "COL_TOP": _fr(-200.0),
+        "COL_BOT": _fr(-360.0),
+    }
+    mf_live = {
+        "BM_PX": _fr(0.0, v2_val=-50.0, m3_i=-40.0),
+        "BM_NX": _fr(0.0, v2_val=-50.0, m3_i=-40.0),
+        "COL_TOP": _fr(-100.0),
+        "COL_BOT": _fr(-200.0),
+    }
+    usm = UsmModel(
+        meta=Meta(project="TestConcreteSolid"),
+        materials=[mat],
+        sections=[sec_col, sec_bm],
+        nodes=[n0, n1, n2, n3, n4],
+        members=members,
+        combinations=[
+            Combination(id="YJK_C1", factors={"DEAD": 1.3, "LIVE": 1.5}, code="YJK"),
+            Combination(id="YJK_C2", factors={"DEAD": 1.0, "LIVE": 0.5}, code="YJK"),
+        ],
+        results=UsmResults(member_forces={"DEAD": mf_dead, "LIVE": mf_live}),
+    )
+
+    spec = extract_joint_handoff(usm, node_id="N0", case_name="__governing__")
+    assert spec.joint_type == JointType.CONCRETE_SOLID
+    assert spec.case_name == "YJK_C1"
+    assert spec.material_e_mpa == pytest.approx(30000.0, rel=1e-3)
+    assert spec.material_nu == pytest.approx(0.2)
+    assert spec.material_fy_mpa == pytest.approx(14.3, rel=1e-2)
+    assert spec.equilibrium.is_balanced
+
+    # Check factored forces from YJK_C1: 1.3*(-200) + 1.5*(-100) = -410 kN on COL_TOP
+    col_top_stub = next(s for s in spec.stubs if s.member_id == "COL_TOP")
+    assert col_top_stub.forces_local_kN_kNm["P"] == pytest.approx(-410.0)
+
+    spec_path = save_handoff_spec(spec, tmp_path / "rc_solid_spec.json")
+    gen = get_template_generator(spec.joint_type)
+    script = gen(str(spec_path), "Job_RC_01", num_cpus=2)
+    _assert_common_abaqus_script_validity(script)
+    assert "C3D8R" in script
+    assert "ConcreteColumn" in script
+    assert "ConcreteBeamStub_" in script
+    assert "Sec_SolidConcrete" in script
+    assert "Diaphragm" not in script

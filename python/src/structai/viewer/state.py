@@ -90,7 +90,7 @@ class DisplayOptions(BaseModel):
     single_line_contours: bool = True
     line_width: float = Field(default=4.5, ge=1.0, le=12.0)
     show_nodes: bool = False
-    show_supports: bool = True
+    show_supports: bool = False
     show_loads: bool = False
     show_local_axes: bool = False
     show_areas: bool = True
@@ -123,7 +123,7 @@ class DisplayOptions(BaseModel):
 class PickEvent(BaseModel):
     """Payload emitted when the user selects a structural object in VTK."""
 
-    object_type: Literal["member", "area", "node", "none"] = "none"
+    object_type: Literal["member", "area", "node", "scene_asset", "none"] = "none"
     object_id: str = ""
     source_guid: str | None = None
     label: str = ""

@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import re
 import socket
-import subprocess
-import sys
+import subprocess  # noqa: F401 - re-exported on server_mod for tools_* & tests
+import sys  # noqa: F401 - re-exported on server_mod for tools_* & tests
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -15,48 +15,62 @@ from mcp.server.fastmcp import FastMCP
 
 from structai.abaqus.handoff import (
     JointHandoffSpec,
-    JointType,
+    JointType,  # noqa: F401
     extract_joint_handoff,
-    load_handoff_spec,
-    save_handoff_spec,
+    load_handoff_spec,  # noqa: F401
+    save_handoff_spec,  # noqa: F401
     select_critical_joint,
 )
-from structai.abaqus.jgj7 import Jgj7ComparisonReport, compare_abaqus_vs_jgj7, format_jgj7_markdown
-from structai.abaqus.odb_export import load_abaqus_result_summary
-from structai.abaqus.runner import AbaqusJointRunner
-from structai.codes import StructureSystem, run_code_checks
-from structai.mcp_server.state import McpSessionState, format_ok, inspect_workspace_status
+from structai.abaqus.jgj7 import (
+    Jgj7ComparisonReport,  # noqa: F401
+    compare_abaqus_vs_jgj7,  # noqa: F401
+    format_jgj7_markdown,  # noqa: F401
+)
+from structai.abaqus.odb_export import load_abaqus_result_summary  # noqa: F401
+from structai.abaqus.runner import AbaqusJointRunner  # noqa: F401
+from structai.codes import (
+    StructureSystem,  # noqa: F401
+    run_code_checks,  # noqa: F401
+)
+from structai.mcp_server.state import (
+    McpSessionState,
+    format_ok,
+    inspect_workspace_status,  # noqa: F401
+)
 from structai.mcp_server.tools_abaqus import register_abaqus_tools
 from structai.mcp_server.tools_etabs import register_etabs_tools
 from structai.mcp_server.tools_model import register_model_tools
 from structai.mcp_server.tools_report import register_report_tools
 from structai.mcp_server.tools_viewer import register_viewer_tools
-from structai.report import generate_calculation_book
-from structai.run_manifest import find_manifest_for_usm, load_manifest
-from structai.runners.etabs_cli import EtabsCliRunner
+from structai.report import generate_calculation_book  # noqa: F401
+from structai.run_manifest import (
+    find_manifest_for_usm,  # noqa: F401
+    load_manifest,  # noqa: F401
+)
+from structai.runners.etabs_cli import EtabsCliRunner  # noqa: F401
 from structai.runners.rhino_bridge import (
-    DEFAULT_STAGE_ROOT,
-    build_export_csharp_script,
-    stage_rhino_assemblies,
+    DEFAULT_STAGE_ROOT,  # noqa: F401
+    build_export_csharp_script,  # noqa: F401
+    stage_rhino_assemblies,  # noqa: F401
 )
 from structai.usm import UsmModel, assert_valid_usm, load_usm
 from structai.viewer.render import (
-    render_deformed_animation,
-    render_multiview_grid,
-    render_snapshot,
+    render_deformed_animation,  # noqa: F401
+    render_multiview_grid,  # noqa: F401
+    render_snapshot,  # noqa: F401
 )
 from structai.viewer.state import (
-    CameraPreset,
-    DisplayOptions,
-    ForceComponent,
+    CameraPreset,  # noqa: F401
+    DisplayOptions,  # noqa: F401
+    ForceComponent,  # noqa: F401
     PickEvent,
-    ViewerMode,
-    resolve_background_color,
-    resolve_default_case,
+    ViewerMode,  # noqa: F401
+    resolve_background_color,  # noqa: F401
+    resolve_default_case,  # noqa: F401
 )
 from structai.viewer.submodel import (
-    render_abaqus_joint_snapshot,
-    render_global_local_comparison,
+    render_abaqus_joint_snapshot,  # noqa: F401
+    render_global_local_comparison,  # noqa: F401
 )
 
 TOOL_NAMES: tuple[str, ...] = (

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import weakref
 
 import numpy as np
 import pyvista as pv
@@ -10,14 +11,206 @@ import pyvista as pv
 from structai.usm import (
     Material,
     Member,
+    MemberForceResult,
     Section,
     UsmModel,
+    UsmResults,
     compute_csi_axes,
     parse_section,
     section_area_m2,
     section_inertias_m4,
 )
 from structai.viewer.state import GOVERNING_CASE_KEY, ForceComponent
+
+_FORCE_ATTRS: tuple[str, ...] = ("p", "v2", "v3", "t", "m2", "m3")
+_RESOLVED_FORCE_CACHE: dict[
+    tuple[int, str],
+    tuple[weakref.ref[UsmResults], tuple[object, ...], dict[str, MemberForceResult]],
+] = {}
+_GOVERNING_DC_CACHE: dict[
+    int,
+    tuple[weakref.ref[UsmResults], tuple[object, ...], dict[str, tuple[float, str]]],
+] = {}
+
+
+def _build_primary_force_pack(
+    res_obj: UsmResults,
+) -> tuple[
+    list[str],
+    dict[str, int],
+    list[tuple[str, list[float], int, int]],
+    dict[str, np.ndarray],
+]:
+    """Pack all primary load-case member forces into contiguous ``(N_cases, N_stations)`` arrays."""
+    pat_names = list(res_obj.member_forces.keys())
+    pat_to_idx = {name: i for i, name in enumerate(pat_names)}
+    n_pat = len(pat_names)
+
+    mem_refs: dict[str, list[float]] = {}
+    for pname in pat_names:
+        for mid, mf in res_obj.member_forces[pname].items():
+            if mid not in mem_refs and mf.stations:
+                mem_refs[mid] = list(mf.stations)
+
+    mem_slices: list[tuple[str, list[float], int, int]] = []
+    cursor = 0
+    for mid, st in mem_refs.items():
+        n_st = len(st)
+        mem_slices.append((mid, st, cursor, cursor + n_st))
+        cursor += n_st
+
+    p_mats: dict[str, np.ndarray] = {
+        attr: np.zeros((n_pat, cursor), dtype=np.float64) for attr in _FORCE_ATTRS
+    }
+    if n_pat == 0 or cursor == 0:
+        return pat_names, pat_to_idx, mem_slices, p_mats
+
+    for p_idx, pname in enumerate(pat_names):
+        cmap = res_obj.member_forces[pname]
+        for mid, base_st, s0, s1 in mem_slices:
+            mf = cmap.get(mid)
+            if mf is None or not mf.stations:
+                continue
+            n_st = s1 - s0
+            st_arr = np.asarray(mf.stations, dtype=np.float64)
+            same_grid = len(st_arr) == n_st and np.allclose(
+                st_arr, np.asarray(base_st, dtype=np.float64), atol=1e-6
+            )
+            base_arr = None if same_grid else np.asarray(base_st, dtype=np.float64)
+            for attr in _FORCE_ATTRS:
+                vals = getattr(mf, attr, None)
+                if not vals or len(vals) != len(st_arr):
+                    continue
+                arr = np.asarray(vals, dtype=np.float64)
+                if same_grid:
+                    p_mats[attr][p_idx, s0:s1] = arr
+                elif len(st_arr) == 1:
+                    p_mats[attr][p_idx, s0:s1] = float(arr[0])
+                else:
+                    assert base_arr is not None
+                    p_mats[attr][p_idx, s0:s1] = np.interp(base_arr, st_arr, arr)
+
+    return pat_names, pat_to_idx, mem_slices, p_mats
+
+
+def _build_weight_matrix(
+    model: UsmModel,
+    pat_names: list[str],
+    pat_to_idx: dict[str, int],
+) -> tuple[list[str], np.ndarray]:
+    """Return ``(case_names, weight_matrix)`` of shape ``(N_cases, N_primary)``."""
+    n_pat = len(pat_names)
+    if n_pat == 0:
+        return [], np.zeros((0, 0), dtype=np.float64)
+
+    evaluable_combos = [
+        c for c in model.combinations if any(pat in pat_to_idx for pat in c.factors)
+    ]
+    if evaluable_combos:
+        w = np.zeros((len(evaluable_combos), n_pat), dtype=np.float64)
+        names: list[str] = []
+        for row_idx, comb in enumerate(evaluable_combos):
+            names.append(comb.id)
+            for pat, fac in comb.factors.items():
+                p_idx = pat_to_idx.get(pat)
+                if p_idx is not None:
+                    w[row_idx, p_idx] += float(fac)
+        return names, w
+
+    return list(pat_names), np.eye(n_pat, dtype=np.float64)
+
+
+def _materialize_force_map(
+    mem_slices: list[tuple[str, list[float], int, int]],
+    arrays: dict[str, np.ndarray],
+) -> dict[str, MemberForceResult]:
+    out: dict[str, MemberForceResult] = {}
+    p_arr = arrays["p"]
+    v2_arr = arrays["v2"]
+    v3_arr = arrays["v3"]
+    t_arr = arrays["t"]
+    m2_arr = arrays["m2"]
+    m3_arr = arrays["m3"]
+    for mid, st, s0, s1 in mem_slices:
+        out[mid] = MemberForceResult.model_construct(
+            stations=st,
+            p=p_arr[s0:s1].tolist(),
+            v2=v2_arr[s0:s1].tolist(),
+            v3=v3_arr[s0:s1].tolist(),
+            t=t_arr[s0:s1].tolist(),
+            m2=m2_arr[s0:s1].tolist(),
+            m3=m3_arr[s0:s1].tolist(),
+        )
+    return out
+
+
+def resolve_case_member_forces(
+    model: UsmModel,
+    case_name: str,
+) -> dict[str, MemberForceResult]:
+    """Return member forces for a primary case, linear combination, or governing envelope."""
+    if model.results is None or not case_name:
+        return {}
+    if case_name in model.results.member_forces:
+        return model.results.member_forces[case_name]
+
+    res_obj = model.results
+    cache_key = (id(res_obj), case_name)
+    sig = (
+        len(res_obj.member_forces),
+        tuple(sorted(res_obj.member_forces.keys())),
+        tuple((c.id, tuple(sorted(c.factors.items()))) for c in model.combinations),
+    )
+    cached = _RESOLVED_FORCE_CACHE.get(cache_key)
+    if cached is not None:
+        ref, cached_sig, cached_map = cached
+        if ref() is res_obj and cached_sig == sig:
+            return cached_map
+
+    pat_names, pat_to_idx, mem_slices, p_mats = _build_primary_force_pack(res_obj)
+    if not mem_slices or not pat_names:
+        return {}
+
+    total_st = p_mats["p"].shape[1]
+    if case_name == GOVERNING_CASE_KEY:
+        _, w_mat = _build_weight_matrix(model, pat_names, pat_to_idx)
+        st_arange = np.arange(total_st)
+        env_arrays: dict[str, np.ndarray] = {}
+        for attr in _FORCE_ATTRS:
+            p_mat = p_mats[attr]
+            best_val = np.zeros(total_st, dtype=np.float64)
+            best_abs = np.full(total_st, -1.0, dtype=np.float64)
+            for row0 in range(0, len(w_mat), 64):
+                block = w_mat[row0 : row0 + 64] @ p_mat
+                abs_block = np.abs(block)
+                local_idx = np.argmax(abs_block, axis=0)
+                local_max = abs_block[local_idx, st_arange]
+                improve = local_max > best_abs
+                if np.any(improve):
+                    best_abs[improve] = local_max[improve]
+                    best_val[improve] = block[local_idx[improve], st_arange[improve]]
+            env_arrays[attr] = best_val
+        resolved = _materialize_force_map(mem_slices, env_arrays)
+    else:
+        comb = next((c for c in model.combinations if c.id == case_name), None)
+        if comb is None:
+            resolved = {}
+        else:
+            w_row = np.zeros(len(pat_names), dtype=np.float64)
+            for pat, fac in comb.factors.items():
+                p_idx = pat_to_idx.get(pat)
+                if p_idx is not None:
+                    w_row[p_idx] += float(fac)
+            if not np.any(w_row):
+                resolved = {}
+            else:
+                comb_arrays = {attr: w_row @ p_mats[attr] for attr in _FORCE_ATTRS}
+                resolved = _materialize_force_map(mem_slices, comb_arrays)
+
+    if len(_RESOLVED_FORCE_CACHE) > 16:
+        _RESOLVED_FORCE_CACHE.clear()
+    _RESOLVED_FORCE_CACHE[cache_key] = (weakref.ref(res_obj), sig, resolved)
+    return resolved
 
 FORCE_UNITS: dict[ForceComponent, tuple[str, str]] = {
     ForceComponent.P: ("P", "kN"),
@@ -69,7 +262,7 @@ def build_force_diagrams(
     if model.results is None or not case_name:
         return None, None, (0.0, 0.0), 1.0
 
-    case_forces = model.results.member_forces.get(case_name)
+    case_forces = resolve_case_member_forces(model, case_name)
     if not case_forces:
         return None, None, (0.0, 0.0), 1.0
 
@@ -285,7 +478,7 @@ def _elastic_dc_for_case(
         return 0.0
     if model.results is None or not case_name:
         return 0.0
-    case_forces = model.results.member_forces.get(case_name)
+    case_forces = resolve_case_member_forces(model, case_name)
     if not case_forces:
         return 0.0
     res = case_forces.get(member.id)
@@ -322,6 +515,112 @@ def _elastic_dc_for_case(
     return float(max(0.0, float(np.max(dc))))
 
 
+def _compute_all_governing_dc(
+    model: UsmModel,
+    sec_lookup: dict[str, Section],
+    mat_lookup: dict[str, Material],
+) -> dict[str, tuple[float, str]]:
+    """Vectorized D/C envelope across all combinations/cases for every steel member."""
+    if model.results is None:
+        return {}
+    res_obj = model.results
+    cache_key = id(res_obj)
+    sig = (
+        len(res_obj.member_forces),
+        tuple(sorted(res_obj.member_forces.keys())),
+        tuple((c.id, tuple(sorted(c.factors.items()))) for c in model.combinations),
+        len(model.members),
+    )
+    cached = _GOVERNING_DC_CACHE.get(cache_key)
+    if cached is not None:
+        ref, cached_sig, cached_map = cached
+        if ref() is res_obj and cached_sig == sig:
+            return cached_map
+
+    pat_names, pat_to_idx, mem_slices, p_mats = _build_primary_force_pack(res_obj)
+    case_names, w_mat = _build_weight_matrix(model, pat_names, pat_to_idx)
+    if not case_names or not mem_slices:
+        return {}
+
+    slice_by_id = {mid: (s0, s1) for mid, _, s0, s1 in mem_slices}
+    steel_entries: list[tuple[str, int, int, float, float, float]] = []
+    for mem in model.members:
+        if not is_steel_member(mem, sec_lookup, mat_lookup):
+            continue
+        sl = slice_by_id.get(mem.id)
+        if sl is None:
+            continue
+        sec = _resolve_section(mem, sec_lookup)
+        if sec is None:
+            continue
+        try:
+            area = section_area_m2(sec)
+            i3, i2 = section_inertias_m4(sec)
+        except ValueError:
+            continue
+        if area <= 0.0 or i3 <= 0.0 or i2 <= 0.0:
+            continue
+        h, b = _section_depths(sec)
+        w3 = i3 / max(0.5 * h, 1e-6)
+        w2 = i2 / max(0.5 * b, 1e-6)
+        sigma_allow = _material_strength_kpa(mat_lookup.get(sec.material_id))
+        steel_entries.append(
+            (
+                mem.id,
+                sl[0],
+                sl[1],
+                1.0 / max(area * sigma_allow, 1e-6),
+                1.0 / max(w3 * sigma_allow, 1e-6),
+                1.0 / max(w2 * sigma_allow, 1e-6),
+            )
+        )
+
+    out: dict[str, tuple[float, str]] = {}
+    if not steel_entries:
+        return out
+
+    total_st = p_mats["p"].shape[1]
+    inv_n = np.zeros(total_st, dtype=np.float64)
+    inv_m3 = np.zeros(total_st, dtype=np.float64)
+    inv_m2 = np.zeros(total_st, dtype=np.float64)
+    for _, s0, s1, kn, km3, km2 in steel_entries:
+        inv_n[s0:s1] = kn
+        inv_m3[s0:s1] = km3
+        inv_m2[s0:s1] = km2
+
+    p_mat = p_mats["p"]
+    m3_mat = p_mats["m3"]
+    m2_mat = p_mats["m2"]
+    best_dc = np.zeros(len(steel_entries), dtype=np.float64)
+    best_case_idx = np.zeros(len(steel_entries), dtype=np.int64)
+
+    for row0 in range(0, len(w_mat), 64):
+        w_blk = w_mat[row0 : row0 + 64]
+        dc_blk = (
+            np.abs(w_blk @ p_mat) * inv_n
+            + np.abs(w_blk @ m3_mat) * inv_m3
+            + np.abs(w_blk @ m2_mat) * inv_m2
+        )
+        for idx, (_, s0, s1, _, _, _) in enumerate(steel_entries):
+            seg = dc_blk[:, s0:s1]
+            if seg.shape[1] == 0:
+                continue
+            row_max = np.max(seg, axis=1)
+            local_best = int(np.argmax(row_max))
+            val = float(row_max[local_best])
+            if val > best_dc[idx]:
+                best_dc[idx] = val
+                best_case_idx[idx] = row0 + local_best
+
+    for idx, (mid, _, _, _, _, _) in enumerate(steel_entries):
+        out[mid] = (float(best_dc[idx]), case_names[int(best_case_idx[idx])])
+
+    if len(_GOVERNING_DC_CACHE) > 8:
+        _GOVERNING_DC_CACHE.clear()
+    _GOVERNING_DC_CACHE[cache_key] = (weakref.ref(res_obj), sig, out)
+    return out
+
+
 def compute_member_governing_utilization(
     model: UsmModel,
     member: Member,
@@ -342,20 +641,8 @@ def compute_member_governing_utilization(
     if native_steel is not None and native_steel.pmm_ratio > 0.0:
         return float(max(0.0, native_steel.pmm_ratio)), native_steel.pmm_combo
 
-    all_cases = list(model.results.member_forces.keys())
-    combo_cases = [c.id for c in model.combinations if c.id in model.results.member_forces]
-    pool = combo_cases or all_cases
-
-    best_dc = 0.0
-    best_case = pool[0] if pool else ""
-    for cname in pool:
-        dc = _elastic_dc_for_case(
-            model, member, cname, section_map=sec_lookup, material_map=mat_lookup
-        )
-        if dc > best_dc:
-            best_dc = dc
-            best_case = cname
-    return best_dc, best_case
+    dc_map = _compute_all_governing_dc(model, sec_lookup, mat_lookup)
+    return dc_map.get(member.id, (0.0, ""))
 
 
 def compute_member_utilization(
@@ -423,21 +710,13 @@ def compute_rc_member_rebar_cm2(
     fc_kpa = float(mat.fc) if (mat.fc and mat.fc > 0.0) else 14.3e3  # C30 design fc default
 
     if model.results is not None and (not case_name or case_name == GOVERNING_CASE_KEY):
-        combo_cases = [c.id for c in model.combinations if c.id in model.results.member_forces]
-        pool = combo_cases or list(model.results.member_forces.keys())
-        m3_list, m2_list, p_list = [], [], []
-        for cname in pool:
-            r = model.results.member_forces.get(cname, {}).get(member.id)
-            if r is not None and r.stations:
-                m3_list.extend(r.m3)
-                m2_list.extend(r.m2)
-                p_list.extend(r.p)
-        m3_vals = np.asarray(m3_list, dtype=np.float64) if m3_list else np.zeros(1)
-        m2_vals = np.asarray(m2_list, dtype=np.float64) if m2_list else np.zeros(1)
-        p_vals = np.asarray(p_list, dtype=np.float64) if p_list else np.zeros(1)
+        r = resolve_case_member_forces(model, GOVERNING_CASE_KEY).get(member.id)
+        m3_vals = np.asarray(r.m3, dtype=np.float64) if (r is not None and r.m3) else np.zeros(1)
+        m2_vals = np.asarray(r.m2, dtype=np.float64) if (r is not None and r.m2) else np.zeros(1)
+        p_vals = np.asarray(r.p, dtype=np.float64) if (r is not None and r.p) else np.zeros(1)
     else:
         res = (
-            model.results.member_forces.get(case_name, {}).get(member.id)
+            resolve_case_member_forces(model, case_name).get(member.id)
             if (model.results is not None and case_name)
             else None
         )
@@ -498,12 +777,18 @@ def compute_rc_member_rebar_cm2(
     if native_rc is not None and (native_rc.as_top_cm2 > 0.0 or native_rc.as_bot_cm2 > 0.0):
         as_top_cm2 = float(native_rc.as_top_cm2)
         as_bot_cm2 = float(native_rc.as_bot_cm2)
+        asv_cm2_m = float(getattr(native_rc, "av_maj_cm2_per_m", 0.0) or 0.0)
+        lbl = f"T:{round(as_top_cm2)}/B:{round(as_bot_cm2)}"
+        if asv_cm2_m > 0.0:
+            # YJK beam drawings display stirrup area in cm^2 per 100 mm spacing (cm^2/m / 10).
+            lbl += f" G:{asv_cm2_m / 10.0:.1f}"
         return {
             "kind": "beam",
             "source": "etabs_design",
             "as_top_cm2": as_top_cm2,
             "as_bot_cm2": as_bot_cm2,
-            "label": f"T:{as_top_cm2:.1f}/B:{as_bot_cm2:.1f}",
+            "av_maj_cm2_per_m": asv_cm2_m,
+            "label": lbl,
         }
 
     # Fallback: negative M3 -> top rebar (As_top), positive M3 -> bottom rebar (As_bot)
@@ -516,7 +801,7 @@ def compute_rc_member_rebar_cm2(
         "kind": "beam",
         "as_top_cm2": as_top_cm2,
         "as_bot_cm2": as_bot_cm2,
-        "label": f"T:{as_top_cm2:.1f}/B:{as_bot_cm2:.1f}",
+        "label": f"T:{round(as_top_cm2)}/B:{round(as_bot_cm2)}",
     }
 
 

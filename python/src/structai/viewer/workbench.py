@@ -43,7 +43,7 @@ class _CompactDoubleSpinBox(QDoubleSpinBox):
         super().__init__(parent)
         self.setMinimumWidth(0)
         sp = self.sizePolicy()
-        sp.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+        sp.setHorizontalPolicy(QSizePolicy.Policy.Expanding)
         self.setSizePolicy(sp)
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
@@ -58,7 +58,7 @@ class _CompactSpinBox(QSpinBox):
         super().__init__(parent)
         self.setMinimumWidth(0)
         sp = self.sizePolicy()
-        sp.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+        sp.setHorizontalPolicy(QSizePolicy.Policy.Expanding)
         self.setSizePolicy(sp)
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
@@ -198,13 +198,13 @@ class ManualOpsPanel(QWidget):
             combo.setMinimumContentsLength(6)
             combo.setMinimumWidth(0)
             sp = combo.sizePolicy()
-            sp.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+            sp.setHorizontalPolicy(QSizePolicy.Policy.Expanding)
             combo.setSizePolicy(sp)
         for cls in (QDoubleSpinBox, QSpinBox, QLineEdit):
             for widget in page.findChildren(cls):
                 widget.setMinimumWidth(0)
                 sp = widget.sizePolicy()
-                sp.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+                sp.setHorizontalPolicy(QSizePolicy.Policy.Expanding)
                 widget.setSizePolicy(sp)
         for btn in page.findChildren(QPushButton):
             if btn.objectName() != "sectionHeaderBtn":
@@ -215,7 +215,7 @@ class ManualOpsPanel(QWidget):
                     btn.setSizePolicy(sp)
             btn.updateGeometry()
         for form in page.findChildren(QFormLayout):
-            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
 
     # ------------------------------------------------------------------
     # Tab 1: Manual Edit (Accordion Sections + Sticky Action Bar)
@@ -644,7 +644,7 @@ class ManualOpsPanel(QWidget):
             ("z_min", "Z 下限 (%)", 0),
             ("z_max", "Z 上限 (%)", 100),
         ):
-            sp = QSpinBox(clip_acc)
+            sp = _CompactSpinBox(clip_acc)
             sp.setRange(0, 100)
             sp.setValue(default_val)
             sp.setSingleStep(5)

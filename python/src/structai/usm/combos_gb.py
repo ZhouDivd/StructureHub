@@ -100,7 +100,8 @@ def generate_gb50009_combos(
                 )
             )
 
-    # Seismic combinations (GB 50011 §5.4.1 / GB 55002: gamma_G = 1.3, psi_E = 0.5 on live -> 0.65L, gamma_Eh = 1.4, psi_w = 0.2 on wind -> 0.3W)
+    # Seismic combinations (GB 50011 §5.4.1 / GB 55002:
+    # gamma_G = 1.3, psi_E = 0.5 on live -> 0.65L, gamma_Eh = 1.4, psi_w = 0.2 on wind -> 0.3W)
     seis_entries: list[tuple[str, str]] = []
     if seismic_x_id:
         seis_entries.append(("EQX", seismic_x_id))

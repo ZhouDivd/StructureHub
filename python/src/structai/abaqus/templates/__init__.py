@@ -422,6 +422,9 @@ def build_abaqus_script(
 from structai.abaqus.templates.beam_column_box import (  # noqa: E402
     generate_abaqus_script as generate_beam_column_box_script,
 )
+from structai.abaqus.templates.concrete_solid import (  # noqa: E402
+    generate_abaqus_script as generate_concrete_solid_script,
+)
 from structai.abaqus.templates.tubular_ch_brace import (  # noqa: E402
     generate_abaqus_script as generate_tubular_ch_brace_script,
 )
@@ -433,6 +436,7 @@ _TEMPLATE_REGISTRY: dict[JointType, TemplateGenerator] = {
     JointType.WELDED_HOLLOW_SPHERE: generate_welded_hollow_sphere_script,
     JointType.TUBULAR_CH_BRACE: generate_tubular_ch_brace_script,
     JointType.BEAM_COLUMN_BOX: generate_beam_column_box_script,
+    JointType.CONCRETE_SOLID: generate_concrete_solid_script,
 }
 
 

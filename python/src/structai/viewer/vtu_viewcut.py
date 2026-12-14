@@ -12,8 +12,8 @@ import pyvista as pv
 from structai.viewer.legend import build_continuous_spec
 from structai.viewer.state import is_light_background, resolve_background_color
 from structai.viewer.submodel import (
-    ABAQUS_RAINBOW_CMAP,
     _SUBMODEL_LEGEND_LABELS,
+    ABAQUS_RAINBOW_CMAP,
     _warp_submodel,
     clip_submodel_mesh,
     load_vtu_mesh,

@@ -495,3 +495,49 @@ def test_import_ydb_resolves_9999_slab_thickness_and_loads_from_stdflr(tmp_path:
     live_load = next(al for al in model.loads.area if al.area_id == slab.id and al.pattern == "LIVE")
     assert dead_load.value == pytest.approx(2.5)
     assert live_load.value == pytest.approx(4.0)
+
+
+def test_import_ydb_support_property_only_restrains_base_not_first_floor_slab(tmp_path: Path) -> None:
+    """Explicit YJK tblProperty support=1 must restrain column bottoms, never slab tops."""
+    from structai.viewer.state import DisplayOptions
+
+    assert DisplayOptions().show_supports is False
+
+    model_ydb, _ = _build_synthetic_dtl_project(tmp_path)
+    cm = sqlite3.connect(str(model_ydb))
+    cm.execute("UPDATE tblFloor SET LevelB=-2650.0, Height=2600.0 WHERE No_=1")
+    cm.execute("UPDATE tblFloor SET LevelB=-50.0, Height=4000.0 WHERE No_=2")
+    for jt_id in (1, 2, 3, 4):
+        cm.execute("INSERT INTO tblProperty VALUES (?, 'support', 3, '1')", (jt_id,))
+    cm.commit()
+    cm.close()
+
+    model, _report = import_yjk_project_to_usm(model_ydb)
+    restrained = [n for n in model.nodes if any(n.restraint)]
+    assert len(restrained) == 4
+    assert all(n.xyz[2] == pytest.approx(-2.65) for n in restrained)
+    assert not any(abs(n.xyz[2] - (-0.05)) < 1e-3 for n in restrained)
+
+
+def test_import_ydb_kind26_steel_h_sections_keep_i_section_shape(tmp_path: Path) -> None:
+    """YJK Kind=26 steel library & explicit H-sections must import as i_section, never rect."""
+    model_ydb, _ = _build_synthetic_dtl_project(tmp_path)
+    cm = sqlite3.connect(str(model_ydb))
+    cm.execute(
+        "INSERT INTO tblBeamSect VALUES "
+        "(601, 2, 'HN1000X300', 5, 26, '26,39,-1,1000,0,300,36,19,0,5,5,601,', 0.0, 0.0)"
+    )
+    cm.execute(
+        "INSERT INTO tblBeamSect VALUES "
+        "(602, 3, 'HN630X200', 5, 26, '26,33,1,20,0,20,3,3,0,5,5,602,', 0.0, 0.0)"
+    )
+    cm.commit()
+    cm.close()
+
+    model, _report = import_yjk_project_to_usm(model_ydb)
+    sec_map = {s.id: s for s in model.sections}
+    assert sec_map["HN1000X300"].shape == "i_section"
+    assert sec_map["HN1000X300"].dims == pytest.approx({"h": 1.0, "bf": 0.3, "tw": 0.019, "tf": 0.036})
+    assert sec_map["HN630X200"].shape == "i_section"
+    assert sec_map["HN630X200"].dims["h"] == pytest.approx(0.63)
+    assert sec_map["HN630X200"].dims["bf"] == pytest.approx(0.20)

@@ -137,7 +137,10 @@ class LayoutActionsMixin:
             return
         settings = QSettings("StructAI", "VTKWorkbench")
         settings.setValue("layout_v2/geometry", self.saveGeometry())
-        settings.setValue("layout_v2/workspace", getattr(self, "_active_workspace", WorkspacePreset.ANALYSIS).value)
+        settings.setValue(
+            "layout_v2/workspace",
+            getattr(self, "_active_workspace", WorkspacePreset.ANALYSIS).value,
+        )
         if hasattr(self, "activity_rail"):
             settings.setValue("layout_v2/rail_page", self.activity_rail.active_page())
             settings.setValue("layout_v2/drawer_open", self.activity_rail.is_drawer_open())

@@ -315,7 +315,10 @@ def build_loads_glyphs(
 
     max_mag = max(float(np.max(mags)), 1e-9)
     safe_span = max(float(span), 1e-3)
-    lengths = (0.04 + 0.03 * (mags / max_mag)) * safe_span
+    # Cap arrow length so large-span buildings (e.g. 150-200 m factories) do not
+    # get buried under multi-story load arrows taller than the structure itself.
+    max_arrow_len = float(min(1.25, max(0.45, 0.03 * safe_span)))
+    lengths = max_arrow_len * (0.45 + 0.55 * (mags / max_mag))
 
     ref = np.where(
         np.abs(u[:, 0:1]) < 0.9,
@@ -327,10 +330,10 @@ def build_loads_glyphs(
     w = np.cross(u, v)
     w /= np.maximum(np.linalg.norm(w, axis=1, keepdims=True), 1e-12)
 
-    r_shaft = 0.045 * lengths[:, None]
-    r_head = 0.13 * lengths[:, None]
+    r_shaft = 0.035 * lengths[:, None]
+    r_head = 0.10 * lengths[:, None]
     tail = tgt - lengths[:, None] * u
-    neck = tgt - 0.28 * lengths[:, None] * u
+    neck = tgt - 0.25 * lengths[:, None] * u
 
     dv_s = r_shaft * v
     dw_s = r_shaft * w
@@ -429,6 +432,46 @@ def build_local_axes_glyphs(
     return mesh
 
 
+def _thin_label_items(
+    group: list[tuple[np.ndarray, str]],
+    limit: int,
+) -> list[tuple[np.ndarray, str]]:
+    """Select up to *limit* spatially distributed load labels to avoid dense overlap."""
+    if len(group) <= limit:
+        return list(group)
+    if limit <= 0:
+        return []
+    coords = np.asarray([item[0] for item in group], dtype=np.float64)
+    mins = coords.min(axis=0)
+    span = np.maximum(coords.max(axis=0) - mins, 1e-3)
+    # Partition bounding box into coarse cells (~sqrt(limit) per horizontal axis)
+    bins = max(2, int(np.ceil(np.sqrt(float(limit)))))
+    cell_size = np.maximum(span / float(bins), 1.0)
+    seen_cells: set[tuple[int, int, int]] = set()
+    picked: list[tuple[np.ndarray, str]] = []
+    picked_idx: set[int] = set()
+    for idx, pt in enumerate(coords):
+        key = (
+            int((pt[0] - mins[0]) // cell_size[0]),
+            int((pt[1] - mins[1]) // cell_size[1]),
+            int((pt[2] - mins[2]) // cell_size[2]),
+        )
+        if key not in seen_cells:
+            seen_cells.add(key)
+            picked.append(group[idx])
+            picked_idx.add(idx)
+            if len(picked) >= limit:
+                return picked
+    # Fill any remaining budget evenly from unselected items
+    rest_indices = [i for i in range(len(group)) if i not in picked_idx]
+    need = limit - len(picked)
+    if rest_indices and need > 0:
+        pick = np.linspace(0, len(rest_indices) - 1, min(need, len(rest_indices)), dtype=int)
+        for p in pick:
+            picked.append(group[rest_indices[int(p)]])
+    return picked
+
+
 def build_load_labels(
     model: UsmModel,
     *,
@@ -436,7 +479,7 @@ def build_load_labels(
     visible_area_ids: set[str] | None = None,
     visible_node_ids: set[str] | None = None,
     active_pattern: str | None = None,
-    max_labels: int = 240,
+    max_labels: int = 80,
 ) -> tuple[np.ndarray, list[str]]:
     """Aggregate visible area, line, and point load annotations with pattern tags."""
     if max_labels <= 0:
@@ -552,13 +595,9 @@ def build_load_labels(
     for group in (area_items, line_items, point_items):
         if remaining <= 0:
             break
-        if len(group) <= remaining:
-            selected.extend(group)
-            remaining -= len(group)
-        else:
-            pick = np.linspace(0, len(group) - 1, remaining, dtype=int)
-            selected.extend(group[i] for i in pick)
-            remaining = 0
+        chosen = _thin_label_items(group, remaining)
+        selected.extend(chosen)
+        remaining -= len(chosen)
 
     if not selected:
         return np.empty((0, 3), dtype=np.float64), []

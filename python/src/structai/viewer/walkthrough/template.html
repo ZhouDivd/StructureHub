@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StructAI 建筑结构三维交互漫游</title>
+  <style id="hud-css">/*__INLINE_HUD_CSS__*/</style>
+</head>
+<body>
+  <div id="viewport-root">
+    <canvas id="webgl-canvas"></canvas>
+
+    <!-- Loading Overlay -->
+    <div id="loading-overlay" class="overlay-backdrop">
+      <div class="loading-card glass-panel">
+        <div class="spinner"></div>
+        <div class="loading-title">正在加载三维结构模型</div>
+        <div id="loading-subtitle" class="loading-subtitle">解析 glTF 几何与空间碰撞体...</div>
+      </div>
+    </div>
+
+    <!-- Start Splash Overlay -->
+    <div id="start-splash" class="overlay-backdrop hidden">
+      <div class="splash-card glass-panel">
+        <div class="splash-brand">STRUCTAI · 3D WALKTHROUGH</div>
+        <h1 id="splash-project-title" class="splash-title">建筑结构漫游</h1>
+        <p id="splash-meta" class="splash-meta">正在准备楼层与构件数据...</p>
+
+        <div class="splash-controls-grid">
+          <div class="ctrl-chip"><kbd>W A S D</kbd><span>前后左右移动</span></div>
+          <div class="ctrl-chip"><kbd>鼠标 / 拖拽</kbd><span>环顾视角</span></div>
+          <div class="ctrl-chip"><kbd>Shift</kbd><span>加速奔跑</span></div>
+          <div class="ctrl-chip"><kbd>Space / C</kbd><span>跳跃上升 / 下降</span></div>
+          <div class="ctrl-chip"><kbd>F</kbd><span>贴地行走 / 自由飞行</span></div>
+          <div class="ctrl-chip"><kbd>V</kbd><span>第一 / 第三人称</span></div>
+          <div class="ctrl-chip"><kbd>滚轮</kbd><span>调节移动速度</span></div>
+          <div class="ctrl-chip"><kbd>1 / 2 / 3</kbd><span>PBR / 热力图 / 透视</span></div>
+          <div class="ctrl-chip"><kbd>B</kbd><span>切换建筑表皮</span></div>
+          <div class="ctrl-chip"><kbd>E / G</kbd><span>构件详情 / 隐患巡检</span></div>
+          <div class="ctrl-chip"><kbd>Esc</kbd><span>释放鼠标 / 关闭卡片</span></div>
+        </div>
+
+        <button id="btn-enter-walkthrough" class="btn-primary-hero" type="button">
+          点击进入建筑内部漫游
+        </button>
+        <div class="splash-footnote">支持鼠标锁定第一人称视角，或按住左键拖拽平滑旋转</div>
+      </div>
+    </div>
+
+    <!-- HUD Layer -->
+    <div id="hud-layer" class="hud-layer">
+      <!-- Center Crosshair -->
+      <div id="crosshair" class="crosshair" aria-hidden="true">
+        <span class="ch-bracket ch-tl"></span>
+        <span class="ch-bracket ch-tr"></span>
+        <span class="ch-bracket ch-bl"></span>
+        <span class="ch-bracket ch-br"></span>
+        <span class="ch-dot"></span>
+      </div>
+
+      <!-- Top-Left Title, Telemetry & Mode Switcher -->
+      <header id="hud-top-left" class="glass-panel hud-panel">
+        <div class="title-row">
+          <span class="brand-dot"></span>
+          <span id="project-title" class="project-title">StructAI 结构模型</span>
+          <span id="current-story-badge" class="story-pill">--</span>
+        </div>
+
+        <div class="telemetry-row">
+          <div class="metric-pill" title="实时帧率">
+            <span class="metric-label">FPS</span>
+            <span id="hud-fps" class="metric-value">--</span>
+          </div>
+          <button id="btn-toggle-fly" class="metric-pill interactive-pill" type="button" title="按 F 切换步行/飞行模式">
+            <span class="metric-label">模式</span>
+            <span id="hud-move-mode" class="metric-value accent-cyan">贴地行走</span>
+          </button>
+          <button id="btn-toggle-view" class="metric-pill interactive-pill" type="button" title="按 V 切换第一 / 第三人称视角">
+            <span class="metric-label">视角</span>
+            <span id="hud-camera-mode" class="metric-value accent-pink">第三人称</span>
+          </button>
+          <div class="metric-pill speed-pill" title="滚动鼠标滚轮调节移动速度">
+            <span class="metric-label">速度</span>
+            <button id="btn-speed-down" class="mini-step-btn" type="button" aria-label="减速">-</button>
+            <span id="hud-speed" class="metric-value">6.0 m/s</span>
+            <button id="btn-speed-up" class="mini-step-btn" type="button" aria-label="加速">+</button>
+          </div>
+        </div>
+
+        <div class="mode-toolbar">
+          <button class="mode-btn active" data-view-mode="pbr" type="button">
+            <span class="key-badge">1</span>真实 PBR
+          </button>
+          <button class="mode-btn" data-view-mode="heatmap" id="btn-mode-heatmap" type="button">
+            <span class="key-badge">2</span>应力比热力图
+          </button>
+          <button class="mode-btn" data-view-mode="xray" type="button">
+            <span class="key-badge">3</span>透视线框
+          </button>
+          <button class="mode-btn mode-btn-game" id="btn-toggle-inspection" type="button">
+            <span class="key-badge">G</span>隐患巡检
+          </button>
+          <button class="mode-btn mode-btn-scene hidden" id="btn-toggle-scene-assets" type="button" title="按 B 切换建筑场景显示：实景 / 半透 X 光 / 隐藏">
+            <span class="key-badge">B</span><span id="scene-assets-btn-label">建筑场景</span><span id="scene-assets-state-tag" class="scene-state-tag">实景</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Left Floor Elevator Panel -->
+      <aside id="hud-elevator" class="glass-panel hud-panel">
+        <div class="panel-header">
+          <span class="panel-title">楼层电梯</span>
+          <span id="elevator-count" class="panel-sub">0 层</span>
+        </div>
+        <div id="elevator-list" class="elevator-list"></div>
+      </aside>
+
+      <!-- Top-Right 2D Minimap Panel -->
+      <aside id="hud-minimap" class="glass-panel hud-panel">
+        <div class="panel-header">
+          <span class="panel-title">平面雷达</span>
+          <span id="minimap-story-label" class="panel-sub">--</span>
+        </div>
+        <div class="minimap-wrap">
+          <canvas id="minimap-canvas" width="200" height="200"></canvas>
+          <div class="minimap-north" aria-hidden="true">N</div>
+          <div id="minimap-tooltip" class="minimap-tooltip hidden">点击瞬移至此</div>
+        </div>
+        <div class="minimap-footer">
+          <span id="hud-coords" class="coords-text">X 0.0 · Y 0.0 · Z 0.0 m</span>
+          <span class="minimap-hint">点击瞬移</span>
+        </div>
+      </aside>
+
+      <!-- Right-Side Inspection Mini-Game Panel -->
+      <aside id="hud-inspection" class="glass-panel hud-panel hidden">
+        <div class="panel-header">
+          <span class="panel-title">隐患巡检任务</span>
+          <span id="inspection-progress-text" class="progress-badge">已巡检 0 / 0</span>
+        </div>
+        <div class="progress-track">
+          <div id="inspection-progress-bar" class="progress-fill" style="width: 0%;"></div>
+        </div>
+        <div id="inspection-list" class="inspection-list"></div>
+        <div class="inspection-actions">
+          <button id="btn-scan-target" class="btn-action-amber" type="button" disabled>
+            扫描确认 (E)
+          </button>
+          <button id="btn-export-report" class="btn-action-subtle" type="button">
+            导出清单 (.txt)
+          </button>
+        </div>
+      </aside>
+
+      <!-- Bottom-Center Inspector Badge, Detail Card & Controls Legend -->
+      <div id="hud-bottom" class="hud-bottom">
+        <!-- Beacon Scan Prompt -->
+        <div id="beacon-prompt" class="beacon-prompt glass-panel hidden">
+          <span class="beacon-pulse-dot"></span>
+          <span id="beacon-prompt-text">已锁定巡检目标 — 按 [E] 扫描确认</span>
+        </div>
+
+        <!-- Hover Inspect Badge -->
+        <div id="inspect-badge" class="inspect-badge glass-panel hidden">
+          <span id="inspect-badge-tag" class="entity-tag">构件</span>
+          <span id="inspect-badge-text" class="inspect-badge-text">--</span>
+          <span id="inspect-badge-hint" class="inspect-badge-hint">[E] / 右键 固定详情</span>
+        </div>
+
+        <!-- Pinned Detailed Inspection Card -->
+        <div id="inspect-detail-card" class="inspect-detail-card glass-panel hidden">
+          <div class="detail-header">
+            <div>
+              <span id="detail-role-pill" class="entity-tag">COLUMN</span>
+              <span id="detail-id" class="detail-id">--</span>
+            </div>
+            <button id="btn-close-detail" class="icon-close-btn" type="button" aria-label="关闭">&times;</button>
+          </div>
+          <div id="detail-grid" class="detail-grid"></div>
+          <div id="detail-dc-wrap" class="detail-dc-wrap hidden">
+            <div class="detail-dc-header">
+              <span>应力比 D/C</span>
+              <span id="detail-dc-val" class="detail-dc-val">0.00</span>
+            </div>
+            <div class="detail-dc-bar-bg">
+              <div id="detail-dc-bar-fill" class="detail-dc-bar-fill"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Compact Controls Legend -->
+        <div class="controls-legend glass-panel">
+          <span><kbd>WASD</kbd> 移动</span>
+          <span><kbd>Shift</kbd> 加速</span>
+          <span><kbd>Space</kbd> 跳/升</span>
+          <span><kbd>C</kbd> 下降</span>
+          <span><kbd>F</kbd> 步行/飞行</span>
+          <span><kbd>V</kbd> 视角切换</span>
+          <span><kbd>滚轮</kbd> 调速</span>
+          <span><kbd>1-3</kbd> 模式</span>
+          <span><kbd>B</kbd> 建筑表皮</span>
+          <span><kbd>E</kbd> 详情/扫描</span>
+          <span><kbd>G</kbd> 巡检</span>
+          <span><kbd>Esc</kbd> 释放鼠标</span>
+        </div>
+      </div>
+
+      <!-- Toast Container -->
+      <div id="toast-container" class="toast-container"></div>
+    </div>
+
+    <!-- Inspection Complete Modal -->
+    <div id="inspection-complete-modal" class="overlay-backdrop hidden">
+      <div class="modal-card glass-panel">
+        <div class="modal-badge">INSPECTION COMPLETE</div>
+        <h2 class="modal-title">隐患巡检全部完成</h2>
+        <p id="modal-summary-text" class="modal-summary">已完成所有重点结构构件的现场核查。</p>
+        <div id="modal-target-list" class="modal-target-list"></div>
+        <div class="modal-actions">
+          <button id="btn-modal-export" class="btn-primary-hero btn-compact" type="button">
+            导出巡检清单 (.txt)
+          </button>
+          <button id="btn-modal-close" class="btn-secondary-glass" type="button">
+            继续建筑漫游
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>window.__STRUCTAI_WALKTHROUGH_CONFIG__ = __WALKTHROUGH_CONFIG_JSON__;</script>
+  <script>/*__INLINE_THREE_JS__*/</script>
+  <script>/*__INLINE_GLTF_LOADER_JS__*/</script>
+  <script>/*__INLINE_ENGINE_JS__*/</script>
+</body>
+</html>

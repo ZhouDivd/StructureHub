@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from structai.usm import Material, Member, Section, UsmModel
+from structai.usm import Material, Section, UsmModel
 from structai.viewer.diagrams import _resolve_section, _section_depths, compute_rc_member_rebar_cm2
 
 
@@ -396,21 +396,25 @@ def compute_column_pmm_surface(
         surf_m3[i] = m3_row
 
     # 2D P-M3 loop (theta=0 and theta=pi) and 2D P-M2 loop (theta=pi/2 and 3*pi/2)
-    p0, _, m3_pos = _sweep_meridian(
-        0.0, is_concrete=is_concrete, cy=cy, cz=cz, ca=ca, sy=sy, sz=sz, sa=sa, fc_kpa=fc_kpa, fy_kpa=fy_kpa, n_levels=n_levels
+    meridian_kw = dict(
+        is_concrete=is_concrete,
+        cy=cy,
+        cz=cz,
+        ca=ca,
+        sy=sy,
+        sz=sz,
+        sa=sa,
+        fc_kpa=fc_kpa,
+        fy_kpa=fy_kpa,
+        n_levels=n_levels,
     )
-    ppi, _, m3_neg = _sweep_meridian(
-        math.pi, is_concrete=is_concrete, cy=cy, cz=cz, ca=ca, sy=sy, sz=sz, sa=sa, fc_kpa=fc_kpa, fy_kpa=fy_kpa, n_levels=n_levels
-    )
+    p0, _, m3_pos = _sweep_meridian(0.0, **meridian_kw)
+    ppi, _, m3_neg = _sweep_meridian(math.pi, **meridian_kw)
     pm3_m = np.concatenate([m3_pos, m3_neg[::-1], [m3_pos[0]]])
     pm3_p = np.concatenate([p0, ppi[::-1], [p0[0]]])
 
-    p90, m2_pos, _ = _sweep_meridian(
-        0.5 * math.pi, is_concrete=is_concrete, cy=cy, cz=cz, ca=ca, sy=sy, sz=sz, sa=sa, fc_kpa=fc_kpa, fy_kpa=fy_kpa, n_levels=n_levels
-    )
-    p270, m2_neg, _ = _sweep_meridian(
-        1.5 * math.pi, is_concrete=is_concrete, cy=cy, cz=cz, ca=ca, sy=sy, sz=sz, sa=sa, fc_kpa=fc_kpa, fy_kpa=fy_kpa, n_levels=n_levels
-    )
+    p90, m2_pos, _ = _sweep_meridian(0.5 * math.pi, **meridian_kw)
+    p270, m2_neg, _ = _sweep_meridian(1.5 * math.pi, **meridian_kw)
     pm2_m = np.concatenate([m2_pos, m2_neg[::-1], [m2_pos[0]]])
     pm2_p = np.concatenate([p90, p270[::-1], [p90[0]]])
 

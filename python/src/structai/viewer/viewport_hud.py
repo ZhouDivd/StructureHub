@@ -323,6 +323,7 @@ class ViewportHudBar(QFrame):
             ("仅柱", "column"),
             ("仅板/墙", "area"),
             ("仅节点", "node"),
+            ("仅场景体块", "scene_asset"),
         ):
             self.pick_mask_combo.addItem(mask_label, mask_val)
         self.pick_mask_combo.setToolTip("拾取/框选过滤掩码")

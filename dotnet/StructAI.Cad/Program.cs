@@ -13,6 +13,12 @@ public static class Program
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
+    private static readonly JsonSerializerOptions CompactJsonOptions = new()
+    {
+        WriteIndented = false,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
     public static int Main(string[] args)
     {
         var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
@@ -32,6 +38,7 @@ public static class Program
             {
                 "inspect" => HandleInspect(subArgs),
                 "convert" => HandleConvert(subArgs),
+                "extract-3dm" => HandleExtract3dm(subArgs),
                 _ => HandleUnknown(args[0]),
             };
         }
@@ -193,6 +200,62 @@ public static class Program
         return 0;
     }
 
+    private static int HandleExtract3dm(string[] args)
+    {
+        string? inputPath = null;
+        string? outputGlbPath = null;
+        string? reportJsonPath = null;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--in" when i + 1 < args.Length:
+                    inputPath = args[++i];
+                    break;
+                case "--out" when i + 1 < args.Length:
+                    outputGlbPath = args[++i];
+                    break;
+                case "--json" when i + 1 < args.Length:
+                    reportJsonPath = args[++i];
+                    break;
+                case "-h" or "--help":
+                    Console.WriteLine("Usage: structai-cad extract-3dm --in <input.3dm> --out <output.glb> [--json <report.json>]");
+                    return 0;
+                default:
+                    if (!args[i].StartsWith("--", StringComparison.Ordinal) && string.IsNullOrWhiteSpace(inputPath))
+                    {
+                        inputPath = args[i];
+                        break;
+                    }
+                    throw new ArgumentException($"Unknown argument '{args[i]}'.");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(inputPath) || string.IsNullOrWhiteSpace(outputGlbPath))
+        {
+            Console.Error.WriteLine("Usage: structai-cad extract-3dm --in <input.3dm> --out <output.glb> [--json <report.json>]");
+            return 2;
+        }
+
+        SceneExtractReport report = Rhino3dmSceneExtractor.ExtractToGlb(inputPath, outputGlbPath);
+        string compactJson = JsonSerializer.Serialize(report, CompactJsonOptions);
+
+        if (!string.IsNullOrWhiteSpace(reportJsonPath))
+        {
+            string? dir = Path.GetDirectoryName(Path.GetFullPath(reportJsonPath));
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+            string prettyJson = JsonSerializer.Serialize(report, JsonOptions);
+            File.WriteAllText(reportJsonPath, prettyJson, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        }
+
+        Console.WriteLine(compactJson);
+        return report.Ok ? 0 : 2;
+    }
+
     private static void PrintUsage(TextWriter? writer = null)
     {
         writer ??= Console.Out;
@@ -200,5 +263,6 @@ public static class Program
         writer.WriteLine("Commands:");
         writer.WriteLine("  inspect <input.dwg|dxf> [--unit auto|mm|m] [--include-hidden] [--out <summary.json>] [--json]");
         writer.WriteLine("  convert <input.dwg|dxf> [--out-3dm <out.3dm>] [--out-usm <out.json>] [--map <mapping.json>] [--unit auto|mm|m] [--elevation <m>] [--story-height <m>] [--split-intersections] [--json]");
+        writer.WriteLine("  extract-3dm --in <input.3dm> --out <output.glb> [--json <report.json>]");
     }
 }

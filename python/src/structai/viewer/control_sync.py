@@ -640,6 +640,19 @@ class ControlSyncMixin:
             self.results_table_panel.populate(self._model, self._options.case_name)
         if hasattr(self, "layout2d_panel"):
             self.layout2d_panel.sync_from_model(self._model, self.edit_session, fit_view=False)
+        if hasattr(self, "scene_assets_panel") and self.scene_assets_panel is not None:
+            self.scene_assets_panel.sync_from_model(self._model)
+        if hasattr(self, "walkthrough_widget") and self.walkthrough_widget is not None:
+            base_dir = (
+                self._scene_assets_base_dir()
+                if hasattr(self, "_scene_assets_base_dir")
+                else None
+            )
+            self.walkthrough_widget.set_model(
+                self._model,
+                case_name=self._options.case_name,
+                base_dir=base_dir,
+            )
         self._sync_filter_widgets()
         self._sync_controls_from_options()
         self._update_window_title()

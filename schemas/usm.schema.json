@@ -436,6 +436,54 @@
         "run_concrete_design": { "type": "boolean", "default": false },
         "concrete_design_code": { "type": "string", "default": "" }
       }
+    },
+    "scene_assets": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "asset_path"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string" },
+          "source_format": {
+            "type": "string",
+            "enum": ["3dm", "rhino_live", "glb", "gltf", "obj", "stl", "other"],
+            "default": "glb"
+          },
+          "asset_path": { "type": "string" },
+          "category": {
+            "type": "string",
+            "enum": ["facade", "curtain_wall", "interior", "terrain", "stairs", "prop", "custom"],
+            "default": "facade"
+          },
+          "offset_xyz": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 3,
+            "maxItems": 3,
+            "default": [0.0, 0.0, 0.0]
+          },
+          "rotation_z_deg": { "type": "number", "default": 0.0 },
+          "scale": { "type": "number", "exclusiveMinimum": 0, "default": 1.0 },
+          "opacity": { "type": "number", "minimum": 0.05, "maximum": 1.0, "default": 1.0 },
+          "visible": { "type": "boolean", "default": true },
+          "collision": {
+            "type": "string",
+            "enum": ["none", "solid", "floor"],
+            "default": "none"
+          },
+          "triangle_count": { "type": "integer", "minimum": 0, "default": 0 },
+          "bounds_m": {
+            "type": ["array", "null"],
+            "items": { "type": "number" },
+            "minItems": 6,
+            "maxItems": 6,
+            "default": null
+          }
+        }
+      }
     }
   },
   "$defs": {

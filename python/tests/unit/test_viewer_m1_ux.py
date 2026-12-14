@@ -215,3 +215,72 @@ def test_ydb_drag_and_drop_and_recent_file(tmp_path: Path) -> None:
         assert win._model is not None and len(win._model.members) == 1
     finally:
         win.close()
+
+
+def test_clip_and_load_form_widgets_have_nonzero_width_and_work() -> None:
+    """All QFormLayout fields in ManualOpsPanel must stay non-zero width and drive clip/load actions."""
+    from structai.viewer.workbench import _CollapsibleSection
+
+    qapp = _ensure_qapp()
+    model = _make_loaded_frame_model()
+    win = StructAIViewerWindow(model=model, headless_test=True)
+    try:
+        win.resize(1280, 820)
+        win.show()
+        qapp.processEvents()
+
+        wp = win.workbench_panel
+        for sec in wp.edit_page.findChildren(_CollapsibleSection):
+            sec.set_expanded(True)
+        for sec in wp.clip_vtu_page.findChildren(_CollapsibleSection):
+            sec.set_expanded(True)
+        qapp.processEvents()
+
+        win._open_rail_page("edit", drawer_open=True)
+        qapp.processEvents()
+        for w in (
+            wp.edit_role_combo,
+            wp.edit_cardinal_combo,
+            wp.edit_beta_spin,
+            wp.load_kind_combo,
+            wp.load_scope_combo,
+            wp.load_pattern_combo,
+            wp.fx_spin,
+            wp.fy_spin,
+            wp.fz_spin,
+        ):
+            assert w.width() > 60 and w.height() >= 20
+
+        win._open_rail_page("vtu", drawer_open=True)
+        qapp.processEvents()
+        for w in (
+            wp.vtu_scalar_combo,
+            wp.vtu_cut_axis_combo,
+            wp.clip_spins["x_min"],
+            wp.clip_spins["x_max"],
+            wp.clip_spins["z_max"],
+            wp.line_width_spin,
+            wp.label_font_family_combo,
+        ):
+            assert w.width() > 60 and w.height() >= 20
+
+        # Test 3D clipping box reduces rendered member set
+        wp.clip_spins["x_max"].setValue(40)
+        wp.clip_enable_check.setChecked(True)
+        qapp.processEvents()
+        assert win._filter.clip_box is not None
+        assert win._scene is not None
+        assert len(win._scene.member_ids_rendered) < len(model.members)
+
+        # Test load assignment through UI controls
+        before_line_count = len(win._model.loads.line)
+        kind_idx = wp.load_kind_combo.findData("line")
+        scope_idx = wp.load_scope_combo.findData("all_model")
+        wp.load_kind_combo.setCurrentIndex(kind_idx)
+        wp.load_scope_combo.setCurrentIndex(scope_idx)
+        wp.line_load_spin.setValue(12.5)
+        win._on_apply_load_clicked()
+        assert len(win._model.loads.line) > before_line_count
+        assert win._options.show_loads is True
+    finally:
+        win.close()

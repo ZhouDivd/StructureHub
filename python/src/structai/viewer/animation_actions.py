@@ -59,7 +59,11 @@ class AnimationActionsMixin:
             self.anim_play_btn.setIcon(
                 self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPause)
             )
-        speed = float(self.anim_speed_combo.currentData() or 1.0) if hasattr(self, "anim_speed_combo") else 1.0
+        speed = (
+            float(self.anim_speed_combo.currentData() or 1.0)
+            if hasattr(self, "anim_speed_combo")
+            else 1.0
+        )
         interval = max(20, int(round(80.0 / max(speed, 0.25))))
         self._anim_timer.start(interval)
 

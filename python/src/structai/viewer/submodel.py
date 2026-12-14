@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 import pyvista as pv
+from matplotlib.colors import ListedColormap
 from PIL import Image, ImageDraw, ImageFont
 
 from structai.abaqus.handoff import JointHandoffSpec
@@ -28,8 +29,6 @@ from structai.viewer.state import (
     model_characteristic_span,
     resolve_background_color,
 )
-
-from matplotlib.colors import ListedColormap
 
 # Authentic Abaqus CAE 12-band discrete Rainbow spectrum (blue -> cyan -> green -> yellow -> orange -> red).
 ABAQUS_RAINBOW_HEX: tuple[str, ...] = (

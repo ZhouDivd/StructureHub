@@ -510,6 +510,48 @@ public sealed class UsmResults
     public Dictionary<string, ConcreteDesignResult> ConcreteDesign { get; set; } = new();
 }
 
+public sealed class UsmSceneAsset
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("source_format")]
+    public string SourceFormat { get; set; } = "glb";
+
+    [JsonPropertyName("asset_path")]
+    public string AssetPath { get; set; } = string.Empty;
+
+    [JsonPropertyName("category")]
+    public string Category { get; set; } = "facade";
+
+    [JsonPropertyName("offset_xyz")]
+    public double[] OffsetXyz { get; set; } = new double[3];
+
+    [JsonPropertyName("rotation_z_deg")]
+    public double RotationZDeg { get; set; }
+
+    [JsonPropertyName("scale")]
+    public double Scale { get; set; } = 1.0;
+
+    [JsonPropertyName("opacity")]
+    public double Opacity { get; set; } = 1.0;
+
+    [JsonPropertyName("visible")]
+    public bool Visible { get; set; } = true;
+
+    [JsonPropertyName("collision")]
+    public string Collision { get; set; } = "none";
+
+    [JsonPropertyName("triangle_count")]
+    public int TriangleCount { get; set; }
+
+    [JsonPropertyName("bounds_m")]
+    public List<double>? BoundsM { get; set; }
+}
+
 public sealed class UsmModel
 {
     [JsonPropertyName("meta")]
@@ -544,6 +586,9 @@ public sealed class UsmModel
 
     [JsonPropertyName("results")]
     public UsmResults? Results { get; set; }
+
+    [JsonPropertyName("scene_assets")]
+    public List<UsmSceneAsset> SceneAssets { get; set; } = new();
 }
 
 public static class UsmSerializer

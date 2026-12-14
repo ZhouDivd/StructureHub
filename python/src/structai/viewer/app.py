@@ -7,8 +7,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent, QIcon
+from PySide6.QtCore import QCoreApplication, Qt, QTimer
+from PySide6.QtGui import QAction, QCloseEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -21,6 +21,13 @@ from PySide6.QtWidgets import (
 )
 
 from structai.usm import UsmModel, load_usm
+from structai.viewer.actions import (
+    EditActionsMixin,
+    ExportActionsMixin,
+    MenusDocksMixin,
+    WindowIoActionsMixin,
+    _ViewerCopilotHost,
+)
 from structai.viewer.animation_actions import AnimationActionsMixin
 from structai.viewer.control_sync import (
     ControlSyncMixin,
@@ -30,12 +37,9 @@ from structai.viewer.control_sync import (
     _safe_resolve_default_case,
     _safe_story_elevations,
 )
-from structai.viewer.edit_actions import EditActionsMixin
 from structai.viewer.editor import ModelEditSession
-from structai.viewer.export_actions import ExportActionsMixin
 from structai.viewer.ipc_actions import IpcActionsMixin
 from structai.viewer.layout_manager import LayoutActionsMixin, WorkspacePreset
-from structai.viewer.menus_docks import MenusDocksMixin
 from structai.viewer.session_store import SessionActionsMixin
 from structai.viewer.solve_actions import SolveActionsMixin
 from structai.viewer.state import (
@@ -50,8 +54,6 @@ from structai.viewer.state import (
     ViewerMode,
     VisualStyle,
     compute_model_bounds,
-    extract_grid_axes,
-    extract_story_elevations,
     is_light_background,
     resolve_background_color,
 )
@@ -69,6 +71,7 @@ LARGE_MODEL_MEMBER_THRESHOLD = 2000
 class StructAIViewerWindow(
     SessionActionsMixin,
     ViewportInteractionMixin,
+    WindowIoActionsMixin,
     MenusDocksMixin,
     ControlSyncMixin,
     StyleActionsMixin,
@@ -142,6 +145,11 @@ class StructAIViewerWindow(
         self._last_code_report: Any | None = None
         self._last_handoff_path: Path | None = None
         self._last_abaqus_result: Any | None = None
+        self._show_scene_assets_overlay: bool = True
+        self._scene_asset_actors: list[str] = []
+        self._scene_asset_bounds: dict[str, tuple[float, float, float, float, float, float]] = {}
+        self._scene_drag_mode: bool = False
+        self._scene_asset_mesh_cache: dict[tuple[str, float], tuple[Any, Any, Any]] = {}
         self._copilot_host: Any | None = None
         self._copilot_controller: Any | None = None
         self._active_workers: list[Any] = []  # legacy alias for tests / plugins
@@ -290,6 +298,14 @@ class StructAIViewerWindow(
         self.handle_pick_event(PickEvent())
         if hasattr(self, "doc_tabs"):
             self.doc_tabs.show_global_tab()
+        if hasattr(self, "scene_assets_panel") and self.scene_assets_panel is not None:
+            self.scene_assets_panel.sync_from_model(model)
+        if hasattr(self, "walkthrough_widget") and self.walkthrough_widget is not None:
+            self.walkthrough_widget.set_model(
+                model,
+                case_name=self._options.case_name,
+                base_dir=self._scene_assets_base_dir(),
+            )
         if hasattr(self, "pipeline_panel"):
             self.pipeline_panel.sync_from_model(model, vtu_name="", slice_label="", code_summary="")
 
@@ -415,6 +431,8 @@ class StructAIViewerWindow(
         if hasattr(self, "workbench_panel"):
             self.workbench_panel.exit_vtu_btn.setEnabled(False)
             self.workbench_panel.vtu_export_cuts_btn.setEnabled(False)
+            if hasattr(self, "_update_vtu_cut_label"):
+                self._update_vtu_cut_label()
 
     def _ensure_global_tab_for_global_action(self) -> None:
         doc_tabs = getattr(self, "doc_tabs", None)
@@ -440,7 +458,7 @@ class StructAIViewerWindow(
         ):
             self._options.case_name = GOVERNING_CASE_KEY
         elif (
-            target_mode != ViewerMode.UTILIZATION
+            target_mode not in (ViewerMode.UTILIZATION, ViewerMode.FORCE_DIAGRAM)
             and self._options.case_name == GOVERNING_CASE_KEY
             and self._model is not None
         ):
@@ -470,7 +488,7 @@ class StructAIViewerWindow(
             if self._model is not None and self._model.results is not None:
                 self._options.case_name = GOVERNING_CASE_KEY
         elif (
-            self._options.mode != ViewerMode.UTILIZATION
+            self._options.mode not in (ViewerMode.UTILIZATION, ViewerMode.FORCE_DIAGRAM)
             and self._options.case_name == GOVERNING_CASE_KEY
             and self._model is not None
         ):
@@ -535,9 +553,12 @@ class StructAIViewerWindow(
             if self._model is not None and len(self._model.members) >= 1000:
                 actors = getattr(getattr(self.plotter, "renderer", None), "actors", None) or {}
                 self._lod_hidden_label_actors = []
-                for name in ("value_labels-labels", "load_labels", "load_labels-labels"):
-                    act = actors.get(name)
-                    if act is not None and hasattr(act, "SetVisibility"):
+                for name, act in actors.items():
+                    if (
+                        name.startswith(("value_labels-labels", "load_labels"))
+                        and act is not None
+                        and hasattr(act, "SetVisibility")
+                    ):
                         if not hasattr(act, "GetVisibility") or act.GetVisibility():
                             act.SetVisibility(False)
                             self._lod_hidden_label_actors.append(act)
@@ -744,6 +765,7 @@ class StructAIViewerWindow(
                 except Exception:
                     pass
 
+        self._refresh_scene_assets_vtk_overlay()
         self._update_summary_card(scene)
         self._update_status_bar(scene)
         self._update_legend_overlay()
@@ -758,183 +780,6 @@ class StructAIViewerWindow(
         if getattr(self, "_copilot_controller", None) is not None:
             self._copilot_controller.get_context_snapshot()
         return scene
-
-    def keyPressEvent(self, event: Any) -> None:  # noqa: N802 - Qt naming
-        if event.key() == Qt.Key.Key_Escape:
-            self.clear_selection()
-            return
-        super().keyPressEvent(event)
-
-    def handle_pick_event(self, event: PickEvent, *, multi: bool = False) -> None:
-        """Update the Inspector dock, selection set, and status bar from a ``PickEvent``."""
-        self._last_pick = event
-        if event.object_type == "none":
-            if not multi:
-                self._selected_object = None
-                self._selected_objects = []
-                self._update_selection_badge()
-                for lbl in self.pick_labels.values():
-                    lbl.setText("-")
-                if hasattr(self, "floating_inspector"):
-                    self.floating_inspector.set_context_kind("none")
-                    self.floating_inspector.hide_card()
-                if getattr(self, "_copilot_controller", None) is not None:
-                    self._copilot_controller.get_context_snapshot()
-            return
-        key = (event.object_type, event.object_id)
-        if multi:
-            if key in self._selected_objects:
-                self._selected_objects.remove(key)
-            else:
-                self._selected_objects.append(key)
-        else:
-            self._selected_objects = [key]
-        self._selected_object = self._selected_objects[-1] if self._selected_objects else None
-        self._update_selection_badge()
-
-        if hasattr(self, "results_table_panel"):
-            mids = [oid for otype, oid in self._selected_objects if otype == "member"]
-            self.results_table_panel.select_members(mids)
-        if hasattr(self, "layout2d_panel"):
-            self.layout2d_panel.set_selected_items(self._selected_objects)
-        if event.object_type == "node" and event.object_id and hasattr(self, "workbench_panel"):
-            wp = self.workbench_panel
-            node = (
-                next((n for n in self._model.nodes if n.id == event.object_id), None)
-                if self._model is not None
-                else None
-            )
-            if node is not None:
-                wp.node_x_spin.setValue(float(node.xyz[0]))
-                wp.node_y_spin.setValue(float(node.xyz[1]))
-                wp.node_z_spin.setValue(float(node.xyz[2]))
-            if wp.pick_connect_btn.isChecked():
-                first = wp.member_i_edit.text().strip()
-                if not first:
-                    wp.member_i_edit.setText(event.object_id)
-                    self.log_message(f"连杆起点已选: {event.object_id}，请点击终点节点。")
-                elif first != event.object_id:
-                    wp.member_j_edit.setText(event.object_id)
-                    sec = wp.edit_section_combo.currentText().strip()
-                    role = str(wp.edit_role_combo.currentData() or "") or "beam"
-                    try:
-                        self.add_member_between(first, event.object_id, section_spec=sec, role=role)
-                    except Exception as exc:
-                        self.log_message(f"点选连杆失败: {exc}")
-                    wp.member_i_edit.clear()
-                    wp.member_j_edit.clear()
-
-        id_text = event.object_id or "-"
-        if event.label and event.label != event.object_id:
-            id_text = f"{id_text} ({event.label})"
-        self.pick_labels["id"].setText(id_text)
-        self.pick_labels["role"].setText(event.role or event.object_type)
-        self.pick_labels["story"].setText(event.story or event.group or "-")
-        self.pick_labels["section"].setText(event.section_id or "-")
-        self.pick_labels["material"].setText(event.material_id or "-")
-        if event.world_point is not None:
-            x, y, z = event.world_point
-            self.pick_labels["coords"].setText(f"({x:.3f}, {y:.3f}, {z:.3f}) m")
-        else:
-            self.pick_labels["coords"].setText("-")
-
-        if event.metrics:
-            lines = []
-            for k, v in event.metrics.items():
-                lines.append(f"{k}: {v:.4g}" if isinstance(v, float) else f"{k}: {v}")
-            self.pick_labels["metrics"].setText("\n".join(lines))
-        else:
-            self.pick_labels["metrics"].setText("-")
-
-        if hasattr(self, "floating_inspector"):
-            self.floating_inspector.set_context_kind(event.object_type)
-            self.floating_inspector.show_card()
-            if hasattr(self, "_reposition_overlays"):
-                self._reposition_overlays()
-
-        picking_mod = _import_optional("structai.viewer.picking")
-        if picking_mod is not None and hasattr(picking_mod, "format_pick_summary"):
-            summary = picking_mod.format_pick_summary(event)
-        else:
-            summary = f"{event.object_type}:{event.object_id} ({event.role})"
-        self.statusBar().showMessage(summary)
-
-        if self._ipc_bridge is not None:
-            ipc_mod = _import_optional("structai.viewer.ipc")
-            if ipc_mod is not None and hasattr(ipc_mod, "ViewerEvent"):
-                self._publish_ipc_event(ipc_mod.ViewerEvent(event_type="pick", payload=event.model_dump()))
-        if getattr(self, "_copilot_controller", None) is not None:
-            self._copilot_controller.get_context_snapshot()
-
-    def _extract_drop_paths(self, event: Any) -> list[Path]:
-        mime = event.mimeData() if hasattr(event, "mimeData") else None
-        if mime is None or not mime.hasUrls():
-            return []
-        paths: list[Path] = []
-        for url in mime.urls():
-            local = url.toLocalFile() if hasattr(url, "toLocalFile") else ""
-            if local:
-                p = Path(local)
-                if p.suffix.lower() in {".usm", ".json", ".dxf", ".pdf", ".vtu", ".ydb"}:
-                    paths.append(p)
-        return paths
-
-    def _load_dropped_underlay(self, path: Path) -> None:
-        if hasattr(self, "doc_tabs"):
-            self.doc_tabs.set_current_index(3)
-        widget = getattr(getattr(self, "doc_tabs", None), "layout2d_widget", None)
-        if widget is None:
-            widget = getattr(self, "layout2d_panel", None)
-        if widget is None:
-            return
-        from structai.viewer.layout2d import load_underlay
-
-        doc = load_underlay(path)
-        if hasattr(widget, "set_underlay"):
-            widget.set_underlay(doc, fit_view=True)
-        if hasattr(widget, "underlay_drawer_btn"):
-            widget.underlay_drawer_btn.setChecked(True)
-        if hasattr(widget, "prompt_label"):
-            widget.prompt_label.setText(
-                f"已加载底图 {path.name}：{doc.segment_count} 条线段, {len(doc.layers)} 个图层"
-            )
-
-    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802 - Qt naming
-        if self._extract_drop_paths(event):
-            event.acceptProposedAction()
-            return
-        event.ignore()
-
-    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802 - Qt naming
-        paths = self._extract_drop_paths(event)
-        if not paths:
-            event.ignore()
-            return
-        event.acceptProposedAction()
-        for path in paths:
-            ext = path.suffix.lower()
-            try:
-                if ext in {".usm", ".json"}:
-                    self.load_model(load_usm(path), path=path, reset_filter=True)
-                elif ext in {".dxf", ".pdf"}:
-                    self._load_dropped_underlay(path)
-                elif ext == ".vtu":
-                    scalar = (
-                        str(self.workbench_panel.vtu_scalar_combo.currentData() or "Mises_MPa")
-                        if hasattr(self, "workbench_panel")
-                        else "Mises_MPa"
-                    )
-                    self.load_vtu_file(path, scalar=scalar, reset_camera=True, switch_tab=True)
-                elif ext == ".ydb":
-                    if getattr(self, "_headless", False) or not hasattr(
-                        self, "_start_import_yjk_ydb"
-                    ):
-                        self.import_yjk_ydb(path)
-                    else:
-                        self._start_import_yjk_ydb(path)
-                    self._add_recent_file(path)
-            except Exception as exc:
-                self.log_message(f"拖放加载失败 ({path.name}): {exc}")
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Cancel background tasks, shut down timers/IPC/VTK, and never kill a live solver silently."""
@@ -993,8 +838,15 @@ class StructAIViewerWindow(
                         pass
         if hasattr(self, "multi_viewport"):
             self.multi_viewport.shutdown()
+        if hasattr(self, "walkthrough_widget") and self.walkthrough_widget is not None:
+            try:
+                self.walkthrough_widget.cleanup()
+            except Exception:
+                pass
         if hasattr(self, "doc_tabs"):
             self.doc_tabs.shutdown()
+        self._scene_asset_mesh_cache.clear()
+        self._scene_asset_actors.clear()
         try:
             from structai.viewer.copilot.rhino_bridge import close_rhino_bridge
 
@@ -1068,288 +920,6 @@ class StructAIViewerWindow(
             self.set_mode(str(chip["mode"]))
 
 
-class _ViewerCopilotHost:
-    """Narrow ``CopilotHost`` adapter delegating strictly to public ``StructAIViewerWindow`` APIs."""
-
-    def __init__(self, window: StructAIViewerWindow) -> None:
-        self._win = window
-
-    def get_model(self) -> UsmModel | None:
-        return self._win._model
-
-    def get_model_path(self) -> Path | None:
-        return self._win._model_path
-
-    def get_edit_session(self) -> ModelEditSession | None:
-        if self._win.edit_session is not None:
-            return self._win.edit_session
-        if self._win._model is not None or self.get_underlay() is not None:
-            return self._win._ensure_layout2d_edit_session()
-        return None
-
-    def get_selection(self) -> list[tuple[str, str]]:
-        return list(getattr(self._win, "_selected_objects", []))
-
-    def get_display_state(self) -> dict[str, Any]:
-        opts = self._win._options
-        comp = getattr(opts, "force_component", None)
-        return {
-            "mode": opts.mode.value,
-            "case_name": opts.case_name,
-            "component": (
-                comp.value if hasattr(comp, "value") else (str(comp) if comp is not None else "")
-            ),
-            "show_nodes": bool(opts.show_nodes),
-        }
-
-    def get_last_code_report(self) -> Any | None:
-        return getattr(self._win, "_last_code_report", None)
-
-    def set_last_code_report(self, report: Any) -> None:
-        self._win._last_code_report = report
-        if hasattr(self._win, "workbench_panel"):
-            self._win.workbench_panel.populate_code_table(report)
-        if hasattr(self._win, "pipeline_panel"):
-            self._win.pipeline_panel.set_code_status(
-                f"{report.overall_status.value} (超限 {len(report.exceedances)})"
-            )
-
-    def apply_viewport_focus(
-        self,
-        *,
-        mode: str | None = None,
-        case_name: str | None = None,
-        component: str | None = None,
-        member_ids: list[str] | None = None,
-        node_ids: list[str] | None = None,
-        isolate: bool = False,
-    ) -> None:
-        if mode:
-            self._win.set_mode(mode)
-        if case_name:
-            self._win.set_case(case_name)
-        if component:
-            self._win.set_force_component(component)
-        if member_ids is not None or node_ids is not None:
-            mids = [str(m) for m in (member_ids or []) if m]
-            nids = [str(n) for n in (node_ids or []) if n]
-            items = [("member", m) for m in mids] + [("node", n) for n in nids]
-            self._win.set_selection(items, append=False)
-            if isolate:
-                if mids:
-                    self._win._filter.member_ids = list(mids)
-                self._win.refresh_scene(reset_camera=True)
-            elif len(mids) == 1:
-                self._win.focus_object("member", mids[0])
-            elif len(nids) == 1:
-                self._win.focus_object("node", nids[0])
-            else:
-                self._win.refresh_scene(reset_camera=False)
-
-    def notify_model_edited(self, label: str, *, full_rebuild: bool = False) -> None:
-        if full_rebuild:
-            self._win.clear_selection()
-        self._win._sync_after_model_edit(label)
-        if full_rebuild:
-            self._win.refresh_scene(reset_camera=True)
-
-    def get_project_output_dir(self) -> Path:
-        return self._win.get_project_output_dir()
-
-    def trigger_abaqus_solve(
-        self,
-        *,
-        node_id: str = "",
-        case_name: str = "",
-        joint_type: str | None = None,
-        use_solid_elements: bool = False,
-        num_cpus: int = 2,
-    ) -> str:
-        if self._win._model is None:
-            raise RuntimeError("No USM model loaded.")
-        if self._win._tasks.is_busy:
-            return f"已有后台任务在运行 ({self._win._tasks.current_label})，请稍后重试。"
-        _call_with_supported_kwargs(
-            self._win._on_run_abaqus_clicked,
-            node_id=node_id,
-            case_name=case_name or None,
-            joint_type=joint_type,
-            use_solid_elements=use_solid_elements,
-            num_cpus=num_cpus,
-        )
-        return (
-            f"已提交 Abaqus 2025 细部节点有限元后台计算任务"
-            f"（目标节点: {node_id or '当前选区/自动'}, 工况: {case_name or '自动包络'}），"
-            "完成后将自动加载 VTU 结果。"
-        )
-
-    def trigger_etabs_solve(self) -> str:
-        if self._win._model is None:
-            raise RuntimeError("No USM model loaded.")
-        if self._win._tasks.is_busy:
-            return f"已有后台任务在运行 ({self._win._tasks.current_label})，请稍后重试。"
-        self._win._on_run_etabs_clicked()
-        return "已提交 ETABS 22 后台分析任务，求解完成后将自动加载结果并刷新视口。"
-
-    def trigger_report_build(self, output_dir: str | None = None) -> str:
-        if self._win._model is None:
-            raise RuntimeError("No USM model loaded.")
-        if self._win._tasks.is_busy:
-            return f"已有后台任务在运行 ({self._win._tasks.current_label})，请稍后重试。"
-        if output_dir:
-            from structai.report import generate_calculation_book
-            from structai.run_manifest import find_manifest_for_usm
-
-            model_snap = self._win._model.model_copy(deep=True)
-            code_rep = self._win._last_code_report
-            abq_res = self._win._last_abaqus_result
-            jgj7 = getattr(abq_res, "jgj7_report", None) if abq_res is not None else None
-            model_path = self._win._model_path
-            target_dir = Path(output_dir)
-
-            def _task(token: Any) -> Any:
-                token.raise_if_cancelled()
-                manifest = find_manifest_for_usm(model_path) if model_path else None
-                return generate_calculation_book(
-                    model_snap,
-                    target_dir,
-                    code_report=code_rep,
-                    jgj7_report=jgj7,
-                    auto_render=True,
-                    background_color="white",
-                    run_manifest=manifest,
-                )
-
-            def _done(bundle: Any) -> None:
-                self._win.log_message(f"Calculation book saved: {bundle.docx_path}")
-
-            def _failed(error: str) -> None:
-                self._win.log_message(f"Calculation book export failed: {error}")
-
-            self._win._launch_background_task("Calculation book export", _task, _done, _failed)
-            return f"已启动计算书生成任务，将输出至 {target_dir}。"
-
-        self._win._on_build_report_clicked()
-        return "已启动 Word/Markdown 计算书后台生成任务。"
-
-    def load_usm_file(self, path: str | Path) -> None:
-        resolved = Path(path)
-        loaded = load_usm(resolved)
-        self._win.load_model(loaded, path=resolved, reset_filter=True)
-
-    def get_underlay(self) -> Any | None:
-        panel = getattr(self._win, "layout2d_panel", None)
-        return getattr(panel, "_underlay", None) if panel is not None else None
-
-    def get_layout2d_plane(self) -> Any | None:
-        panel = getattr(self._win, "layout2d_panel", None)
-        return getattr(panel, "_active_plane", None) if panel is not None else None
-
-    def get_layout2d_candidates(self) -> Any | None:
-        panel = getattr(self._win, "layout2d_panel", None)
-        return getattr(panel, "_candidate_proposal", None) if panel is not None else None
-
-    def set_layout2d_candidates(self, proposal: Any | None) -> None:
-        panel = getattr(self._win, "layout2d_panel", None)
-        if panel is None:
-            return
-        panel._candidate_proposal = proposal
-        if hasattr(panel, "canvas"):
-            panel.canvas.set_candidate_proposal(proposal)
-        if proposal is None:
-            panel.prompt_label.setText("已清除候选构件预览")
-        else:
-            panel.prompt_label.setText(
-                f"AI 已识别候选构件：{len(proposal.columns)} 根柱, {len(proposal.walls)} 段墙（青色虚线预览）"
-            )
-
-    def select_objects(
-        self,
-        *,
-        member_ids: list[str] | None = None,
-        area_ids: list[str] | None = None,
-        node_ids: list[str] | None = None,
-        append: bool = False,
-    ) -> list[tuple[str, str]]:
-        """Programmatically select members, areas, and/or nodes in the 3D viewport."""
-        items: list[tuple[str, str]] = []
-        items.extend(("member", str(m)) for m in (member_ids or []) if str(m).strip())
-        items.extend(("area", str(a)) for a in (area_ids or []) if str(a).strip())
-        items.extend(("node", str(n)) for n in (node_ids or []) if str(n).strip())
-        return self._win.set_selection(items, append=append)
-
-    def set_view_filter(
-        self,
-        *,
-        stories: list[str] | None = None,
-        roles: list[str] | None = None,
-        section_id: str | None = None,
-        plan_story: str | None = None,
-        elevation_axis: str | None = None,
-        reset: bool = False,
-    ) -> dict[str, Any]:
-        """Switch story plan / elevation view or update visible story, role, and section filters."""
-        if reset:
-            self._win._on_reset_filter()
-            self._win.reset_3d_view()
-            return {"reset": True, "active_story": None, "stories": [], "roles": [], "section_ids": []}
-
-        model = self._win._model
-        if plan_story and model is not None:
-            elevations = extract_story_elevations(model)
-            matched = next(
-                ((name, elev) for name, elev in elevations if name.lower() == plan_story.strip().lower()),
-                None,
-            )
-            if matched is None:
-                matched = next(
-                    ((name, elev) for name, elev in elevations if plan_story.strip().lower() in name.lower()),
-                    None,
-                )
-            if matched is None:
-                avail = ", ".join(name for name, _ in elevations) or "无"
-                raise ValueError(f"未找到楼层 '{plan_story}'（可用楼层: {avail}）。")
-            self._win.set_plan_view(matched[0], matched[1])
-
-        if elevation_axis and model is not None:
-            token = elevation_axis.strip().upper()
-            xs, ys = extract_grid_axes(model)
-            if token.startswith("X") and token[1:].isdigit():
-                idx = int(token[1:]) - 1
-                if not (0 <= idx < len(xs)):
-                    raise ValueError(f"轴线索引 '{elevation_axis}' 超出 X 轴范围 (1..{len(xs)})。")
-                self._win.set_elevation_view("X", xs[idx])
-            elif token.startswith("Y") and token[1:].isdigit():
-                idx = int(token[1:]) - 1
-                if not (0 <= idx < len(ys)):
-                    raise ValueError(f"轴线索引 '{elevation_axis}' 超出 Y 轴范围 (1..{len(ys)})。")
-                self._win.set_elevation_view("Y", ys[idx])
-            else:
-                raise ValueError(f"无法识别立面轴线 '{elevation_axis}'，请使用如 'X1' 或 'Y2'。")
-
-        updates: dict[str, Any] = {}
-        if stories is not None:
-            updates["stories"] = [str(s).strip() for s in stories if str(s).strip()]
-        if roles is not None:
-            updates["roles"] = [str(r).strip().lower() for r in roles if str(r).strip()]
-        if section_id is not None:
-            sec = section_id.strip()
-            updates["section_ids"] = [sec] if sec else []
-        if updates:
-            new_filter = self._win._filter.model_copy(update=updates)
-            self._win.set_filter(new_filter)
-            if hasattr(self._win, "_sync_filter_widgets"):
-                self._win._sync_filter_widgets()
-
-        f = self._win._filter
-        return {
-            "active_story": getattr(self._win, "_active_story_name", None),
-            "stories": list(f.stories),
-            "roles": list(f.roles),
-            "section_ids": list(f.section_ids),
-        }
-
-
 def _apply_windows_app_user_model_id() -> None:
     """Set a distinct Windows AppUserModelID so the taskbar shows StructAI's icon instead of Python's."""
     if sys.platform != "win32":
@@ -1385,6 +955,15 @@ def launch_viewer(
 ) -> int:
     """Create/reuse ``QApplication``, open ``StructAIViewerWindow``, and run event loop."""
     _apply_windows_app_user_model_id()
+    if QApplication.instance() is None:
+        os.environ.setdefault("QSG_RHI_BACKEND", "opengl")
+        QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
+        try:
+            from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
+
+            QQuickWindow.setGraphicsApi(QSGRendererInterface.GraphicsApi.OpenGL)
+        except Exception:
+            pass
     app = QApplication.instance() or QApplication(argv if argv is not None else sys.argv)
     app_icon = _load_app_icon()
     if app_icon is not None:
@@ -1403,4 +982,4 @@ def launch_viewer(
     return int(app.exec())
 
 
-__all__ = ["StructAIViewerWindow", "launch_viewer"]
+__all__ = ["StructAIViewerWindow", "_ViewerCopilotHost", "launch_viewer"]
