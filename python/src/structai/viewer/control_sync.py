@@ -245,6 +245,10 @@ class ControlSyncMixin:
                 self.inspector_panel.sync_from_model(None)
             if hasattr(self, "status_selection_label"):
                 self.status_selection_label.setText("未选择")
+            if hasattr(self, "side_footer_label"):
+                self.side_footer_label.setText("节点 0 · 杆件 0 · 截面 0 · 组合 0")
+            if hasattr(self, "status_solve_label"):
+                self.status_solve_label.setText("未求解")
             return
 
         total_nodes = len(self._model.nodes)
@@ -263,7 +267,20 @@ class ControlSyncMixin:
 
         max_disp = scene.max_displacement_mm if scene is not None else 0.0
         self.summary_labels["max_disp"].setText(f"{max_disp:.2f} mm")
-        self.summary_labels["cases"].setText(str(len(_safe_available_cases(self._model))))
+        cases = _safe_available_cases(self._model)
+        self.summary_labels["cases"].setText(str(len(cases)))
+        if hasattr(self, "side_footer_label"):
+            self.side_footer_label.setText(
+                f"节点 {total_nodes} · 杆件 {total_members} · "
+                f"截面 {len(self._model.sections)} · 组合 {len(cases)}"
+            )
+        if hasattr(self, "status_solve_label"):
+            res = self._model.results
+            solved = bool(
+                res is not None
+                and (res.node_displacements or res.member_forces or res.modal)
+            )
+            self.status_solve_label.setText("已求解" if solved else "未求解")
 
         t1 = "-"
         modal_text = ""

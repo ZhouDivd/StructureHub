@@ -82,6 +82,7 @@ class PipelineTreePanel(QWidget):
 
         overview_box = QGroupBox("模型概览", self)
         overview_box.setObjectName("ModelOverviewCard")
+        self.overview_box = overview_box
         grid = QGridLayout(overview_box)
         grid.setContentsMargins(8, 12, 8, 8)
         grid.setHorizontalSpacing(8)
@@ -106,6 +107,7 @@ class PipelineTreePanel(QWidget):
             grid.addWidget(cell, idx // 2, idx % 2)
 
         layout.addWidget(overview_box)
+        overview_box.hide()
         self.set_active_stage("global_model")
 
     def sync_from_model(

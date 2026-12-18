@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import Enum
 
-from PySide6.QtCore import QByteArray, QSettings
+from PySide6.QtCore import QByteArray, QSettings, QSignalBlocker
 
 from structai.viewer.state import ViewerMode
 
@@ -53,14 +53,21 @@ class LayoutActionsMixin:
                 bottom_drawer.hide()
             if floating_inspector is not None:
                 floating_inspector.hide_card()
-            if hasattr(self, "inspector_panel"):
+            if hasattr(self, "set_inspector_visible"):
+                self.set_inspector_visible(False)
+            elif hasattr(self, "inspector_panel"):
                 self.inspector_panel.hide()
+            if hasattr(self, "inspector_collapsed_handle"):
+                self.inspector_collapsed_handle.hide()
             if hasattr(self, "side_collapsed_handle"):
                 self.side_collapsed_handle.hide()
         else:
             if bottom_drawer is not None:
                 bottom_drawer.show()
-            if hasattr(self, "inspector_panel") and (self._headless or self.width() > 1440):
+            show_insp = self._headless or self.width() >= 1240
+            if hasattr(self, "set_inspector_visible"):
+                self.set_inspector_visible(show_insp)
+            elif hasattr(self, "inspector_panel") and show_insp:
                 self.inspector_panel.show()
             if target == WorkspacePreset.MODELING:
                 if hasattr(self, "_open_rail_page"):
@@ -97,6 +104,18 @@ class LayoutActionsMixin:
                         self.ribbon_bar.set_active_workflow(hdr_key)
             for ws_enum, act in getattr(self, "workspace_actions", {}).items():
                 act.setChecked(ws_enum == target)
+            if hasattr(self, "action_toggle_copilot") and hasattr(self, "copilot_panel"):
+                with QSignalBlocker(self.action_toggle_copilot):
+                    self.action_toggle_copilot.setChecked(self.copilot_panel.isVisible())
+            if (
+                hasattr(self, "header_bar")
+                and hasattr(self.header_bar, "inspector_toggle_btn")
+                and hasattr(self, "inspector_panel")
+            ):
+                with QSignalBlocker(self.header_bar.inspector_toggle_btn):
+                    self.header_bar.inspector_toggle_btn.setChecked(
+                        not self.inspector_panel.isHidden()
+                    )
         finally:
             self._updating_controls = was_updating
 
@@ -192,7 +211,11 @@ class LayoutActionsMixin:
                 pass
         if hasattr(self, "inspector_panel"):
             inspector_raw = settings.value("layout_v2/inspector_open", True)
-            self.inspector_panel.setVisible(str(inspector_raw).lower() not in ("false", "0"))
+            vis = str(inspector_raw).lower() not in ("false", "0")
+            if hasattr(self, "set_inspector_visible"):
+                self.set_inspector_visible(vis)
+            else:
+                self.inspector_panel.setVisible(vis)
         if hasattr(self, "ribbon_bar") and hasattr(self.ribbon_bar, "set_collapsed"):
             collapsed_raw = settings.value("layout_v2/ribbon_collapsed", False)
             self.ribbon_bar.set_collapsed(str(collapsed_raw).lower() in ("true", "1"))
@@ -224,14 +247,17 @@ class LayoutActionsMixin:
         self._fit_window_to_screen()
         if hasattr(self, "main_splitter"):
             if self.main_splitter.count() >= 4:
-                inspector_w = 296 if self._headless or self.width() > 1440 else 0
+                inspector_w = 296 if (self._headless or self.width() >= 1240) else 0
                 self.main_splitter.setSizes(
                     [288, max(420, self.width() - 636 - inspector_w), 0, inspector_w]
                 )
             else:
                 self.main_splitter.setSizes([288, max(500, self.width() - 340)])
-        if hasattr(self, "inspector_panel"):
-            self.inspector_panel.setVisible(self._headless or self.width() > 1440)
+        show_insp = self._headless or self.width() >= 1240
+        if hasattr(self, "set_inspector_visible"):
+            self.set_inspector_visible(show_insp)
+        elif hasattr(self, "inspector_panel"):
+            self.inspector_panel.setVisible(show_insp)
         if hasattr(self, "ribbon_bar") and hasattr(self.ribbon_bar, "set_collapsed"):
             self.ribbon_bar.set_collapsed(False)
         self.log_message("已重置默认工作区布局 / Layout reset to default.")

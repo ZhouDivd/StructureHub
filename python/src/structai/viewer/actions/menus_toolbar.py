@@ -4,12 +4,18 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QComboBox, QMenu, QStyle
+from PySide6.QtWidgets import QComboBox, QMenu
 
 from structai.viewer.chrome_widgets import RibbonBar, WorkflowHeaderBar
 from structai.viewer.layout_manager import WORKSPACE_LABELS, WorkspacePreset
-from structai.viewer.state import CameraPreset, ViewerMode, is_light_background
-from structai.viewer.themes import _TOGGLE_SPECS
+from structai.viewer.state import (
+    CameraPreset,
+    ViewerMode,
+    is_light_background,
+    resolve_background_color,
+)
+from structai.viewer.svg_icons import svg_icon
+from structai.viewer.themes import _TOGGLE_SPECS, get_theme_tokens
 
 _ARCH_DISPLAY_TOGGLES: tuple[tuple[str, str], ...] = (
     ("enable_ssao", "环境光遮蔽 (SSAO)"),
@@ -150,31 +156,6 @@ class MenusToolbarMixin:
         self.action_export_walkthrough.triggered.connect(self._on_export_walkthrough_dialog)
         export_menu.addAction(self.action_export_walkthrough)
 
-        st = self.style()
-        self.action_open.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton))
-        self.action_import_yjk.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton))
-        self.action_import_scene_asset.setIcon(
-            st.standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton)
-        )
-        self.action_save_usm.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
-        self.action_close.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogCloseButton))
-        self.action_open_vtu.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon))
-        self.action_save_session.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
-        self.action_load_session.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton))
-        self.action_undo.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_ArrowBack))
-        self.action_redo.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_ArrowForward))
-        self.action_screenshot.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DesktopIcon))
-        self.action_multiview.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_FileDialogDetailedView))
-        self.action_animate.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
-        self.action_export_yjk.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
-        self.action_export_etabs.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
-        self.action_export_digital_asset.setIcon(
-            st.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton)
-        )
-        self.action_export_walkthrough.setIcon(
-            st.standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
-        )
-
         for preset in (CameraPreset.ISO, CameraPreset.TOP, CameraPreset.FRONT, CameraPreset.RIGHT):
             act = QAction(preset.value.upper(), self)
             act.triggered.connect(lambda _checked=False, p=preset: self.set_camera(p))
@@ -208,7 +189,6 @@ class MenusToolbarMixin:
 
         view_menu.addSeparator()
         self.action_open_walkthrough = QAction("进入游戏漫游", self)
-        self.action_open_walkthrough.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_ComputerIcon))
         self.action_open_walkthrough.triggered.connect(self.show_walkthrough_tab)
         view_menu.addAction(self.action_open_walkthrough)
 
@@ -229,7 +209,7 @@ class MenusToolbarMixin:
         options_menu.addAction(self.action_reset_prefs)
 
         # Attach folded menus & export popup to header bar
-        self.header_bar.menu_btn.setMenu(self.main_menu)
+        self.header_bar.bind_main_menu(self.main_menu)
         export_popup = QMenu(self)
         for act in (
             self.action_screenshot,
@@ -244,7 +224,7 @@ class MenusToolbarMixin:
         export_popup.addSeparator()
         export_popup.addAction(self.action_export_digital_asset)
         export_popup.addAction(self.action_export_walkthrough)
-        self.header_bar.export_menu_btn.setMenu(export_popup)
+        self.header_bar.bind_export_menu(export_popup)
 
         self.header_bar.new_btn.clicked.connect(self.action_new.trigger)
         self.header_bar.open_btn.clicked.connect(self.action_open.trigger)
@@ -253,6 +233,8 @@ class MenusToolbarMixin:
         self.header_bar.undo_btn.clicked.connect(self.action_undo.trigger)
         self.header_bar.redo_btn.clicked.connect(self.action_redo.trigger)
         self.header_bar.workflowSelected.connect(self._on_header_workflow_selected)
+        self.header_bar.tree_toggle_btn.clicked.connect(lambda: self.toggle_side_drawer())
+        self.header_bar.inspector_toggle_btn.clicked.connect(lambda: self.toggle_inspector())
         self.header_bar.theme_toggle_btn.clicked.connect(self._on_quick_theme_toggle)
 
         # Ribbon: actions map onto the same existing business methods/controls; the
@@ -260,12 +242,22 @@ class MenusToolbarMixin:
         self.ribbon_bar.actionRequested.connect(self._on_ribbon_action)
         self.ribbon_bar.workflowSelected.connect(self._on_ribbon_workflow_selected)
 
+        self.action_toggle_ribbon = QAction("展开/折叠功能区 (Ribbon)", self)
+        self.action_toggle_ribbon.setShortcut("Ctrl+F1")
+        self.action_toggle_ribbon.triggered.connect(self.ribbon_bar.toggle_collapsed)
+        self.addAction(self.action_toggle_ribbon)
+        self.panels_menu.addAction(self.action_toggle_ribbon)
+
         self.action_toggle_copilot = QAction("AI Copilot", self)
         self.action_toggle_copilot.setCheckable(True)
         self.action_toggle_copilot.setShortcut("Ctrl+L")
         self.action_toggle_copilot.toggled.connect(self.toggle_copilot_panel)
         self.addAction(self.action_toggle_copilot)
         self.panels_menu.addAction(self.action_toggle_copilot)
+
+        self._refresh_menu_icons(
+            is_light_background(resolve_background_color(self._options.background_color))
+        )
 
         self.split_combo = self.header_bar.split_combo
         self.split_combo.currentIndexChanged.connect(self._on_split_combo_changed)
@@ -290,8 +282,6 @@ class MenusToolbarMixin:
 
         if key == "modeling":
             self.set_workspace(WorkspacePreset.MODELING)
-            if hasattr(self, "doc_tabs"):
-                self.doc_tabs.show_layout2d_tab()
         elif key == "analysis":
             self.set_workspace(WorkspacePreset.ANALYSIS)
         elif key == "results":
@@ -339,6 +329,39 @@ class MenusToolbarMixin:
             self.header_bar.set_active_workflow(key)
         self._on_header_workflow_selected(key)
 
+    _MENU_ICON_SPECS: tuple[tuple[str, str], ...] = (
+        ("action_new", "new"),
+        ("action_open", "open"),
+        ("action_import_yjk", "import_model"),
+        ("action_import_scene_asset", "scene"),
+        ("action_save_usm", "save"),
+        ("action_save_as", "save"),
+        ("action_close", "close"),
+        ("action_open_vtu", "open_vtu"),
+        ("action_save_session", "session"),
+        ("action_load_session", "session"),
+        ("action_undo", "undo"),
+        ("action_redo", "redo"),
+        ("action_screenshot", "screenshot"),
+        ("action_multiview", "viewport_split"),
+        ("action_animate", "play"),
+        ("action_yjk_params", "yjk_params"),
+        ("action_export_yjk", "export"),
+        ("action_export_etabs", "export"),
+        ("action_export_digital_asset", "export"),
+        ("action_export_walkthrough", "walkthrough"),
+        ("action_open_walkthrough", "walkthrough"),
+        ("action_graphics_prefs", "preferences"),
+    )
+
+    def _refresh_menu_icons(self, light: bool) -> None:
+        """Refresh menu action icons with theme-aware 1.5px linear SVGs."""
+        color = get_theme_tokens(bool(light))["text2"]
+        for attr, icon_name in self._MENU_ICON_SPECS:
+            act = getattr(self, attr, None)
+            if act is not None:
+                act.setIcon(svg_icon(icon_name, color=color, size=16))
+
     # ------------------------------------------------------------------
     # Ribbon action dispatch
     # ------------------------------------------------------------------
@@ -346,6 +369,8 @@ class MenusToolbarMixin:
     _RIBBON_ACTION_ATTRS: dict[str, str] = {
         "modeling.new": "action_new",
         "modeling.open": "action_open",
+        "modeling.import": "action_import_yjk",
+        "analysis.yjk_params": "action_yjk_params",
         "results.screenshot": "action_screenshot",
         "detail.open_vtu": "action_open_vtu",
     }
@@ -354,17 +379,33 @@ class MenusToolbarMixin:
     _RIBBON_METHODS: dict[str, str] = {
         "modeling.layout2d": "_ribbon_open_layout2d",
         "modeling.edit": "_ribbon_open_edit_page",
+        "modeling.scene": "_ribbon_open_scene_page",
+        "modeling.filter": "_ribbon_open_filter_page",
         "loads.pattern": "_ribbon_open_edit_page",
         "loads.apply": "_on_apply_load_clicked",
         "loads.clear": "_on_clear_load_clicked",
+        "loads.toggle_markers": "_ribbon_toggle_load_markers",
+        "analysis.run_etabs": "_on_run_etabs_clicked",
         "analysis.etabs": "_on_run_etabs_clicked",
+        "analysis.run_yjk": "_on_run_yjk_clicked",
         "analysis.yjk": "_on_run_yjk_clicked",
+        "analysis.settings": "_ribbon_open_analysis_page",
         "analysis.page": "_ribbon_open_analysis_page",
+        "results.model": "_ribbon_show_model",
+        "results.deformed": "_ribbon_show_deformed",
+        "results.force_diagram": "_ribbon_show_force_diagram",
         "results.contour": "_ribbon_show_contour",
+        "results.modal": "_ribbon_show_modal",
+        "results.style": "_ribbon_open_style_page",
         "results.style_page": "_ribbon_open_style_page",
+        "detail.handoff": "_on_handoff_clicked",
+        "detail.run_abaqus": "_on_run_abaqus_clicked",
+        "detail.contour": "_ribbon_open_vtu_page",
         "detail.page": "_ribbon_open_vtu_page",
+        "code.run": "run_code_check_interactive",
         "code.run_check": "run_code_check_interactive",
         "code.report": "_on_build_report_clicked",
+        "code.table": "_ribbon_open_results_table",
     }
 
     def _on_ribbon_action(self, token: str) -> None:
@@ -396,6 +437,23 @@ class MenusToolbarMixin:
         if hasattr(self, "doc_tabs"):
             self.doc_tabs.show_layout2d_tab()
 
+    def _ribbon_open_scene_page(self) -> None:
+        if hasattr(self, "_open_rail_page"):
+            self._open_rail_page("scene", drawer_open=True)
+
+    def _ribbon_open_filter_page(self) -> None:
+        if hasattr(self, "_open_rail_page"):
+            self._open_rail_page("filter", drawer_open=True)
+
+    def _ribbon_toggle_load_markers(self) -> None:
+        toggles = getattr(self, "toggle_actions", {})
+        if "show_loads" in toggles:
+            toggles["show_loads"].trigger()
+        elif hasattr(self, "_options"):
+            self._options.show_loads = not bool(getattr(self._options, "show_loads", False))
+            if hasattr(self, "refresh_scene"):
+                self.refresh_scene()
+
     def _ribbon_open_analysis_page(self) -> None:
         if hasattr(self, "_open_rail_page"):
             self._open_rail_page("pipeline", drawer_open=True)
@@ -408,6 +466,18 @@ class MenusToolbarMixin:
         if hasattr(self, "_open_rail_page"):
             self._open_rail_page("vtu", drawer_open=True)
 
+    def _ribbon_show_model(self) -> None:
+        if hasattr(self, "set_mode"):
+            self.set_mode(ViewerMode.MODEL)
+
+    def _ribbon_show_deformed(self) -> None:
+        if hasattr(self, "set_mode"):
+            self.set_mode(ViewerMode.DEFORMED)
+
+    def _ribbon_show_force_diagram(self) -> None:
+        if hasattr(self, "set_mode"):
+            self.set_mode(ViewerMode.FORCE_DIAGRAM)
+
     def _ribbon_show_contour(self) -> None:
         if not hasattr(self, "set_mode"):
             return
@@ -416,9 +486,19 @@ class MenusToolbarMixin:
         else:
             self._ribbon_open_style_page()
 
+    def _ribbon_show_modal(self) -> None:
+        if hasattr(self, "set_mode"):
+            self.set_mode(ViewerMode.MODAL)
+
+    def _ribbon_open_results_table(self) -> None:
+        if hasattr(self, "doc_tabs") and hasattr(self.doc_tabs, "show_results_table_tab"):
+            self.doc_tabs.show_results_table_tab()
+        elif hasattr(self, "bottom_drawer") and hasattr(self.bottom_drawer, "show_results"):
+            self.bottom_drawer.show_results()
+
     def _on_quick_theme_toggle(self) -> None:
         is_light = is_light_background(self._options.background_color)
-        self.set_background_color("#11161f" if is_light else "#ffffff")
+        self.set_background_color("#11161f" if is_light else "#eef1f6")
 
     def toggle_copilot_panel(self, visible: bool | None = None) -> bool:
         """Show, hide, or toggle the right-hand AI Copilot panel cleanly."""

@@ -66,6 +66,15 @@ class StyleActionsMixin:
         if hud is not None:
             hud.reposition_in_host()
         hud_bottom = (hud.y() + hud.height() + 8) if hud is not None else 56
+        sel_chip = getattr(self, "hud_selection_chip", None)
+        if sel_chip is not None and not sel_chip.isHidden():
+            host = sel_chip.parentWidget()
+            sel_chip.adjustSize()
+            if host is not None:
+                x = max(8, (host.width() - sel_chip.width()) // 2)
+                sel_chip.move(x, max(44, hud_bottom - 2))
+            sel_chip.raise_()
+            hud_bottom = sel_chip.y() + sel_chip.height() + 6
         sel_bar = getattr(self, "selection_filter_bar", None)
         if sel_bar is not None:
             sel_bar.reposition_in_host(max(44, hud_bottom - 2))
@@ -218,15 +227,18 @@ class StyleActionsMixin:
 
         self.setMinimumSize(min(760, avail.width()), min(500, avail.height()))
         dock_w = 288
-        inspector_w = 296 if target_w > 1440 else 0
+        show_insp = target_w >= 1240
+        inspector_w = 296 if show_insp else 0
         if hasattr(self, "main_splitter"):
             center_w = max(420, target_w - dock_w - inspector_w - 52)
             if self.main_splitter.count() >= 4:
                 self.main_splitter.setSizes([dock_w, center_w, 0, inspector_w])
             else:
                 self.main_splitter.setSizes([dock_w, max(500, target_w - dock_w - 48)])
-        if hasattr(self, "inspector_panel") and target_w <= 1440:
-            self.inspector_panel.hide()
+        if hasattr(self, "set_inspector_visible"):
+            self.set_inspector_visible(show_insp)
+        elif hasattr(self, "inspector_panel"):
+            self.inspector_panel.setVisible(show_insp)
 
         x = avail.x() + max(0, (avail.width() - target_w) // 2)
         y = avail.y() + max(0, (avail.height() - target_h) // 2)
@@ -237,14 +249,20 @@ class StyleActionsMixin:
         self._reposition_overlays()
         if self._headless or not hasattr(self, "inspector_panel"):
             return
-        narrow = self.width() <= 1440
+        narrow = self.width() < 1240
         was_narrow = bool(getattr(self, "_inspector_narrow_layout", False))
         if narrow and not was_narrow and self.inspector_panel.isVisible():
             self._inspector_auto_hidden = True
-            self.inspector_panel.hide()
+            if hasattr(self, "set_inspector_visible"):
+                self.set_inspector_visible(False)
+            else:
+                self.inspector_panel.hide()
         elif not narrow and was_narrow and getattr(self, "_inspector_auto_hidden", False):
             self._inspector_auto_hidden = False
-            self.inspector_panel.show()
+            if hasattr(self, "set_inspector_visible"):
+                self.set_inspector_visible(True)
+            else:
+                self.inspector_panel.show()
         self._inspector_narrow_layout = narrow
 
     def _apply_bg_theme(self, color: str) -> None:
@@ -257,6 +275,12 @@ class StyleActionsMixin:
             self.activity_rail.apply_icon_theme(light)
         if hasattr(self, "ribbon_bar"):
             self.ribbon_bar.apply_icon_theme(light)
+        for attr in ("inspector_panel", "bottom_drawer", "model_tree_panel"):
+            widget = getattr(self, attr, None)
+            if widget is not None and hasattr(widget, "apply_icon_theme"):
+                widget.apply_icon_theme(light)
+        if hasattr(self, "_refresh_menu_icons"):
+            self._refresh_menu_icons(light)
         if hasattr(self, "copilot_panel"):
             self.copilot_panel.apply_theme(light)
         wb = getattr(self, "workbench_panel", None)

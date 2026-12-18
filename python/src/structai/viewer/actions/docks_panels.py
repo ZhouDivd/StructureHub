@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pyvista as pv
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QStackedWidget,
@@ -31,6 +32,7 @@ from structai.viewer.chrome_widgets import ActivityRail
 from structai.viewer.copilot.panel import CopilotPanel
 from structai.viewer.document_tabs import DocumentViewportTabs
 from structai.viewer.inspector_panel import InspectorPanel
+from structai.viewer.layout_manager import WorkspacePreset
 from structai.viewer.multi_viewport import MultiViewportGrid
 from structai.viewer.panels_p2 import ModelTreePanel, PlanElevationPanel, ResultsTablePanel
 from structai.viewer.pipeline_panel import PipelineTreePanel
@@ -75,6 +77,9 @@ class DocksPanelsMixin:
         self.side_collapsed_handle = QToolButton(central)
         self.side_collapsed_handle.setObjectName("sideCollapsedHandle")
         self.side_collapsed_handle.setFixedWidth(26)
+        self.side_collapsed_handle.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding
+        )
         self.side_collapsed_handle.setText("\n".join("模型树"))
         self.side_collapsed_handle.setToolTip("展开模型树 (Alt+1)")
         self.side_collapsed_handle.clicked.connect(
@@ -98,6 +103,21 @@ class DocksPanelsMixin:
 
         self.side_drawer_stack = QStackedWidget(self.side_drawer)
         drawer_layout.addWidget(self.side_drawer_stack, stretch=1)
+
+        self.side_footer_bar = QFrame(self.side_drawer)
+        self.side_footer_bar.setObjectName("sideFooterBar")
+        footer_layout = QHBoxLayout(self.side_footer_bar)
+        footer_layout.setContentsMargins(8, 4, 8, 4)
+        footer_layout.setSpacing(4)
+        self.side_footer_label = QLabel(
+            "节点 0 · 杆件 0 · 截面 0 · 组合 0",
+            self.side_footer_bar,
+        )
+        self.side_footer_label.setObjectName("sideFooterLabel")
+        self.side_footer_label.setStyleSheet("background: transparent; font-size: 11px;")
+        footer_layout.addWidget(self.side_footer_label)
+        drawer_layout.addWidget(self.side_footer_bar)
+
         self.main_splitter.addWidget(self.side_drawer)
 
         self.filter_dock = self.side_drawer
@@ -170,7 +190,7 @@ class DocksPanelsMixin:
 
         self.doc_tabs = DocumentViewportTabs(
             global_widget=self.viewport_stack,
-            results_table_widget=self.results_table_panel,
+            results_table_widget=None,
             layout2d_widget=self.layout2d_panel,
             walkthrough_widget=self.walkthrough_widget,
             headless=self._headless,
@@ -190,7 +210,10 @@ class DocksPanelsMixin:
 
         center_layout.addWidget(self.doc_tabs, stretch=1)
 
-        self.bottom_drawer = ResultCenter(parent=center_col)
+        self.bottom_drawer = ResultCenter(
+            results_widget=self.results_table_panel,
+            parent=center_col,
+        )
         self.bottom_drawer.setObjectName("bottomDrawer")
         self.bottom_drawer.toggle_btn.setText("▸ 结果中心")
         self.bottom_drawer.tabs.currentChanged.connect(self._on_result_center_tab_changed)
@@ -211,6 +234,7 @@ class DocksPanelsMixin:
         self.inspector_panel = InspectorPanel(self.main_splitter)
         self.inspector_panel.set_details_widget(self.floating_inspector)
         self.inspector_panel.collapseRequested.connect(lambda: self.set_inspector_visible(False))
+        self.inspector_panel.clearSelectionRequested.connect(self.clear_selection)
         self.floating_inspector.visibilityChanged.connect(self.inspector_panel.show_details)
         self.inspector_panel.sync_from_model(None)
         self.inspector_dock = self.inspector_panel
@@ -223,6 +247,19 @@ class DocksPanelsMixin:
         self.main_splitter.setSizes([288, 800, 0, 296])
 
         body_row.addWidget(self.main_splitter, stretch=1)
+
+        self.inspector_collapsed_handle = QToolButton(central)
+        self.inspector_collapsed_handle.setObjectName("inspectorCollapsedHandle")
+        self.inspector_collapsed_handle.setFixedWidth(26)
+        self.inspector_collapsed_handle.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding
+        )
+        self.inspector_collapsed_handle.setText("\n".join("检查器"))
+        self.inspector_collapsed_handle.setToolTip("展开检查器 (Alt+3)")
+        self.inspector_collapsed_handle.clicked.connect(lambda: self.set_inspector_visible(True))
+        self.inspector_collapsed_handle.hide()
+        body_row.addWidget(self.inspector_collapsed_handle)
+
         outer_layout.addLayout(body_row, stretch=1)
 
         self.setCentralWidget(central)
@@ -230,6 +267,8 @@ class DocksPanelsMixin:
     def _on_result_center_tab_changed(self, index: int) -> None:
         """Lazily move the legacy central table into the bottom results tab."""
         if index != 1 or self.bottom_drawer.results_widget is not None:
+            return
+        if not hasattr(self, "results_table_panel"):
             return
         legacy_index = self.doc_tabs.tab_widget.indexOf(self.results_table_panel)
         if legacy_index < 0:
@@ -320,6 +359,10 @@ class DocksPanelsMixin:
         self.anim_play_btn.clicked.connect(self._on_anim_toggle_clicked)
         self.anim_slider.valueChanged.connect(self._on_anim_slider_changed)
         self.anim_speed_combo.currentIndexChanged.connect(self._on_anim_speed_changed)
+
+        self.hud_selection_chip = QLabel("", container)
+        self.hud_selection_chip.setObjectName("hudSelectionChip")
+        self.hud_selection_chip.hide()
 
         self.viewport_hud.reposition_in_host()
         self.floating_anim_bar.reposition_in_host()
@@ -558,6 +601,9 @@ class DocksPanelsMixin:
             self.side_collapsed_handle.setVisible(not drawer_open)
             self.side_collapsed_handle.setText("\n".join("模型树" if page_key == "pipeline" else "展开"))
         self.activity_rail.set_active_page(page_key, drawer_open)
+        if hasattr(self, "header_bar") and hasattr(self.header_bar, "tree_toggle_btn"):
+            with QSignalBlocker(self.header_bar.tree_toggle_btn):
+                self.header_bar.tree_toggle_btn.setChecked(bool(drawer_open))
         if drawer_open:
             sizes = self.main_splitter.sizes()
             if sizes and sizes[0] < 220:
@@ -578,6 +624,22 @@ class DocksPanelsMixin:
         target = bool(visible)
         if hasattr(self, "inspector_panel"):
             self.inspector_panel.setVisible(target)
+        if target and hasattr(self, "main_splitter") and self.main_splitter.count() >= 4:
+            sizes = list(self.main_splitter.sizes())
+            if sizes[3] < 220:
+                total = max(sum(sizes), 900)
+                left_w = max(0, int(sizes[0]))
+                copilot_w = max(0, int(sizes[2]))
+                center_w = max(360, total - left_w - copilot_w - 296)
+                self.main_splitter.setSizes([left_w, center_w, copilot_w, 296])
+        if hasattr(self, "inspector_collapsed_handle"):
+            in_clean = (
+                getattr(self, "_active_workspace", None) == WorkspacePreset.VIEWPORT_ONLY
+            )
+            self.inspector_collapsed_handle.setVisible((not target) and (not in_clean))
+        if hasattr(self, "header_bar") and hasattr(self.header_bar, "inspector_toggle_btn"):
+            with QSignalBlocker(self.header_bar.inspector_toggle_btn):
+                self.header_bar.inspector_toggle_btn.setChecked(target)
         return target
 
     def toggle_inspector(self) -> bool:
@@ -646,7 +708,7 @@ class DocksPanelsMixin:
             return False
         if hasattr(self, "doc_tabs"):
             return (
-                self.doc_tabs.current_index() == 3
+                self.doc_tabs.is_layout2d_tab_active()
                 or self.doc_tabs.is_layout2d_split_active()
             )
         return True

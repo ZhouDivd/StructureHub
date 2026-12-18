@@ -383,7 +383,7 @@ def test_viewer_drag_and_drop_dispatch(tmp_path: Path, monkeypatch: pytest.Monke
             Qt.KeyboardModifier.NoModifier,
         )
         window.dropEvent(drop_dxf)
-        assert tab_indices == [3]
+        assert tab_indices == [window.doc_tabs._layout2d_tab_index]
         assert underlay_calls == [dxf_path]
         set_underlay_mock.assert_called_once_with(fake_doc, fit_view=True)
 
@@ -497,7 +497,7 @@ def test_new_model_header_button_and_shortcut_action(tmp_path: Path) -> None:
         assert window.action_new.shortcut().toString() == "Ctrl+N"
         assert window._model_path == fake_path
 
-        window.doc_tabs.set_current_index(3)
+        window.doc_tabs.show_layout2d_tab()
         window.apply_section_to_selected("H400x200", member_ids=["B1"])
         assert window.edit_session is not None and window.edit_session.is_dirty
 
@@ -510,6 +510,6 @@ def test_new_model_header_button_and_shortcut_action(tmp_path: Path) -> None:
         assert window.edit_session is not None and window.edit_session.is_dirty is False
         assert "Untitled_Model" in window.windowTitle()
         assert window.windowTitle().endswith("Untitled_Model")
-        assert window.doc_tabs.current_index() == 3
+        assert window.doc_tabs.is_layout2d_tab_active() is True
     finally:
         window.close()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -108,6 +109,8 @@ class WindowIoActionsMixin:
                 if hasattr(self, "floating_inspector"):
                     self.floating_inspector.set_context_kind("none")
                     self.floating_inspector.hide_card()
+                if hasattr(self, "inspector_panel"):
+                    self.inspector_panel.clear_selection()
                 if getattr(self, "_copilot_controller", None) is not None:
                     self._copilot_controller.get_context_snapshot()
             return
@@ -188,6 +191,17 @@ class WindowIoActionsMixin:
             self.floating_inspector.show_card()
             if hasattr(self, "_reposition_overlays"):
                 self._reposition_overlays()
+        if hasattr(self, "inspector_panel"):
+            self.inspector_panel.show_selection(
+                id_text,
+                subtitle=event.role or event.object_type,
+            )
+            dc_ratio, verdict, code_ref = self._resolve_pick_inspector_metrics(event)
+            self.inspector_panel.update_selection_metrics(
+                dc_ratio=dc_ratio,
+                verdict=verdict,
+                code_ref=code_ref,
+            )
 
         picking_mod = _import_optional("structai.viewer.picking")
         if picking_mod is not None and hasattr(picking_mod, "format_pick_summary"):
@@ -204,6 +218,74 @@ class WindowIoActionsMixin:
                 )
         if getattr(self, "_copilot_controller", None) is not None:
             self._copilot_controller.get_context_snapshot()
+
+    def _resolve_pick_inspector_metrics(
+        self, event: PickEvent
+    ) -> tuple[float | None, str, str]:
+        """Extract D/C ratio, verdict, and code reference from ``event`` or ``_last_code_report``."""
+        dc_ratio: float | None = None
+        verdict = ""
+        code_ref = ""
+        metrics = event.metrics or {}
+
+        for key in ("max_dc", "dc_ratio", "ratio", "stress_ratio"):
+            raw = metrics.get(key)
+            if raw is None or isinstance(raw, bool):
+                continue
+            try:
+                val = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(val):
+                dc_ratio = val
+                break
+
+        for key in ("verdict", "status", "check_status"):
+            raw = metrics.get(key)
+            if raw is not None and str(raw).strip():
+                verdict = str(raw).strip()
+                break
+
+        for key in ("code_ref", "clause", "governing_clause"):
+            raw = metrics.get(key)
+            if raw is not None and str(raw).strip():
+                code_ref = str(raw).strip()
+                break
+
+        report = getattr(self, "_last_code_report", None)
+        if report is not None and event.object_type == "member" and event.object_id:
+            steel_checks = getattr(report, "steel_checks", ()) or ()
+            rc_checks = getattr(report, "rc_checks", ()) or ()
+            all_checks = [(chk, "GB 50017-2017") for chk in steel_checks] + [
+                (chk, "GB 50010 / GB 50011") for chk in rc_checks
+            ]
+            for chk, default_code in all_checks:
+                if getattr(chk, "member_id", None) != event.object_id:
+                    continue
+                if dc_ratio is None:
+                    raw_ratio = getattr(chk, "governing_ratio", None)
+                    if raw_ratio is not None:
+                        try:
+                            val = float(raw_ratio)
+                            if math.isfinite(val):
+                                dc_ratio = val
+                        except (TypeError, ValueError):
+                            pass
+                if not verdict:
+                    raw_st = getattr(chk, "status", "")
+                    verdict = str(getattr(raw_st, "value", raw_st) or "").strip()
+                if not code_ref:
+                    parts = [default_code]
+                    gov_case = str(getattr(chk, "governing_case", "") or "").strip()
+                    if gov_case:
+                        parts.append(gov_case)
+                    notes = str(getattr(chk, "notes", "") or "").strip()
+                    if notes:
+                        parts.append(notes)
+                    code_ref = " · ".join(parts)
+                break
+
+        return dc_ratio, verdict, code_ref
 
     def _extract_drop_paths(self, event: Any) -> list[Path]:
         mime = event.mimeData() if hasattr(event, "mimeData") else None
@@ -231,7 +313,7 @@ class WindowIoActionsMixin:
 
     def _load_dropped_underlay(self, path: Path) -> None:
         if hasattr(self, "doc_tabs"):
-            self.doc_tabs.set_current_index(3)
+            self.doc_tabs.show_layout2d_tab()
         widget = getattr(getattr(self, "doc_tabs", None), "layout2d_widget", None)
         if widget is None:
             widget = getattr(self, "layout2d_panel", None)

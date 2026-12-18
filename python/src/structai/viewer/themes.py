@@ -95,6 +95,9 @@ QMainWindow, QWidget {
     font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
     font-size: 12px;
 }
+QLabel {
+    background-color: transparent;
+}
 QMenuBar {
     background-color: #151c26;
     color: #e6edf5;
@@ -281,7 +284,12 @@ QToolButton#headerAppMenuBtn {
 QToolButton#headerAppMenuBtn:hover {
     background-color: #1d2736;
 }
+QToolButton#headerAppMenuBtn::menu-indicator {
+    image: none;
+    width: 0px;
+}
 QLabel#headerProjectLabel {
+    background-color: transparent;
     color: #a9b8c8;
     font-size: 12px;
     font-weight: 500;
@@ -467,13 +475,42 @@ QFrame#sideFooterBar {
     border-top: 1px solid #232e3f;
     min-height: 28px;
 }
-QFrame#sideCollapsedHandle {
+QToolButton#sideCollapsedHandle, QFrame#sideCollapsedHandle {
     background-color: #151c26;
+    color: #a9b8c8;
+    border: none;
     border-right: 1px solid #232e3f;
+    border-radius: 0px;
+    padding: 8px 2px;
+    font-size: 11px;
 }
-QFrame#inspectorCollapsedHandle {
+QToolButton#sideCollapsedHandle:hover {
+    background-color: #1d2736;
+    color: #5b9dff;
+}
+QToolButton#inspectorCollapsedHandle, QFrame#inspectorCollapsedHandle {
     background-color: #151c26;
+    color: #a9b8c8;
+    border: none;
     border-left: 1px solid #232e3f;
+    border-radius: 0px;
+    padding: 8px 2px;
+    font-size: 11px;
+}
+QToolButton#inspectorCollapsedHandle:hover {
+    background-color: #1d2736;
+    color: #5b9dff;
+}
+QToolButton#inspectorClearButton, QToolButton#inspectorCollapseButton {
+    background-color: transparent;
+    color: #a9b8c8;
+    border: none;
+    border-radius: 5px;
+    padding: 2px;
+}
+QToolButton#inspectorClearButton:hover, QToolButton#inspectorCollapseButton:hover {
+    background-color: #1d2736;
+    color: #5b9dff;
 }
 QToolButton#collapsedHandleBtn {
     background-color: transparent;
@@ -567,6 +604,36 @@ QFrame#bottomDrawerBar {
     min-height: 32px;
     max-height: 32px;
 }
+QPushButton#bottomDrawerToggleBtn {
+    background-color: transparent;
+    color: #a9b8c8;
+    border: none;
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-size: 11px;
+    font-weight: 600;
+}
+QPushButton#bottomDrawerToggleBtn:hover {
+    background-color: #1a2230;
+    color: #e6edf5;
+}
+QPushButton#bottomDrawerClearBtn {
+    background-color: transparent;
+    color: #74869a;
+    border: none;
+    border-radius: 4px;
+    padding: 2px 8px;
+    font-size: 11px;
+}
+QPushButton#bottomDrawerClearBtn:hover {
+    background-color: #1d2736;
+    color: #e6edf5;
+}
+QPushButton#treeActionBtn {
+    padding: 3px 5px;
+    font-size: 11px;
+    min-width: 0px;
+}
 QPushButton#resultCenterTabButton {
     background-color: transparent;
     color: #74869a;
@@ -650,6 +717,9 @@ QMainWindow, QWidget {
     color: #17222e;
     font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
     font-size: 12px;
+}
+QLabel {
+    background-color: transparent;
 }
 QMenuBar {
     background-color: #ffffff;
@@ -837,7 +907,12 @@ QToolButton#headerAppMenuBtn {
 QToolButton#headerAppMenuBtn:hover {
     background-color: #eef3fa;
 }
+QToolButton#headerAppMenuBtn::menu-indicator {
+    image: none;
+    width: 0px;
+}
 QLabel#headerProjectLabel {
+    background-color: transparent;
     color: #4b5b6c;
     font-size: 12px;
     font-weight: 500;
@@ -1023,13 +1098,42 @@ QFrame#sideFooterBar {
     border-top: 1px solid #e2e7ef;
     min-height: 28px;
 }
-QFrame#sideCollapsedHandle {
+QToolButton#sideCollapsedHandle, QFrame#sideCollapsedHandle {
     background-color: #ffffff;
+    color: #4b5b6c;
+    border: none;
     border-right: 1px solid #e2e7ef;
+    border-radius: 0px;
+    padding: 8px 2px;
+    font-size: 11px;
 }
-QFrame#inspectorCollapsedHandle {
+QToolButton#sideCollapsedHandle:hover {
+    background-color: #eef3fa;
+    color: #2463d4;
+}
+QToolButton#inspectorCollapsedHandle, QFrame#inspectorCollapsedHandle {
     background-color: #ffffff;
+    color: #4b5b6c;
+    border: none;
     border-left: 1px solid #e2e7ef;
+    border-radius: 0px;
+    padding: 8px 2px;
+    font-size: 11px;
+}
+QToolButton#inspectorCollapsedHandle:hover {
+    background-color: #eef3fa;
+    color: #2463d4;
+}
+QToolButton#inspectorClearButton, QToolButton#inspectorCollapseButton {
+    background-color: transparent;
+    color: #4b5b6c;
+    border: none;
+    border-radius: 5px;
+    padding: 2px;
+}
+QToolButton#inspectorClearButton:hover, QToolButton#inspectorCollapseButton:hover {
+    background-color: #eef3fa;
+    color: #2463d4;
 }
 QToolButton#collapsedHandleBtn {
     background-color: transparent;
@@ -1122,6 +1226,36 @@ QFrame#bottomDrawerBar {
     border-bottom: 1px solid #e2e7ef;
     min-height: 32px;
     max-height: 32px;
+}
+QPushButton#bottomDrawerToggleBtn {
+    background-color: transparent;
+    color: #4b5b6c;
+    border: none;
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-size: 11px;
+    font-weight: 600;
+}
+QPushButton#bottomDrawerToggleBtn:hover {
+    background-color: #eef3fa;
+    color: #17222e;
+}
+QPushButton#bottomDrawerClearBtn {
+    background-color: transparent;
+    color: #8593a3;
+    border: none;
+    border-radius: 4px;
+    padding: 2px 8px;
+    font-size: 11px;
+}
+QPushButton#bottomDrawerClearBtn:hover {
+    background-color: #eef3fa;
+    color: #17222e;
+}
+QPushButton#treeActionBtn {
+    padding: 3px 5px;
+    font-size: 11px;
+    min-width: 0px;
 }
 QPushButton#resultCenterTabButton {
     background-color: transparent;

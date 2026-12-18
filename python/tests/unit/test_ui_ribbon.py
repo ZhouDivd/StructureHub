@@ -72,26 +72,35 @@ def test_header_bar_is_40px_and_quick_buttons() -> None:
         assert header.height() == 40
         assert header.minimumHeight() <= 40
 
-        # Only save / undo / redo remain visible on the quick row.
-        assert not header.save_btn.isHidden()
-        assert not header.undo_btn.isHidden()
-        assert not header.redo_btn.isHidden()
+        # Visible quick-access and header-right controls on the 40px header.
+        for attr in (
+            "app_menu_btn",
+            "project_label",
+            "save_btn",
+            "undo_btn",
+            "redo_btn",
+            "vp_layout_btn",
+            "tree_toggle_btn",
+            "inspector_toggle_btn",
+            "theme_toggle_btn",
+            "export_menu_btn",
+        ):
+            assert hasattr(header, attr), attr
+            assert not getattr(header, attr).isHidden(), attr
 
         # Legacy entry points are retained as attributes but hidden.
         for attr in (
             "new_btn",
             "open_btn",
             "close_btn",
-            "export_menu_btn",
             "split_combo",
-            "theme_toggle_btn",
+            "workflow_group",
         ):
             assert hasattr(header, attr), attr
             assert getattr(header, attr).isHidden(), attr
 
-        # Compatibility menu alias still exists; brand click opens it.
+        # Compatibility menu alias still exists; app_menu_btn opens main menu.
         assert header.menu_btn is not None
-        assert header.workflow_group.isHidden()
     finally:
         header.close()
 
@@ -115,7 +124,7 @@ def test_ribbon_structure_six_tabs_and_dimensions() -> None:
     ribbon = RibbonBar()
     try:
         assert ribbon.tab_row.height() == RibbonBar.TAB_ROW_HEIGHT == 32
-        assert ribbon.body.height() == RibbonBar.BODY_HEIGHT == 74
+        assert ribbon.body.height() == RibbonBar.BODY_HEIGHT == 72
 
         assert list(ribbon.tab_buttons.keys()) == [
             "modeling",
@@ -126,26 +135,11 @@ def test_ribbon_structure_six_tabs_and_dimensions() -> None:
             "code",
         ]
 
-        expected_tokens = {
-            "modeling.new",
-            "modeling.open",
-            "modeling.layout2d",
-            "modeling.edit",
-            "loads.pattern",
-            "loads.apply",
-            "loads.clear",
-            "analysis.etabs",
-            "analysis.yjk",
-            "analysis.page",
-            "results.contour",
-            "results.style_page",
-            "results.screenshot",
-            "detail.open_vtu",
-            "detail.page",
-            "code.run_check",
-            "code.report",
-        }
-        assert set(ribbon.action_buttons.keys()) == expected_tokens
+        assert set(ribbon.action_buttons.keys()) == set(RibbonBar.RIBBON_ICON_MAP.keys())
+        for light in (True, False):
+            ribbon.apply_icon_theme(light)
+            for token, btn in ribbon.action_buttons.items():
+                assert not btn.icon().isNull(), f"Null ribbon icon: {token} (light={light})"
     finally:
         ribbon.close()
 
@@ -178,11 +172,11 @@ def test_ribbon_action_requested_signal() -> None:
         received: list[str] = []
         ribbon.actionRequested.connect(received.append)
 
-        ribbon.action_buttons["analysis.etabs"].click()
+        ribbon.action_buttons["analysis.run_etabs"].click()
         ribbon.action_buttons["loads.clear"].click()
         ribbon.trigger_action("code.report")
 
-        assert received == ["analysis.etabs", "loads.clear", "code.report"]
+        assert received == ["analysis.run_etabs", "loads.clear", "code.report"]
     finally:
         ribbon.close()
 
@@ -221,8 +215,13 @@ def test_activity_rail_width_52() -> None:
     rail = ActivityRail()
     try:
         assert rail.width() == 52
-        for btn in rail.buttons.values():
-            assert btn.width() == 42
+        for light in (True, False):
+            rail.apply_icon_theme(light)
+            for key, btn in rail.buttons.items():
+                assert btn.width() == 42
+                assert not btn.icon().isNull(), f"Null rail icon: {key} (light={light})"
+            assert not rail.copilot_btn.icon().isNull()
+            assert not rail.prefs_btn.icon().isNull()
     finally:
         rail.close()
 
@@ -262,8 +261,8 @@ def test_ribbon_action_dispatch_to_existing_methods() -> None:
         window._on_clear_load_clicked = lambda: calls.append("clear_load")  # type: ignore[method-assign]
         window._on_build_report_clicked = lambda: calls.append("report")  # type: ignore[method-assign]
 
-        window.ribbon_bar.trigger_action("analysis.etabs")
-        window.ribbon_bar.trigger_action("analysis.yjk")
+        window.ribbon_bar.trigger_action("analysis.run_etabs")
+        window.ribbon_bar.trigger_action("analysis.run_yjk")
         window.ribbon_bar.trigger_action("loads.apply")
         window.ribbon_bar.trigger_action("loads.clear")
         window.ribbon_bar.trigger_action("code.report")

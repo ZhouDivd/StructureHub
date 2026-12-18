@@ -544,6 +544,14 @@ class PickingSelectMixin:
             self.workbench_panel.selection_count_label.setText(f"已选: {n}")
         if hasattr(self, "status_selection_label"):
             self.status_selection_label.setText(f"已选 {n} 项" if n else "未选择")
+        if hasattr(self, "hud_selection_chip"):
+            if n > 0:
+                self.hud_selection_chip.setText(f"已选 {n} 项")
+                self.hud_selection_chip.show()
+            else:
+                self.hud_selection_chip.hide()
+            if hasattr(self, "_reposition_overlays"):
+                self._reposition_overlays()
 
     def clear_selection(self) -> None:
         """Clear all selected structural objects and remove 3D highlight."""
@@ -556,6 +564,8 @@ class PickingSelectMixin:
         if hasattr(self, "floating_inspector"):
             self.floating_inspector.set_context_kind("none")
             self.floating_inspector.hide_card()
+        if hasattr(self, "inspector_panel"):
+            self.inspector_panel.clear_selection()
         if hasattr(self, "_reposition_overlays"):
             self._reposition_overlays()
         if hasattr(self, "results_table_panel"):

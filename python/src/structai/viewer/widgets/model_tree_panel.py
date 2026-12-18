@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QByteArray, QEvent, Qt, Signal
-from PySide6.QtGui import QAction, QBrush, QColor, QIcon, QPainter, QPalette, QPixmap
-from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtGui import QAction, QBrush, QColor, QIcon
 from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -29,6 +28,8 @@ from structai.viewer.state import (
     infer_member_group,
     infer_member_story,
 )
+from structai.viewer.svg_icons import svg_icon
+from structai.viewer.themes import get_theme_tokens
 
 _ROLE_ZH: dict[str, str] = {
     "column": "柱 Column",
@@ -43,43 +44,10 @@ _ROLE_ZH: dict[str, str] = {
 
 _AREA_ROLES = {"slab", "wall", "membrane"}
 
-# Eye visibility toggle glyphs (24x24 stroke paths).
-_EYE_ON_PATH = (
-    "M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"
-    "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"
-)
-_EYE_OFF_PATH = _EYE_ON_PATH + "M3 3l18 18"
-
 # Opacity profile for the per-row eye button.
 _EYE_IDLE_OPACITY = 0.25
 _EYE_HOVER_OPACITY = 1.0
 _EYE_HIDDEN_OPACITY = 0.85
-
-_ICON_CACHE: dict[tuple[str, str, int], QIcon] = {}
-
-
-def _path_icon(path_data: str, color: str, size: int) -> QIcon:
-    """Render a stroke-only SVG ``path_data`` into a cached :class:`QIcon`."""
-    cache_key = (path_data, color, size)
-    cached = _ICON_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-
-    svg_content = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" '
-        f'viewBox="0 0 24 24"><path d="{path_data}" stroke="{color}" '
-        f'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>'
-    )
-    renderer = QSvgRenderer(QByteArray(svg_content.encode("utf-8")))
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.transparent)
-    painter = QPainter(pixmap)
-    renderer.render(painter)
-    painter.end()
-
-    icon = QIcon(pixmap)
-    _ICON_CACHE[cache_key] = icon
-    return icon
 
 
 class ModelTreePanel(QWidget):
@@ -99,6 +67,7 @@ class ModelTreePanel(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._syncing = False
+        self._light_theme: bool = False
         self._story_elevations: dict[str, float] = {}
         self._all_member_ids: list[str] = []
         self._all_area_ids: list[str] = []
@@ -120,6 +89,8 @@ class ModelTreePanel(QWidget):
         self.collapse_btn = QPushButton("折叠", self)
         self.check_all_btn = QPushButton("全显", self)
         self.replace_sec_btn = QPushButton("换截面", self)
+        for btn in (self.expand_btn, self.collapse_btn, self.check_all_btn, self.replace_sec_btn):
+            btn.setObjectName("treeActionBtn")
         self.replace_sec_btn.setToolTip("替换当前选中分组（梁/柱/支撑/楼板/剪力墙）的截面规格")
         self.replace_sec_btn.setEnabled(False)
         self.expand_btn.clicked.connect(lambda: self.tree.expandAll())
@@ -414,14 +385,15 @@ class ModelTreePanel(QWidget):
         self._eye_buttons[id(item)] = eye_btn
 
     def _eye_icon(self, hidden: bool) -> QIcon:
-        palette = self.palette()
+        tokens = get_theme_tokens(self._light_theme)
         if hidden:
-            color = palette.color(QPalette.ColorRole.Mid).name()
-            path = _EYE_OFF_PATH
-        else:
-            color = palette.color(QPalette.ColorRole.Text).name()
-            path = _EYE_ON_PATH
-        return _path_icon(path, color, 16)
+            return svg_icon("eye_off", color=tokens["text3"], size=16)
+        return svg_icon("eye", color=tokens["text2"], size=16)
+
+    def apply_icon_theme(self, light: bool) -> None:
+        """Refresh eye button icons and muted row colors for light/dark themes."""
+        self._light_theme = bool(light)
+        self._refresh_all_items()
 
     def _apply_item_text_style(self, item: QTreeWidgetItem, hidden: bool) -> None:
         font = item.font(0)
@@ -429,8 +401,8 @@ class ModelTreePanel(QWidget):
             font.setStrikeOut(hidden)
             item.setFont(0, font)
         if hidden:
-            muted = self.palette().color(QPalette.ColorRole.Mid)
-            item.setForeground(0, QColor(muted))
+            tokens = get_theme_tokens(self._light_theme)
+            item.setForeground(0, QColor(tokens["text3"]))
         else:
             item.setForeground(0, QBrush())
 

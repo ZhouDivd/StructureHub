@@ -195,8 +195,8 @@ class ViewportHudBar(QFrame):
         layout.addWidget(self.visual_style_combo)
 
         self.case_combo = QComboBox(self)
-        self.case_combo.setMinimumWidth(110)
-        self.case_combo.setMaximumWidth(220)
+        self.case_combo.setMinimumWidth(85)
+        self.case_combo.setMaximumWidth(165)
         self.case_combo.setToolTip("荷载工况 / 组合")
         layout.addWidget(self.case_combo)
 
@@ -601,24 +601,25 @@ class FloatingInspectorCard(QFrame):
         self.setObjectName("floatingInspectorCard")
         self.setFixedWidth(256)
 
-        root_layout = QVBoxLayout(self)
-        root_layout.setContentsMargins(10, 8, 10, 10)
-        root_layout.setSpacing(6)
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setContentsMargins(10, 8, 10, 10)
+        self._root_layout.setSpacing(6)
 
-        header = QHBoxLayout()
+        self._header_widget = QWidget(self)
+        header = QHBoxLayout(self._header_widget)
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
-        self.title_label = QLabel("对象检视", self)
+        self.title_label = QLabel("对象检视", self._header_widget)
         self.title_label.setStyleSheet("font-weight: 600;")
         header.addWidget(self.title_label, stretch=1)
 
-        self.close_btn = QToolButton(self)
+        self.close_btn = QToolButton(self._header_widget)
         self.close_btn.setText("×")
         self.close_btn.setAutoRaise(True)
         self.close_btn.setToolTip("关闭检视卡片")
         self.close_btn.clicked.connect(self._on_close_clicked)
         header.addWidget(self.close_btn)
-        root_layout.addLayout(header)
+        self._root_layout.addWidget(self._header_widget)
 
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
@@ -636,6 +637,7 @@ class FloatingInspectorCard(QFrame):
             self.pick_field_labels[key] = title_lbl
             self.pick_labels[key] = lbl
             form.addRow(title_lbl, lbl)
+        root_layout = self._root_layout
         root_layout.addLayout(form)
 
         self.member_actions_widget = QWidget(self)
@@ -672,33 +674,58 @@ class FloatingInspectorCard(QFrame):
         self.closeRequested.emit()
         self.visibilityChanged.emit(False)
 
+    def _sync_embedded_mode(self) -> bool:
+        embedded = bool(self.property("embedded"))
+        self._header_widget.setVisible(not embedded)
+        if embedded:
+            self.setMinimumWidth(0)
+            self.setMaximumWidth(320)
+            self._root_layout.setContentsMargins(2, 2, 2, 2)
+        else:
+            self.setFixedWidth(256)
+            self._root_layout.setContentsMargins(10, 8, 10, 10)
+        return embedded
+
+    def set_embedded(self, embedded: bool) -> None:
+        """Toggle embedded InspectorPanel presentation vs standalone viewport overlay."""
+        self.setProperty("embedded", bool(embedded))
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self._sync_embedded_mode()
+
     def set_context_kind(self, object_type: str) -> None:
         """Toggle contextual action buttons according to picked object type."""
         kind = (object_type or "").strip().lower()
         self.member_actions_widget.setVisible(kind == "member")
         self.node_actions_widget.setVisible(kind == "node")
         self.adjustSize()
-        if self.isVisible():
+        if self.isVisible() and not bool(self.property("embedded")):
             self.reposition_in_host()
 
     def show_card(self) -> None:
         """Show the card, fit contents, anchor top-right below HUD pill, and notify listeners."""
+        embedded = self._sync_embedded_mode()
         self.show()
         self.adjustSize()
-        self.reposition_in_host()
-        self.raise_()
+        if not embedded:
+            self.reposition_in_host()
+            self.raise_()
         self.visibilityChanged.emit(True)
 
     def hide_card(self) -> None:
         """Hide the card and notify listeners."""
+        embedded = self._sync_embedded_mode()
         self.hide()
         self.adjustSize()
-        self.reposition_in_host()
-        self.raise_()
+        if not embedded:
+            self.reposition_in_host()
+            self.raise_()
         self.visibilityChanged.emit(False)
 
     def reposition_in_host(self) -> None:
         """Position top-right below the floating HUD pill within the host viewport."""
+        if bool(self.property("embedded")):
+            return
         host = self.parentWidget()
         if host is None:
             return

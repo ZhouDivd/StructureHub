@@ -41,7 +41,7 @@ class DocumentViewportTabs(QWidget):
         self,
         *,
         global_widget: QWidget,
-        results_table_widget: QWidget,
+        results_table_widget: QWidget | None = None,
         layout2d_widget: QWidget | None = None,
         walkthrough_widget: QWidget | None = None,
         headless: bool = False,
@@ -143,11 +143,13 @@ class DocumentViewportTabs(QWidget):
         vtu_layout.addWidget(self.vtu_canvas_host, stretch=1)
         self.tab_widget.addTab(self.vtu_page, "Abaqus 节点 VTU")
 
-        # Tab 2: Results Data Table
+        # Tab 2 (optional): Results Data Table
         self.results_page = results_table_widget
-        self.tab_widget.addTab(results_table_widget, "结果数据表")
+        self._results_tab_index: int | None = None
+        if results_table_widget is not None:
+            self._results_tab_index = self.tab_widget.addTab(results_table_widget, "结果数据表")
 
-        # Tab 3: 2D Semantic Structural Layout Editor
+        # 2D Semantic Structural Layout Editor
         self._layout2d_host = QWidget(self.tab_widget)
         self._layout2d_host_layout = QVBoxLayout(self._layout2d_host)
         self._layout2d_host_layout.setContentsMargins(0, 0, 0, 0)
@@ -155,7 +157,7 @@ class DocumentViewportTabs(QWidget):
         self.layout2d_widget = layout2d_widget
         if layout2d_widget is not None:
             self._layout2d_host_layout.addWidget(layout2d_widget)
-        self.tab_widget.addTab(self._layout2d_host, "2D 布置")
+        self._layout2d_tab_index = self.tab_widget.addTab(self._layout2d_host, "2D 布置")
 
         # Tab 4 (optional): Interactive 3D Walkthrough
         self.walkthrough_widget = walkthrough_widget
@@ -184,19 +186,24 @@ class DocumentViewportTabs(QWidget):
         self.set_current_index(1)
 
     def show_results_table_tab(self) -> None:
-        """Open results in the bottom Result Center when attached."""
+        """Open results in the bottom Result Center when attached, else legacy tab."""
         result_center = getattr(self, "results_center", None)
         if result_center is not None:
             result_center.show_results()
             return
-        self.set_current_index(2)
+        if self._results_tab_index is not None:
+            self.set_current_index(self._results_tab_index)
 
     def show_layout2d_tab(self) -> None:
         """Switch to the 2D Semantic Layout tab (or Global split view if active)."""
         if self._layout2d_split_active:
             self.set_current_index(0)
         else:
-            self.set_current_index(3)
+            self.set_current_index(self._layout2d_tab_index)
+
+    def is_layout2d_tab_active(self) -> bool:
+        """Return True when the 2D Semantic Layout tab is currently selected."""
+        return self.current_index() == self._layout2d_tab_index
 
     def show_walkthrough_tab(self) -> None:
         """Switch to the interactive 3D walkthrough tab if attached."""
@@ -271,7 +278,7 @@ class DocumentViewportTabs(QWidget):
             if self._layout2d_host_layout.indexOf(self.layout2d_widget) == -1:
                 self._layout2d_host_layout.addWidget(self.layout2d_widget)
             self.layout2d_widget.show()
-            self.set_current_index(3)
+            self.set_current_index(self._layout2d_tab_index)
         self.layout2dSplitToggled.emit(enabled)
 
     def set_vtu_loaded(self, vtu_name: str | None) -> None:

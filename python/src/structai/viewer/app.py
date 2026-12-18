@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMessageBox,
+    QPushButton,
     QStatusBar,
     QWidget,
 )
@@ -61,6 +62,7 @@ from structai.viewer.style_actions import StyleActionsMixin
 from structai.viewer.tasks import TaskController
 from structai.viewer.themes import (
     _DARK_ENGINEERING_QSS,
+    _LIGHT_ENGINEERING_QSS,
 )
 from structai.viewer.viewport_interaction import ViewportInteractionMixin
 from structai.viewer.vtu_clip_actions import VtuClipActionsMixin
@@ -171,7 +173,10 @@ class StructAIViewerWindow(
             qapp = QApplication.instance()
             if qapp is not None:
                 qapp.setWindowIcon(app_icon)
-        self.setStyleSheet(_DARK_ENGINEERING_QSS)
+        bg_hex = resolve_background_color(self._options.background_color)
+        self.setStyleSheet(
+            _LIGHT_ENGINEERING_QSS if is_light_background(bg_hex) else _DARK_ENGINEERING_QSS
+        )
 
         self._build_menus_and_toolbar()
         self._build_central_area()
@@ -183,6 +188,7 @@ class StructAIViewerWindow(
         if not headless_test:
             self._install_interactive_lod()
         self._init_copilot()
+        self._apply_bg_theme(self._options.background_color)
         if hasattr(self, "workbench_panel"):
             bg_hex = resolve_background_color(self._options.background_color)
             light = is_light_background(bg_hex)
@@ -190,13 +196,21 @@ class StructAIViewerWindow(
             if hasattr(self, "results_table_panel"):
                 self.results_table_panel.apply_theme(light)
         self.setStatusBar(QStatusBar(self))
-        self.statusBar().setFixedHeight(28)
+        self.statusBar().setFixedHeight(24)
+        self.status_solve_label = QLabel("未求解", self)
+        self.status_solve_label.setObjectName("statusSolveLabel")
         self.status_selection_label = QLabel("未选择", self)
         self.status_selection_label.setObjectName("statusSelectionLabel")
         self.status_view_label = QLabel("单视口", self)
         self.status_view_label.setObjectName("statusViewLabel")
+        self.status_ai_btn = QPushButton("✦ AI Copilot  Ctrl+L", self)
+        self.status_ai_btn.setObjectName("statusAiBtn")
+        self.status_ai_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.status_ai_btn.clicked.connect(lambda: self.toggle_copilot_panel())
+        self.statusBar().addPermanentWidget(self.status_solve_label)
         self.statusBar().addPermanentWidget(self.status_selection_label)
         self.statusBar().addPermanentWidget(self.status_view_label)
+        self.statusBar().addPermanentWidget(self.status_ai_btn)
         self._disable_wheel_on_inputs()
         if not self.restore_layout_state():
             self._fit_window_to_screen()
@@ -241,7 +255,7 @@ class StructAIViewerWindow(
         self.addAction(self.action_toggle_inspector)
 
         self.action_toggle_result_center = QAction("结果中心 / Result Center", self)
-        self.action_toggle_result_center.setShortcut("Alt+2")
+        self.action_toggle_result_center.setShortcuts(["Alt+2", "Alt+0"])
         self.action_toggle_result_center.triggered.connect(
             lambda: self.bottom_drawer.set_expanded(not self.bottom_drawer.is_expanded())
         )
@@ -384,10 +398,14 @@ class StructAIViewerWindow(
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
-        was_2d = hasattr(self, "doc_tabs") and self.doc_tabs.current_index() == 3
+        was_2d = hasattr(self, "doc_tabs") and (
+            self.doc_tabs.is_layout2d_tab_active()
+            if hasattr(self.doc_tabs, "is_layout2d_tab_active")
+            else self.doc_tabs.current_index() == 3
+        )
         self.new_model()
         if was_2d and hasattr(self, "doc_tabs"):
-            self.doc_tabs.set_current_index(3)
+            self.doc_tabs.show_layout2d_tab()
 
     def close_model(self) -> None:
         """Close the current structural model and reset all viewports and panels."""
@@ -467,10 +485,15 @@ class StructAIViewerWindow(
     def _update_window_title(self) -> None:
         if self._model is None:
             self.setWindowTitle("StructAI 3D Workbench")
+            if hasattr(self, "header_bar"):
+                self.header_bar.set_project_state("", dirty=False)
             return
         project = self._model.meta.project or (self._model_path.name if self._model_path else "USM")
-        dirty_mark = " *" if (self.edit_session is not None and self.edit_session.is_dirty) else ""
+        is_dirty = bool(self.edit_session is not None and self.edit_session.is_dirty)
+        dirty_mark = " *" if is_dirty else ""
         self.setWindowTitle(f"StructAI 3D Workbench - {project}{dirty_mark}")
+        if hasattr(self, "header_bar"):
+            self.header_bar.set_project_state(project, dirty=is_dirty)
 
     def _try_autoload_sibling_results(self) -> bool:
         """Auto-load a sibling ``*_results.usm`` or ``*_results.json`` when results are absent."""
@@ -759,9 +782,13 @@ class StructAIViewerWindow(
     def _apply_bg_theme(self, color: str) -> None:
         super()._apply_bg_theme(color)
         self._style_orientation_marker()
+        light = is_light_background(resolve_background_color(color))
         if hasattr(self, "workbench_panel"):
-            bg_hex = resolve_background_color(color)
-            self.workbench_panel.apply_theme(is_light_background(bg_hex))
+            self.workbench_panel.apply_theme(light)
+        if hasattr(self, "model_tree_panel") and hasattr(self.model_tree_panel, "apply_icon_theme"):
+            self.model_tree_panel.apply_icon_theme(light)
+        if hasattr(self, "inspector_panel") and hasattr(self.inspector_panel, "apply_icon_theme"):
+            self.inspector_panel.apply_icon_theme(light)
 
     def set_background_color(self, color: str) -> None:
         """Switch viewport background color and adapt UI/VTK contrast theme without switching tabs."""

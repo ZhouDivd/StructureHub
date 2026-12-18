@@ -205,9 +205,10 @@ def test_viewer_2d_tab_split_and_blank_model_drawing() -> None:
     try:
         viewer.resize(1600, 900)
         viewer.show()
-        assert viewer.doc_tabs.tab_widget.tabText(3) == "2D 布置"
+        l2d_idx = viewer.doc_tabs._layout2d_tab_index
+        assert viewer.doc_tabs.tab_widget.tabText(l2d_idx) == "2D 布置"
         viewer.doc_tabs.show_layout2d_tab()
-        assert viewer.doc_tabs.current_index() == 3
+        assert viewer.doc_tabs.is_layout2d_tab_active() is True
 
         # Draw directly on a blank model from Layout2DPanel
         lp = viewer.layout2d_panel
@@ -253,11 +254,11 @@ def test_viewer_2d_tab_split_and_blank_model_drawing() -> None:
         proj = extract_plane_projection(viewer._model, lp._active_plane)
         assert len(proj.members) >= 3
 
-        # Turn split off cleanly back to Tab 3, then back on and verify remembered sizes
+        # Turn split off cleanly back to 2D tab, then back on and verify remembered sizes
         lp.split_2d3d_btn.setChecked(False)
         app.processEvents()
         assert viewer.doc_tabs.is_layout2d_split_active() is False
-        assert viewer.doc_tabs.current_index() == 3
+        assert viewer.doc_tabs.is_layout2d_tab_active() is True
 
         lp.split_2d3d_btn.setChecked(True)
         app.processEvents()
