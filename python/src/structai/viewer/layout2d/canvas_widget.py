@@ -91,6 +91,7 @@ class Layout2DCanvas(CanvasPainterMixin, CanvasInputMixin, QWidget):
         self._active_snap: SnapResult | None = None
         self._selected_items: set[tuple[str, str]] = set()
         self._candidate_proposal: Any | None = None
+        self._wall_load_preview: Any | None = None
         self._light_theme: bool = False
         self._dark_theme: bool = True
         self._last_draw_tool: DrawToolKind = DrawToolKind.BEAM
@@ -192,6 +193,10 @@ class Layout2DCanvas(CanvasPainterMixin, CanvasInputMixin, QWidget):
 
     def set_candidate_proposal(self, proposal: Any | None) -> None:
         self._candidate_proposal = proposal
+        self.update()
+
+    def set_wall_load_preview(self, plan: Any | None) -> None:
+        self._wall_load_preview = plan
         self.update()
 
     def world_to_screen(self, u: float, v: float) -> QPointF:

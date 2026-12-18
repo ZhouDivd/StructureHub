@@ -450,7 +450,7 @@ def test_tools_module_has_zero_pyside6_imports() -> None:
 def test_registry_contains_16_tools_and_openai_schemas() -> None:
     reg: ToolRegistry = build_default_registry()
     specs = reg.list_specs()
-    assert len(specs) == 44
+    assert len(specs) == 47
     names = {s.name for s in specs}
     assert names == {
         "get_model_summary",
@@ -482,6 +482,9 @@ def test_registry_contains_16_tools_and_openai_schemas() -> None:
         "layout2d_apply_detected_candidates",
         "layout2d_draw_elements",
         "layout2d_infill_secondary_beams",
+        "create_story",
+        "copy_story",
+        "assemble_stories",
         "yjk_status",
         "yjk_export_ydb",
         "yjk_import_ydb",
@@ -499,7 +502,7 @@ def test_registry_contains_16_tools_and_openai_schemas() -> None:
         "add_scene_elements",
     }
     openai_tools = reg.to_openai_tools()
-    assert len(openai_tools) == 44
+    assert len(openai_tools) == 47
     assert all(t["type"] == "function" and "name" in t["function"] for t in openai_tools)
 
 

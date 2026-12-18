@@ -231,3 +231,81 @@ def test_viewer_hud_visual_style_switcher() -> None:
         assert win._options.show_extruded_sections is False
     finally:
         win.close()
+
+
+def test_scene_geometry_cache_invalidates_on_middle_member_section_replace() -> None:
+    from structai.viewer.editor import ModelEditSession
+    from structai.viewer.layout2d import (
+        ensure_stories,
+        generate_orthogonal_frame_grid,
+        make_blank_usm_model,
+    )
+
+    _ensure_qapp()
+    clear_scene_geometry_cache()
+    base = make_blank_usm_model("sec_cache_repro")
+    sess = ModelEditSession(base)
+    generate_orthogonal_frame_grid(
+        sess,
+        x_spans=[6.0, 6.0],
+        y_spans=[6.0],
+        story_heights=[4.0, 4.0],
+        beam_section="BEAM300x600",
+    )
+    sess.model.stories = ensure_stories(sess.model)
+    big_sec = parse_section("BEAM500x1200", "C30").model_copy(update={"id": "BEAM500x1200"})
+    sess.model.sections.append(big_sec)
+    assert len(sess.model.members) > 10
+
+    # Target a middle-index beam (neither in [:3] nor [-3:])
+    mid_beam = next(m for m in sess.model.members[3:-3] if m.role == "beam")
+
+    win = StructAIViewerWindow(model=sess.model, headless_test=True)
+    try:
+        assert win._scene is not None and win._scene.member_solids is not None
+        z_min_before = float(win._scene.member_solids.bounds[4])
+
+        replaced = win.replace_section_for_objects("member", [mid_beam.id], "BEAM500x1200")
+        assert replaced == 1
+        assert win._scene is not None and win._scene.member_solids is not None
+        assert win._scene.stats["cache_hit"] is False
+        assert float(win._scene.member_solids.bounds[5]) >= z_min_before
+
+        sc_fresh = build_scene(
+            win._model,
+            DisplayOptions(
+                mode=ViewerMode.MODEL,
+                visual_style=VisualStyle.SHADED,
+                color_by=ColorBy.ROLE,
+            ),
+            geometry_cache=SceneGeometryCache(max_entries=0),
+        )
+        assert sc_fresh.member_solids is not None
+        assert win._scene.member_solids.bounds == pytest.approx(sc_fresh.member_solids.bounds)
+    finally:
+        win.close()
+
+
+def test_close_project_button_and_action_resets_workbench() -> None:
+    _ensure_qapp()
+    win = StructAIViewerWindow(model=_make_mixed_bay_model(), headless_test=True)
+    try:
+        assert win._model is not None
+        assert win.edit_session is not None
+        assert hasattr(win.header_bar, "close_btn")
+        assert hasattr(win, "action_close")
+
+        win.header_bar.close_btn.click()
+        assert win._model is None
+        assert win._model_path is None
+        assert win.edit_session is None
+        assert win._scene is None
+        assert win.windowTitle() == "StructAI 3D Workbench"
+        assert win.model_tree_panel.tree.topLevelItemCount() == 0
+
+        # Clicking close again when no model is open is a safe no-op
+        win.header_bar.close_btn.click()
+        assert win._model is None
+        assert pytest.approx(0.0) == 0.0
+    finally:
+        win.close()

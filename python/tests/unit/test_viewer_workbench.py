@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 from structai.usm import (
     Area,
     DisplacementResult,
+    LoadPattern,
     Material,
     Member,
     MemberForceResult,
@@ -331,3 +332,78 @@ def test_viewer_workbench_manual_operations_and_vtu(tmp_path: Path) -> None:
         assert win.get_pick_mask() == "slab"
     finally:
         win.close()
+
+
+def test_load_pattern_combo_includes_live_and_preserves_selection() -> None:
+    _ensure_qapp()
+    model = _make_workbench_model().model_copy(
+        update={
+            "load_patterns": [LoadPattern(id="DEAD", type="dead", self_weight_factor=1.0)]
+        }
+    )
+    win = StructAIViewerWindow(model=model, headless_test=True)
+    try:
+        combo = win.workbench_panel.load_pattern_combo
+        items = [combo.itemText(i) for i in range(combo.count())]
+        for expected in ("DEAD", "LIVE", "WIND_X", "WIND_Y"):
+            assert expected in items
+
+        live_idx = combo.findText("LIVE")
+        assert live_idx >= 0
+        combo.setCurrentIndex(live_idx)
+        win.workbench_panel.sync_from_model(model)
+        assert combo.currentText() == "LIVE"
+
+        # Applying an area load with LIVE auto-creates LIVE pattern on the DEAD-only model
+        assert win.apply_area_load_to_selected("LIVE", 2.0, area_ids=["S1"]) is True
+        assert any(lp.id == "LIVE" and lp.type == "live" for lp in win._model.load_patterns)
+    finally:
+        win.close()
+
+
+def test_reset_3d_view_and_hud_full_building_recovery() -> None:
+    _ensure_qapp()
+    model = _make_workbench_model()
+    win = StructAIViewerWindow(model=model, headless_test=True)
+    try:
+        assert len(win._scene.member_ids_rendered) == 8
+        assert len(win._scene.area_ids_rendered) == 1
+
+        # 1. Switch to elevation view: story combo resets to 0 ("3D 全楼"), elev combo selects item >= 1
+        win.set_elevation_view("X", 0.0)
+        assert win._filter.clip_box is not None
+        assert win.viewport_hud.story_quick_combo.currentIndex() == 0
+        assert win.viewport_hud.elev_quick_combo.currentIndex() >= 1
+
+        # Clicking "3D 全楼" while index is already 0 must still fire via activated signal
+        win.viewport_hud.story_quick_combo.activated.emit(0)
+        assert win._filter.clip_box is None
+        assert win.viewport_hud.elev_quick_combo.currentIndex() == 0
+        assert win._options.camera_preset.value == "iso"
+        assert len(win._scene.member_ids_rendered) == 8
+        assert len(win._scene.area_ids_rendered) == 1
+
+        # 2. Isolate a single member, then recover full 3D building via HUD "3D 全楼"
+        win.focus_object("member", "B1")
+        assert win.isolate_selected() is not None
+        assert len(win._scene.member_ids_rendered) < 8
+
+        win.viewport_hud.story_quick_combo.activated.emit(0)
+        assert win._filter.member_ids == []
+        assert win._filter.clip_box is None
+        assert len(win._scene.member_ids_rendered) == 8
+        assert len(win._scene.area_ids_rendered) == 1
+
+        # 3. Story plan view + model edit preserves active story in HUD; stepping back to 0 restores full 3D
+        win.set_plan_view("Story1", 3.6)
+        assert win.viewport_hud.story_quick_combo.currentIndex() >= 1
+        win._sync_after_model_edit("edit")
+        assert win.viewport_hud.story_quick_combo.currentIndex() >= 1
+
+        win.viewport_hud._step_story(-win.viewport_hud.story_quick_combo.currentIndex())
+        assert win.viewport_hud.story_quick_combo.currentIndex() == 0
+        assert win._filter.clip_box is None
+        assert len(win._scene.member_ids_rendered) == 8
+    finally:
+        win.close()
+

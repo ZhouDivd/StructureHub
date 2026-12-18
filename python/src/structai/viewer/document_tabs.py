@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QTabWidget,
     QVBoxLayout,
@@ -74,6 +75,10 @@ class DocumentViewportTabs(QWidget):
         self.global_splitter.setChildrenCollapsible(False)
         self.global_splitter.setHandleWidth(7)
         self.global_splitter.setOpaqueResize(True)
+        # The persistent 296px inspector leaves less room for 2D/3D split mode.
+        # Ignore the VTK host's large size hint horizontally so the user can
+        # still allocate ~70% to the 2D editor while keeping a 250px 3D view.
+        global_widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self.global_splitter.addWidget(global_widget)
         global_layout.addWidget(self.global_splitter)
         self.tab_widget.addTab(self.global_page, "整体结构 3D")
@@ -179,7 +184,11 @@ class DocumentViewportTabs(QWidget):
         self.set_current_index(1)
 
     def show_results_table_tab(self) -> None:
-        """Switch to the Results Data Table tab."""
+        """Open results in the bottom Result Center when attached."""
+        result_center = getattr(self, "results_center", None)
+        if result_center is not None:
+            result_center.show_results()
+            return
         self.set_current_index(2)
 
     def show_layout2d_tab(self) -> None:

@@ -29,6 +29,7 @@ class UnderlayDrawerWidget(QFrame):
     detectRequested = Signal()
     acceptCandidatesRequested = Signal()
     clearCandidatesRequested = Signal()
+    wallLoadAssignRequested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -91,6 +92,13 @@ class UnderlayDrawerWidget(QFrame):
         self.detect_cand_btn = QPushButton("识别底图柱/墙预览", self)
         self.detect_cand_btn.clicked.connect(self.detectRequested.emit)
         u_lay.addWidget(self.detect_cand_btn)
+
+        self.wall_load_btn = QPushButton("建筑墙自动导荷...", self)
+        self.wall_load_btn.setToolTip(
+            "按墙容重自动识别底图隔墙：距梁≤500mm输梁上，>500mm输板上线荷载"
+        )
+        self.wall_load_btn.clicked.connect(self.wallLoadAssignRequested.emit)
+        u_lay.addWidget(self.wall_load_btn)
 
         cand_row = QHBoxLayout()
         self.accept_cand_btn = QPushButton("写入模型", self)

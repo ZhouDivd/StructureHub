@@ -184,8 +184,24 @@ def _parse_wall_section(row: dict[str, Any], used_ids: set[str]) -> Section:
 
 def _read_stories(conn: sqlite3.Connection) -> list[_NaturalFloor]:
     std_heights: dict[int, float] = {}
-    for row in fetch_rows_dict(conn, "tblStdFlr", ("ID", "Height")):
-        std_heights[_as_int(row.get("id"))] = _as_float(row.get("height"))
+    std_nos: dict[int, int] = {}
+    for idx, row in enumerate(
+        fetch_rows_dict(conn, "tblStdFlr", ("ID", "No_", "Height"), order_by_sql="ID"),
+        start=1,
+    ):
+        sf_id = _as_int(row.get("id"))
+        std_heights[sf_id] = _as_float(row.get("height"))
+        raw_std_no = _as_int(row.get("no_"), 0)
+        std_nos[sf_id] = raw_std_no if raw_std_no > 0 else idx
+
+    basement_count = 0
+    for row in fetch_rows_dict(
+        conn,
+        "tblProjectPara",
+        ("ID", "ParaVal"),
+        where_sql="ID = 104",
+    ):
+        basement_count = max(0, _as_int(row.get("paraval"), 0))
 
     floor_rows = fetch_rows_dict(
         conn,
@@ -196,13 +212,20 @@ def _read_stories(conn: sqlite3.Connection) -> list[_NaturalFloor]:
     floors: list[_NaturalFloor] = []
     for idx, row in enumerate(floor_rows, start=1):
         no = _as_int(row.get("no_"), idx)
+        if no <= 0:
+            no = idx
         std_flr_id = _as_int(row.get("stdflrid"))
         raw_h = _as_float(row.get("height"))
         if raw_h <= 0.0:
             raw_h = std_heights.get(std_flr_id, 0.0)
-        bot_m = _as_float(row.get("levelb")) * _MM_TO_M
+        level_b_mm = _as_float(row.get("levelb"))
+        bot_m = level_b_mm * _MM_TO_M
         height_m = raw_h * _MM_TO_M
         name = str(row.get("name") or "").strip() or f"Story{no}"
+        std_floor_no = std_nos.get(std_flr_id)
+        if std_floor_no is None or std_floor_no <= 0:
+            std_floor_no = std_flr_id if std_flr_id > 0 else no
+        is_basement = (level_b_mm < -500.0) or (basement_count > 0 and no <= basement_count)
         floors.append(
             _NaturalFloor(
                 no=no,
@@ -211,6 +234,8 @@ def _read_stories(conn: sqlite3.Connection) -> list[_NaturalFloor]:
                 bot_m=bot_m,
                 height_m=height_m,
                 top_m=bot_m + height_m,
+                std_floor_no=std_floor_no,
+                is_basement=is_basement,
             )
         )
     return floors
@@ -486,7 +511,7 @@ def _read_ydb_tables(conn: sqlite3.Connection) -> _YdbTablesData:
     all_load_segs = fetch_rows_dict(
         conn,
         "tblLoadSeg",
-        ("ID", "SectID", "Type", "ElementID", "StdFlrID"),
+        ("ID", "SectID", "Type", "ElementID", "strParas1", "StdFlrID"),
         order_by_sql="ID",
     )
 

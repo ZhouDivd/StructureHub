@@ -114,18 +114,50 @@ def _build_model_geometry_cache_key(
     build_areas: bool,
     extrude_areas: bool,
 ) -> tuple[Any, ...]:
+    sections_fp = tuple(
+        (
+            s.id,
+            s.shape,
+            s.material_id,
+            tuple(sorted((k, round(float(v), 6)) for k, v in s.dims.items())),
+        )
+        for s in model.sections
+    )
+    nodes_fp = tuple(
+        (n.id, round(float(n.xyz[0]), 5), round(float(n.xyz[1]), 5), round(float(n.xyz[2]), 5))
+        for n in model.nodes
+    )
+    members_fp = tuple(
+        (
+            m.id,
+            m.i_node,
+            m.j_node,
+            m.section_id,
+            m.role,
+            round(float(m.beta), 4),
+            int(m.cardinal_point),
+            tuple(round(float(v), 5) for v in m.offset_local),
+        )
+        for m in model.members
+    )
+    areas_fp = tuple(
+        (
+            a.id,
+            a.type,
+            round(float(a.thickness), 5),
+            a.section_id,
+            a.material_id,
+            tuple(a.node_ids),
+        )
+        for a in model.areas
+    )
+    materials_fp = tuple((mat.id, mat.type) for mat in model.materials)
     model_fp = (
-        id(model),
-        len(model.nodes),
-        len(model.members),
-        len(model.areas),
-        len(model.sections),
-        len(model.materials),
-        tuple((m.id, m.section_id) for m in model.members[:3]),
-        tuple((m.id, m.section_id) for m in model.members[-3:]),
-        tuple(model.nodes[0].xyz) if model.nodes else (),
-        tuple(model.nodes[-1].xyz) if model.nodes else (),
-        tuple((a.id, round(a.thickness, 4)) for a in model.areas[:2]),
+        sections_fp,
+        nodes_fp,
+        members_fp,
+        areas_fp,
+        materials_fp,
     )
     view_fp = (
         flt.model_dump_json() if flt is not None else "",

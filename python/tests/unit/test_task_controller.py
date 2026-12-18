@@ -121,3 +121,32 @@ def test_token_raise_only_when_cancelled() -> None:
         pass
     else:  # pragma: no cover - defensive
         raise AssertionError("expected TaskCancelled")
+
+
+def test_task_controller_exposes_busy_and_is_busy_and_copilot_host_trigger() -> None:
+    from types import SimpleNamespace
+
+    from structai.viewer.actions.copilot_host import _ViewerCopilotHost
+
+    controller = TaskController()
+    assert controller.busy is False
+    assert controller.is_busy is False
+
+    called: list[str] = []
+    dummy_win = SimpleNamespace(
+        _model=object(),
+        _tasks=controller,
+        _on_run_etabs_clicked=lambda: called.append("etabs"),
+        _on_run_abaqus_clicked=lambda **kw: called.append("abaqus"),
+    )
+    host = _ViewerCopilotHost(dummy_win)
+    msg = host.trigger_etabs_solve()
+    assert called == ["etabs"]
+    assert "ETABS 22" in msg
+
+    controller._busy = True
+    controller._label = "ETABS"
+    assert controller.is_busy is True
+    assert "已有后台任务在运行" in host.trigger_etabs_solve()
+    assert "已有后台任务在运行" in host.trigger_abaqus_solve()
+    assert "已有后台任务在运行" in host.trigger_report_build()

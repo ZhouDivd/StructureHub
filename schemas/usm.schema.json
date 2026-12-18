@@ -208,7 +208,37 @@
               "val_i": { "type": "number" },
               "val_j": { "type": "number" },
               "dist_i": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.0 },
-              "dist_j": { "type": "number", "minimum": 0, "maximum": 1, "default": 1.0 }
+              "dist_j": { "type": "number", "minimum": 0, "maximum": 1, "default": 1.0 },
+              "source_tag": { "type": "string", "default": "" }
+            }
+          }
+        },
+        "slab_line": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["area_id", "pattern", "p1", "p2", "val_i", "val_j"],
+            "additionalProperties": false,
+            "properties": {
+              "area_id": { "type": "string", "minLength": 1 },
+              "pattern": { "type": "string", "minLength": 1 },
+              "direction": { "type": "string", "default": "gravity" },
+              "p1": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "p2": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "val_i": { "type": "number" },
+              "val_j": { "type": "number" },
+              "width": { "type": "number", "exclusiveMinimum": 0, "default": 0.2 },
+              "source_tag": { "type": "string", "default": "" }
             }
           }
         },
@@ -482,6 +512,23 @@
             "maxItems": 6,
             "default": null
           }
+        }
+      }
+    },
+    "stories": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["no", "name", "std_floor_no", "bottom_z", "height"],
+        "additionalProperties": false,
+        "properties": {
+          "no": { "type": "integer", "minimum": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "std_floor_no": { "type": "integer", "minimum": 1 },
+          "bottom_z": { "type": "number" },
+          "height": { "type": "number", "exclusiveMinimum": 0 },
+          "is_basement": { "type": "boolean", "default": false }
         }
       }
     }

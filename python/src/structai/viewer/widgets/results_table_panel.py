@@ -6,6 +6,7 @@ import math
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -25,6 +26,7 @@ from structai.viewer.state import (
     infer_member_group,
     infer_member_story,
 )
+from structai.viewer.themes import get_theme_tokens
 
 
 class _NumericTableItem(QTableWidgetItem):
@@ -38,6 +40,27 @@ class _NumericTableItem(QTableWidgetItem):
         return super().__lt__(other)
 
 
+# Custom item roles attached to the D/C stress-ratio cell.
+_ROLE_STEEL = Qt.ItemDataRole.UserRole + 1
+_ROLE_DC = Qt.ItemDataRole.UserRole + 2
+
+# Columns that carry numeric engineering data (right aligned, monospace).
+_NUMERIC_COLUMNS = (4, 5, 6, 7, 8)
+
+_MONO_FAMILIES = ("JetBrains Mono", "Consolas", "monospace")
+
+# D/C utilization thresholds.
+_DC_WARN = 0.8
+_DC_FAIL = 1.0
+
+
+def _mono_font() -> QFont:
+    font = QFont()
+    font.setFamilies(list(_MONO_FAMILIES))
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    return font
+
+
 class ResultsTablePanel(QWidget):
     """Bottom dock table of member results with bidirectional 3D pick linkage."""
 
@@ -49,7 +72,7 @@ class ResultsTablePanel(QWidget):
         "角色",
         "楼层",
         "截面",
-        "P (kN)",
+        "N (kN)",
         "V2 (kN)",
         "M3 (kN·m)",
         "最大位移 (mm)",
@@ -60,6 +83,7 @@ class ResultsTablePanel(QWidget):
         super().__init__(parent)
         self._syncing_selection = False
         self._member_to_row: dict[str, int] = {}
+        self._light_theme: bool = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 4, 6, 4)
@@ -90,6 +114,91 @@ class ResultsTablePanel(QWidget):
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
         layout.addWidget(self.table, stretch=1)
 
+    # ------------------------------------------------------------------
+    # Theme / readability
+    # ------------------------------------------------------------------
+    def apply_theme(self, light: bool) -> None:
+        """Recompute row highlight colours for an existing light or dark theme.
+
+        Non-steel members are never colour-coded. Called after ``populate`` as
+        well so the panel stays readable when the viewer switches themes.
+        """
+        self._light_theme = bool(light)
+        for row in range(self.table.rowCount()):
+            self._style_row(row)
+            for col in _NUMERIC_COLUMNS:
+                item = self.table.item(row, col)
+                if item is not None:
+                    item.setFont(_mono_font())
+
+    def _row_tone(self, row: int) -> str:
+        """Classify a row as ``err`` / ``warn`` / ``ok`` / ``none``."""
+        dc_item = self.table.item(row, 8)
+        if dc_item is None:
+            return "none"
+        is_steel = bool(dc_item.data(_ROLE_STEEL))
+        dc = dc_item.data(_ROLE_DC)
+        if not is_steel or not isinstance(dc, (int, float)):
+            return "none"
+        ratio = float(dc)
+        if ratio > _DC_FAIL:
+            return "err"
+        if ratio > _DC_WARN:
+            return "warn"
+        return "ok"
+
+    def _style_row(self, row: int) -> None:
+        """Apply theme-aware background / foreground to every cell of ``row``.
+
+        Over-utilized rows (D/C > 1) are highlighted across the whole row in the
+        error tone; warning rows (0.8 < D/C <= 1) use the warning tone across
+        the whole row. Satisfactory steel members keep an OK tint on the D/C
+        cell only, and non-steel members are left uncoloured.
+        """
+        tokens = get_theme_tokens(self._light_theme)
+        tone = self._row_tone(row)
+
+        # Reset any previous highlight before re-applying the current tone.
+        for col in range(self.table.columnCount()):
+            cell = self.table.item(row, col)
+            if cell is None:
+                continue
+            cell.setData(Qt.ItemDataRole.BackgroundRole, None)
+            cell.setData(Qt.ItemDataRole.ForegroundRole, None)
+
+        if tone == "none":
+            return
+
+        if tone == "err":
+            bg, fg = tokens["status_err_bg"], tokens["status_err_fg"]
+        elif tone == "warn":
+            bg, fg = tokens["status_warn_bg"], tokens["status_warn_fg"]
+        else:
+            bg, fg = tokens["status_ok_bg"], tokens["status_ok_fg"]
+
+        if tone in ("err", "warn"):
+            for col in range(self.table.columnCount()):
+                cell = self.table.item(row, col)
+                if cell is None:
+                    continue
+                cell.setBackground(QBrush(QColor(bg)))
+                cell.setForeground(QBrush(QColor(fg)))
+        else:
+            dc_item = self.table.item(row, 8)
+            if dc_item is not None:
+                dc_item.setBackground(QBrush(QColor(bg)))
+                dc_item.setForeground(QBrush(QColor(fg)))
+
+    def _make_numeric_item(self, value: float, text: str) -> _NumericTableItem:
+        item = _NumericTableItem(text)
+        item.setData(Qt.ItemDataRole.UserRole, float(value))
+        item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        item.setFont(_mono_font())
+        return item
+
+    # ------------------------------------------------------------------
+    # Data population
+    # ------------------------------------------------------------------
     def populate(self, model: UsmModel | None, case_name: str = "") -> None:
         """Populate table rows for ``model`` under ``case_name``."""
         self._syncing_selection = True
@@ -190,19 +299,18 @@ class ResultsTablePanel(QWidget):
                 self.table.setItem(row_idx, 2, QTableWidgetItem(story_or_group))
                 self.table.setItem(row_idx, 3, QTableWidgetItem(mem.section_id))
 
-                for col, val, fmt in (
-                    (4, p_max, f"{p_max:.2f}"),
-                    (5, v2_max, f"{v2_max:.2f}"),
-                    (6, m3_max, f"{m3_max:.2f}"),
-                    (7, disp_mm, f"{disp_mm:.2f}"),
-                    (8, dc, f"{dc:.3f}" if steel else "-"),
-                ):
-                    num_item = _NumericTableItem(fmt)
-                    num_item.setData(Qt.ItemDataRole.UserRole, float(val))
-                    if col == 8 and not steel:
-                        num_item.setToolTip("混凝土构件不验算钢结构应力比")
-                    num_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                    self.table.setItem(row_idx, col, num_item)
+                self.table.setItem(row_idx, 4, self._make_numeric_item(p_max, f"{p_max:.2f}"))
+                self.table.setItem(row_idx, 5, self._make_numeric_item(v2_max, f"{v2_max:.2f}"))
+                self.table.setItem(row_idx, 6, self._make_numeric_item(m3_max, f"{m3_max:.2f}"))
+                self.table.setItem(row_idx, 7, self._make_numeric_item(disp_mm, f"{disp_mm:.2f}"))
+
+                dc_item = self._make_numeric_item(dc, f"{dc:.3f}" if steel else "-")
+                dc_item.setData(_ROLE_STEEL, steel)
+                dc_item.setData(_ROLE_DC, float(dc) if steel else None)
+                if not steel:
+                    dc_item.setToolTip("混凝土构件不验算钢结构应力比")
+                self.table.setItem(row_idx, 8, dc_item)
+                self._style_row(row_idx)
 
             self.count_label.setText(f"{len(model.members)} 条记录")
         finally:

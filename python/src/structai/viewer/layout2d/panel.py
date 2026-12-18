@@ -6,9 +6,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton, QWidget
+from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QPushButton, QWidget
 
-from structai.usm import Material, Meta, UsmModel
+from structai.usm import Material, Meta, StoryDef, UsmModel
 from structai.viewer.editor import RESTRAINT_PRESETS, ModelEditSession
 from structai.viewer.layout2d.dialogs import (
     _BatchSecondaryBeamDialog,
@@ -22,6 +22,18 @@ from structai.viewer.layout2d.panel_builders import (
     _TOOL_SPECS,
     Layout2DPanelBuildersMixin,
     _pair_widget,
+)
+from structai.viewer.layout2d.story_dialogs import (
+    CopyStoryDialog,
+    CreateStoryDialog,
+    StoryAssemblyDialog,
+)
+from structai.viewer.layout2d.story_ops import (
+    assemble_stories,
+    copy_story,
+    create_story,
+    ensure_stories,
+    sync_standard_floor,
 )
 from structai.viewer.layout2d.tools_draw import DrawToolKind, parse_cad_coordinate
 from structai.viewer.layout2d.topology_ops import (
@@ -123,8 +135,14 @@ class Layout2DPanel(Layout2DPanelBuildersMixin, QWidget):
         self._model = model
         self._edit_session = edit_session
         prev_name = self._active_plane.name if self._active_plane else None
+        prev_story_no = self._active_plane.story_no if self._active_plane else None
+        prev_std_no = self._active_plane.std_floor_no if self._active_plane else None
         self._planes = build_working_planes(model)
-        self._sync_plane_combo(keep_name=prev_name)
+        self._sync_plane_combo(
+            keep_name=prev_name,
+            keep_story_no=prev_story_no,
+            keep_std_floor_no=prev_std_no,
+        )
 
         if model is not None and model.sections:
             existing = {self.section_combo.itemText(i) for i in range(self.section_combo.count())}
@@ -134,27 +152,166 @@ class Layout2DPanel(Layout2DPanelBuildersMixin, QWidget):
                     existing.add(sec.id)
         self.refresh_projection(fit_view=fit_view)
 
-    def _sync_plane_combo(self, keep_name: str | None) -> None:
+    def _sync_plane_combo(
+        self,
+        keep_name: str | None,
+        *,
+        keep_story_no: int | None = None,
+        keep_std_floor_no: int | None = None,
+    ) -> None:
         self.plane_combo.blockSignals(True)
         try:
             self.plane_combo.clear()
             for pl in self._planes:
                 self.plane_combo.addItem(pl.name, pl)
             target_idx = 0
+            matched = False
             if keep_name:
                 for i, pl in enumerate(self._planes):
                     if pl.name == keep_name:
+                        target_idx = i
+                        matched = True
+                        break
+            if not matched and (keep_story_no is not None or keep_std_floor_no is not None):
+                for i, pl in enumerate(self._planes):
+                    if pl.kind != "story_plan":
+                        continue
+                    if (keep_story_no is not None and pl.story_no == keep_story_no) or (
+                        keep_std_floor_no is not None and pl.std_floor_no == keep_std_floor_no
+                    ):
                         target_idx = i
                         break
             self.plane_combo.setCurrentIndex(target_idx)
             self._active_plane = self._planes[target_idx]
         finally:
             self.plane_combo.blockSignals(False)
+        self._update_std_floor_badge()
 
     def _on_plane_changed(self, idx: int) -> None:
         if 0 <= idx < len(self._planes):
             self._active_plane = self._planes[idx]
+            self._update_std_floor_badge()
             self.refresh_projection(fit_view=False)
+
+    def _update_std_floor_badge(self) -> None:
+        if not hasattr(self, "std_floor_badge"):
+            return
+        plane = self._active_plane
+        linked = getattr(plane, "linked_story_names", ()) or ()
+        std_no = getattr(plane, "std_floor_no", None)
+        if std_no is not None and len(linked) > 1:
+            self.std_floor_badge.setText(
+                f"联动标准层 {std_no} → {linked[0]}~{linked[-1]} ({len(linked)}层)"
+            )
+            self.std_floor_badge.setVisible(True)
+        else:
+            self.std_floor_badge.clear()
+            self.std_floor_badge.setVisible(False)
+
+    def _select_plane_for_story(self, story: StoryDef | None) -> None:
+        self._planes = build_working_planes(self._model)
+        if story is not None:
+            self._sync_plane_combo(
+                keep_name=None,
+                keep_story_no=int(story.no),
+                keep_std_floor_no=int(story.std_floor_no),
+            )
+        else:
+            self._sync_plane_combo(keep_name=None)
+
+    def _on_create_story_dialog(self) -> None:
+        try:
+            sess = self._active_session()
+            stories = ensure_stories(sess.model)
+            dlg = CreateStoryDialog(
+                existing_stories=stories,
+                active_story_no=self._active_plane.story_no,
+                parent=self,
+                light_theme=self._light_theme,
+            )
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            created = create_story(sess, **dlg.values())
+            self._model = sess.model
+            self._select_plane_for_story(created)
+            self._finish_edit(
+                f"已新建楼层 {created.name} (H={created.height:.2f} m, "
+                f"Z={created.bottom_z:.2f}~{created.top_z:.2f} m)",
+                fit=False,
+                sync_std_floor=False,
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "新建楼层失败", str(exc))
+
+    def _on_copy_story_dialog(self) -> None:
+        try:
+            sess = self._active_session()
+            stories = ensure_stories(sess.model)
+            dlg = CopyStoryDialog(
+                existing_stories=stories,
+                active_story_no=self._active_plane.story_no,
+                parent=self,
+                light_theme=self._light_theme,
+            )
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            vals = dlg.values()
+            targets = copy_story(sess, **vals)
+            if not targets:
+                self.prompt_label.setText("未选择目标楼层，未执行复制")
+                return
+            self._model = sess.model
+            self._select_plane_for_story(targets[0])
+            names_str = ", ".join(t.name for t in targets[:4])
+            if len(targets) > 4:
+                names_str += f" 等{len(targets)}层"
+            link_msg = "（已关联标准层）" if vals.get("link_standard_floor") else ""
+            self._finish_edit(
+                f"已复制楼层至 {names_str}{link_msg}",
+                fit=False,
+                sync_std_floor=False,
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "复制楼层失败", str(exc))
+
+    def _on_assemble_stories_dialog(self) -> None:
+        try:
+            sess = self._active_session()
+            stories = ensure_stories(sess.model)
+            dlg = StoryAssemblyDialog(
+                stories=stories,
+                model=sess.model,
+                parent=self,
+                light_theme=self._light_theme,
+            )
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            base_elev, rows, include_loads = dlg.result_payload()
+            if not rows:
+                return
+            assembled = assemble_stories(
+                sess,
+                base_elevation_m=base_elev,
+                rows=rows,
+                include_loads=include_loads,
+            )
+            self._model = sess.model
+            target_story: StoryDef | None = assembled[0] if assembled else None
+            if assembled and self._active_plane.std_floor_no is not None:
+                match = next(
+                    (s for s in assembled if s.std_floor_no == self._active_plane.std_floor_no),
+                    None,
+                )
+                if match is not None:
+                    target_story = match
+            self._select_plane_for_story(target_story)
+            self._finish_edit(
+                f"已完成楼层组装：共 {len(assembled)} 个自然层",
+                fit=True,
+                sync_std_floor=False,
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "楼层组装失败", str(exc))
 
     def refresh_projection(self, *, fit_view: bool = False) -> None:
         proj = extract_plane_projection(
@@ -592,7 +749,27 @@ class Layout2DPanel(Layout2DPanelBuildersMixin, QWidget):
         except Exception as exc:
             QMessageBox.critical(self, "梁顶平齐失败", str(exc))
 
-    def _finish_edit(self, note: str, *, fit: bool = False) -> None:
+    def _finish_edit(
+        self,
+        note: str,
+        *,
+        fit: bool = False,
+        sync_std_floor: bool = True,
+    ) -> None:
+        if (
+            sync_std_floor
+            and self._edit_session is not None
+            and self._active_plane.story_no is not None
+            and len(self._active_plane.linked_story_names) > 1
+        ):
+            synced = sync_standard_floor(
+                self._edit_session,
+                self._active_plane.story_no,
+                coalesce_with_last_edit=True,
+            )
+            if synced > 0:
+                self._model = self._edit_session.model
+                note = f"{note}（已同步至同标准层其余 {synced} 层）"
         if self._edit_session is not None:
             self._model = self._edit_session.model
         self.prompt_label.setText(note)
@@ -634,6 +811,44 @@ class Layout2DPanel(Layout2DPanelBuildersMixin, QWidget):
         self._candidate_proposal = None
         self.canvas.set_candidate_proposal(None)
         self.prompt_label.setText("已清除候选构件预览")
+
+    def open_wall_load_assign_dialog(self) -> tuple[int, int] | None:
+        if self._underlay is None:
+            self._on_load_underlay_dialog()
+        if self._underlay is None:
+            self.prompt_label.setText("请先导入 DXF / PDF 底图后再执行建筑墙自动导荷")
+            return None
+        from structai.viewer.layout2d.wall_load_assigner import apply_arch_wall_load_plan
+        from structai.viewer.layout2d.wall_load_dialog import WallLoadAssignDialog
+
+        try:
+            sess = self._active_session()
+            dlg = WallLoadAssignDialog(
+                sess.model,
+                self._underlay,
+                self._active_plane,
+                on_preview=self.canvas.set_wall_load_preview,
+                light_theme=self._light_theme,
+                parent=self,
+            )
+            accepted = dlg.exec() == QDialog.DialogCode.Accepted
+            self.canvas.set_wall_load_preview(None)
+            if not accepted:
+                return None
+            plan, cfg = dlg.result_payload()
+            if plan is None or cfg is None:
+                return None
+            n_beam, n_slab = apply_arch_wall_load_plan(sess, self._active_plane, plan, cfg)
+            self._finish_edit(
+                f"已自动生成建筑墙荷载：梁上 {n_beam} 段、板上 {n_slab} 段"
+                f"（总重 {plan.total_weight_kn:.1f} kN）",
+                fit=False,
+            )
+            return (n_beam, n_slab)
+        except Exception as exc:
+            self.canvas.set_wall_load_preview(None)
+            QMessageBox.critical(self, "建筑墙自动导荷失败", str(exc))
+            return None
 
 
 __all__ = [

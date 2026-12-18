@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from structai.usm import UsmModel
+from structai.usm import StoryDef, UsmModel
 from structai.viewer.copilot.tools import (
     CopilotHost,
     ToolOutcome,
@@ -611,8 +611,281 @@ def _handle_layout2d_draw_elements(host: CopilotHost, args: dict[str, Any]) -> T
     )
 
 
+def _story_to_dict(s: StoryDef) -> dict[str, Any]:
+    return {
+        "no": int(s.no),
+        "name": str(s.name),
+        "std_floor_no": int(s.std_floor_no),
+        "bottom_z": float(s.bottom_z),
+        "top_z": float(s.top_z),
+        "height": float(s.height),
+        "is_basement": bool(s.is_basement),
+    }
+
+
+def _handle_create_story(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
+    from structai.viewer.layout2d.story_ops import create_story
+
+    session = _require_session(host)
+    name = str(args.get("name") or "").strip()
+    if not name:
+        raise ValueError("name is required.")
+    raw_height = args.get("height")
+    height = float(3.6 if raw_height is None else raw_height)
+    position = str(args.get("position") or "top").strip().lower()
+    raw_ref = args.get("reference_story_no")
+    reference_story_no = int(raw_ref) if raw_ref is not None else None
+    copy_verticals = bool(args.get("copy_verticals", False))
+    raw_std = args.get("std_floor_no")
+    std_floor_no = int(raw_std) if raw_std is not None else None
+
+    created = create_story(
+        session,
+        name=name,
+        height=height,
+        position=position,  # type: ignore[arg-type]
+        reference_story_no=reference_story_no,
+        copy_verticals=copy_verticals,
+        std_floor_no=std_floor_no,
+    )
+    host.notify_model_edited(f"新增楼层 {created.name}", full_rebuild=True)
+    stories = [_story_to_dict(s) for s in session.model.stories]
+    return ToolOutcome(
+        ok=True,
+        summary=(
+            f"Created story `{created.name}` (no={created.no}, Z=[{created.bottom_z:.2f}, "
+            f"{created.top_z:.2f}] m, H={created.height:.2f} m, std_floor={created.std_floor_no}); "
+            f"total {len(stories)} story(s)."
+        ),
+        data={
+            "created_story": _story_to_dict(created),
+            "stories": stories,
+            "story_count": len(stories),
+        },
+        undoable=True,
+    )
+
+
+def _handle_copy_story(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
+    from structai.viewer.layout2d.story_ops import copy_story
+
+    session = _require_session(host)
+    raw_src = args.get("source_story_no")
+    if raw_src is None:
+        raise ValueError("source_story_no is required.")
+    source_story_no = int(raw_src)
+
+    raw_targets = args.get("target_story_nos")
+    target_story_nos = (
+        [int(x) for x in raw_targets]
+        if isinstance(raw_targets, list) and raw_targets
+        else None
+    )
+    create_new_count = int(0 if args.get("create_new_count") is None else args["create_new_count"])
+    if target_story_nos is None and create_new_count <= 0:
+        raise ValueError("Provide target_story_nos and/or create_new_count > 0.")
+
+    raw_new_h = args.get("new_height")
+    new_height = float(raw_new_h) if raw_new_h is not None else None
+    raw_roles = args.get("include_roles")
+    include_roles = (
+        {str(r).strip() for r in raw_roles if str(r).strip()}
+        if isinstance(raw_roles, list)
+        else None
+    )
+    include_slabs = bool(args.get("include_slabs", True))
+    include_walls = bool(args.get("include_walls", True))
+    include_loads = bool(args.get("include_loads", True))
+    clear_target = bool(args.get("clear_target", True))
+    link_standard_floor = bool(args.get("link_standard_floor", False))
+
+    copied = copy_story(
+        session,
+        source_story_no=source_story_no,
+        target_story_nos=target_story_nos,
+        create_new_count=create_new_count,
+        new_height=new_height,
+        include_roles=include_roles,
+        include_slabs=include_slabs,
+        include_walls=include_walls,
+        include_loads=include_loads,
+        clear_target=clear_target,
+        link_standard_floor=link_standard_floor,
+    )
+    if not copied:
+        return ToolOutcome(
+            ok=False,
+            summary="No target stories were modified (target matched source_story_no or was empty).",
+        )
+
+    host.notify_model_edited(
+        f"复制楼层 (源={source_story_no} -> {len(copied)}层)",
+        full_rebuild=True,
+    )
+    stories = [_story_to_dict(s) for s in session.model.stories]
+    copied_dicts = [_story_to_dict(s) for s in copied]
+    target_names = ", ".join(s.name for s in copied)
+    return ToolOutcome(
+        ok=True,
+        summary=(
+            f"Copied story no={source_story_no} to {len(copied)} story(s) [{target_names}]"
+            f" (link_standard_floor={link_standard_floor}); total {len(stories)} story(s)."
+        ),
+        data={
+            "source_story_no": source_story_no,
+            "copied_stories": copied_dicts,
+            "stories": stories,
+            "story_count": len(stories),
+            "link_standard_floor": link_standard_floor,
+        },
+        undoable=True,
+    )
+
+
+def _handle_assemble_stories(host: CopilotHost, args: dict[str, Any]) -> ToolOutcome:
+    from structai.viewer.layout2d.story_ops import StoryAssemblyRow, assemble_stories
+
+    session = _require_session(host)
+    raw_base = args.get("base_elevation_m")
+    base_elevation_m = float(0.0 if raw_base is None else raw_base)
+    raw_rows = args.get("rows")
+    if not isinstance(raw_rows, list) or not raw_rows:
+        raise ValueError("rows must be a non-empty list of story assembly row dicts.")
+
+    row_objs: list[StoryAssemblyRow] = []
+    for idx, item in enumerate(raw_rows, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"rows[{idx}] must be an object.")
+        nm = str(item.get("name") or "").strip()
+        if not nm:
+            raise ValueError(f"rows[{idx}].name must not be empty.")
+        if item.get("std_floor_no") is None:
+            raise ValueError(f"rows[{idx}].std_floor_no is required.")
+        if item.get("height") is None:
+            raise ValueError(f"rows[{idx}].height is required.")
+        raw_rep = item.get("repeat_count")
+        raw_src = item.get("source_story_no")
+        row_objs.append(
+            StoryAssemblyRow(
+                name=nm,
+                std_floor_no=int(item["std_floor_no"]),
+                height=float(item["height"]),
+                repeat_count=int(1 if raw_rep is None else raw_rep),
+                is_basement=bool(item.get("is_basement", False)),
+                source_story_no=int(raw_src) if raw_src is not None else None,
+            )
+        )
+
+    include_loads = bool(args.get("include_loads", True))
+    assembled = assemble_stories(
+        session,
+        base_elevation_m=base_elevation_m,
+        rows=row_objs,
+        include_loads=include_loads,
+    )
+    host.notify_model_edited(f"楼层组装 ({len(assembled)}层)", full_rebuild=True)
+    stories = [_story_to_dict(s) for s in assembled]
+    std_floor_count = len({s.std_floor_no for s in assembled})
+    return ToolOutcome(
+        ok=True,
+        summary=(
+            f"Assembled {len(assembled)} story(s) across {std_floor_count} standard floor "
+            f"group(s) from base Z={base_elevation_m:.2f} m."
+        ),
+        data={
+            "story_count": len(assembled),
+            "std_floor_count": std_floor_count,
+            "base_elevation_m": base_elevation_m,
+            "stories": stories,
+        },
+        undoable=True,
+    )
+
+
+def _handle_layout2d_auto_assign_wall_loads(
+    host: CopilotHost,
+    args: dict[str, Any],
+) -> ToolOutcome:
+    from structai.viewer.layout2d.story_ops import sync_standard_floor
+    from structai.viewer.layout2d.wall_load_assigner import (
+        ArchWallLoadConfig,
+        apply_arch_wall_load_plan,
+        plan_arch_wall_loads,
+        suggest_arch_wall_layers,
+    )
+
+    session = _require_session(host)
+    ul = _require_underlay(host)
+    story_z = args.get("story_z_m")
+    plane = _resolve_working_plane(
+        host,
+        session.model,
+        float(story_z) if story_z is not None else None,
+    )
+    raw_layers = args.get("layers")
+    layers = (
+        [str(x) for x in raw_layers if str(x).strip()]
+        if isinstance(raw_layers, list) and raw_layers
+        else suggest_arch_wall_layers(ul)
+    )
+    cfg = ArchWallLoadConfig(
+        layers=layers,
+        unit_weight_kn_m3=float(args.get("unit_weight_kn_m3", 7.5)),
+        plaster_kn_m2=float(args.get("plaster_kn_m2", 0.35)),
+        opening_factor=float(args.get("opening_factor", 0.85)),
+        beam_snap_tol_m=float(args.get("beam_snap_tol_mm", 500.0)) * 0.001,
+        parallel_angle_deg=float(args.get("parallel_angle_deg", 15.0)),
+        min_wall_thick_m=float(args.get("min_wall_thick_mm", 80.0)) * 0.001,
+        max_wall_thick_m=float(args.get("max_wall_thick_mm", 350.0)) * 0.001,
+        deduct_beam_slab_height=bool(args.get("deduct_height", True)),
+        pattern=str(args.get("pattern", "DEAD")).strip() or "DEAD",
+        replace_existing_auto=bool(args.get("replace_existing", True)),
+    )
+    plan = plan_arch_wall_loads(session.model, ul, plane, cfg)
+    preview_only = bool(args.get("preview_only", False))
+    applied_beam, applied_slab = (plan.beam_count, plan.slab_count)
+    synced_stories = 0
+    if not preview_only:
+        applied_beam, applied_slab = apply_arch_wall_load_plan(session, plane, plan, cfg)
+        if (
+            plane.story_no is not None
+            and len(getattr(plane, "linked_story_names", ()) or ()) > 1
+        ):
+            synced_stories = sync_standard_floor(
+                session,
+                plane.story_no,
+                coalesce_with_last_edit=True,
+            )
+        host.notify_model_edited(
+            f"建筑墙自动导荷：梁上 {applied_beam} 段、板上 {applied_slab} 段",
+            full_rebuild=False,
+        )
+
+    return ToolOutcome(
+        ok=True,
+        summary=(
+            f"{'Preview' if preview_only else 'Applied'} architectural wall loads on "
+            f"`{plane.name}`: {applied_beam} beam segment(s), {applied_slab} slab line load(s), "
+            f"{plan.skipped_shear_wall_count} shear-wall skipped, {plan.unmatched_count} unmatched "
+            f"(total {plan.total_weight_kn:.1f} kN)."
+        ),
+        data={
+            "plane": plane.name,
+            "preview_only": preview_only,
+            "layers": layers,
+            "beam_count": applied_beam,
+            "slab_count": applied_slab,
+            "skipped_shear_wall_count": plan.skipped_shear_wall_count,
+            "unmatched_count": plan.unmatched_count,
+            "total_weight_kn": plan.total_weight_kn,
+            "synced_stories": synced_stories,
+        },
+        undoable=not preview_only,
+    )
+
+
 def register_layout2d_tools(reg: ToolRegistry) -> None:
-    """Register the 7 2D underlay inspection and layout modeling Copilot tools."""
+    """Register the 2D underlay inspection, layout modeling, and story Copilot tools."""
     reg.register(
         ToolSpec(
             name="underlay_list_layers",
@@ -803,6 +1076,140 @@ def register_layout2d_tools(reg: ToolRegistry) -> None:
             },
             risk_level="edit",
             handler=_handle_layout2d_infill_secondary_beams,
+        )
+    )
+    reg.register(
+        ToolSpec(
+            name="create_story",
+            description=(
+                "Create/insert a new building story at top, basement, or above/below a reference "
+                "story, optionally copying vertical columns/walls (undoable)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "height": {"type": "number", "exclusiveMinimum": 0.0, "default": 3.6},
+                    "position": {
+                        "type": "string",
+                        "enum": ["top", "above", "below", "basement"],
+                        "default": "top",
+                    },
+                    "reference_story_no": {"type": "integer", "minimum": 1},
+                    "copy_verticals": {"type": "boolean", "default": False},
+                    "std_floor_no": {"type": "integer", "minimum": 1},
+                },
+                "required": ["name"],
+            },
+            risk_level="edit",
+            handler=_handle_create_story,
+        )
+    )
+    reg.register(
+        ToolSpec(
+            name="copy_story",
+            description=(
+                "Copy a source story's layout and loads to existing target_story_nos and/or "
+                "newly appended stories (create_new_count), with optional standard-floor linkage "
+                "(link_standard_floor=true) (undoable)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "source_story_no": {"type": "integer", "minimum": 1},
+                    "target_story_nos": {
+                        "type": "array",
+                        "items": {"type": "integer", "minimum": 1},
+                    },
+                    "create_new_count": {"type": "integer", "minimum": 0, "default": 0},
+                    "new_height": {"type": "number", "exclusiveMinimum": 0.0},
+                    "include_roles": {"type": "array", "items": {"type": "string"}},
+                    "include_slabs": {"type": "boolean", "default": True},
+                    "include_walls": {"type": "boolean", "default": True},
+                    "include_loads": {"type": "boolean", "default": True},
+                    "clear_target": {"type": "boolean", "default": True},
+                    "link_standard_floor": {"type": "boolean", "default": False},
+                },
+                "required": ["source_story_no"],
+            },
+            risk_level="edit",
+            handler=_handle_copy_story,
+        )
+    )
+    reg.register(
+        ToolSpec(
+            name="assemble_stories",
+            description=(
+                "Rebuild the building story stack and geometry from a bottom-to-top declarative "
+                "story assembly schedule (rows with name, std_floor_no, height, repeat_count, "
+                "is_basement, optional source_story_no) starting at base_elevation_m (undoable)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "base_elevation_m": {"type": "number", "default": 0.0},
+                    "rows": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "std_floor_no": {"type": "integer", "minimum": 1},
+                                "height": {"type": "number", "exclusiveMinimum": 0.0},
+                                "repeat_count": {"type": "integer", "minimum": 1, "default": 1},
+                                "is_basement": {"type": "boolean", "default": False},
+                                "source_story_no": {"type": "integer", "minimum": 1},
+                            },
+                            "required": ["name", "std_floor_no", "height"],
+                        },
+                    },
+                    "include_loads": {"type": "boolean", "default": True},
+                },
+                "required": ["rows"],
+            },
+            risk_level="edit",
+            handler=_handle_assemble_stories,
+        )
+    )
+    reg.register(
+        ToolSpec(
+            name="layout2d_auto_assign_wall_loads",
+            description=(
+                "Detect architectural partition walls from loaded DXF/PDF underlay and convert "
+                "them into beam LineLoads (when parallel & distance <= beam_snap_tol_mm, default 500 mm) "
+                "and slab-interior SlabLineLoads (> 500 mm or crossing beams) on a story plane (undoable)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "layers": {"type": "array", "items": {"type": "string"}},
+                    "unit_weight_kn_m3": {"type": "number", "exclusiveMinimum": 0.0, "default": 7.5},
+                    "plaster_kn_m2": {"type": "number", "minimum": 0.0, "default": 0.35},
+                    "opening_factor": {
+                        "type": "number",
+                        "exclusiveMinimum": 0.0,
+                        "maximum": 1.0,
+                        "default": 0.85,
+                    },
+                    "beam_snap_tol_mm": {"type": "number", "minimum": 0.0, "default": 500.0},
+                    "parallel_angle_deg": {
+                        "type": "number",
+                        "exclusiveMinimum": 0.0,
+                        "maximum": 45.0,
+                        "default": 15.0,
+                    },
+                    "min_wall_thick_mm": {"type": "number", "exclusiveMinimum": 0.0, "default": 80.0},
+                    "max_wall_thick_mm": {"type": "number", "exclusiveMinimum": 0.0, "default": 350.0},
+                    "deduct_height": {"type": "boolean", "default": True},
+                    "pattern": {"type": "string", "default": "DEAD"},
+                    "replace_existing": {"type": "boolean", "default": True},
+                    "story_z_m": {"type": "number"},
+                    "preview_only": {"type": "boolean", "default": False},
+                },
+            },
+            risk_level="edit",
+            handler=_handle_layout2d_auto_assign_wall_loads,
         )
     )
 

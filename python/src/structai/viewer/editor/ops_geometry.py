@@ -324,11 +324,19 @@ class EditorGeometryMixin:
                 removed_nodes = [
                     (i, n) for i, n in enumerate(self.model.nodes) if n.id in orphan_nids
                 ]
+        removed_area_loads = [
+            (i, al) for i, al in enumerate(self.model.loads.area) if al.area_id in targets
+        ]
+        removed_slab_line_loads = [
+            (i, sl) for i, sl in enumerate(self.model.loads.slab_line) if sl.area_id in targets
+        ]
         self.commit_geometry_patch(
             label=f"Delete {len(removed_areas)} area(s)",
             removed_areas=removed_areas,
             removed_nodes=removed_nodes,
             removed_point_loads=removed_point_loads,
+            removed_area_loads=removed_area_loads,
+            removed_slab_line_loads=removed_slab_line_loads,
         )
         return len(removed_areas)
 
@@ -601,6 +609,8 @@ class EditorGeometryMixin:
         removed_areas: list[tuple[int, Area]] | None = None,
         removed_point_loads: list[tuple[int, PointLoad]] | None = None,
         removed_line_loads: list[tuple[int, Any]] | None = None,
+        removed_area_loads: list[tuple[int, Any]] | None = None,
+        removed_slab_line_loads: list[tuple[int, Any]] | None = None,
         added_sections: list[Section] | None = None,
         added_materials: list[Material] | None = None,
     ) -> None:
@@ -619,6 +629,8 @@ class EditorGeometryMixin:
                 removed_areas=list(removed_areas or []),
                 removed_point_loads=list(removed_point_loads or []),
                 removed_line_loads=list(removed_line_loads or []),
+                removed_area_loads=list(removed_area_loads or []),
+                removed_slab_line_loads=list(removed_slab_line_loads or []),
                 added_sections=list(added_sections or []),
                 added_materials=list(added_materials or []),
             )

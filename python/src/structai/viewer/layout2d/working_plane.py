@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from structai.usm import Node, Section, UsmModel
+from structai.usm import Node, Section, StoryDef, UsmModel
 from structai.viewer.state import extract_story_elevations, has_story_concept
 
 
@@ -20,6 +20,9 @@ class WorkingPlane:
     z_bot_m: float
     z_top_m: float
     slice_tol_m: float = 0.25
+    story_no: int | None = None
+    std_floor_no: int | None = None
+    linked_story_names: tuple[str, ...] = ()
 
     def project_point(self, xyz: tuple[float, float, float]) -> tuple[float, float]:
         if self.kind == "elevation_x":
@@ -83,6 +86,19 @@ class ProjectedArea:
     ghost: bool = False
 
 
+@dataclass(frozen=True)
+class ProjectedSlabLineLoad:
+    """2D projection of a USM slab-interior line load on the active working plane."""
+
+    area_id: str
+    pattern: str
+    p1_uv: tuple[float, float]
+    p2_uv: tuple[float, float]
+    val_kn_m: float
+    width_m: float = 0.2
+    source_tag: str = ""
+
+
 @dataclass
 class WorkingPlaneProjection:
     """Read-only snapshot of active + ghost structural entities on a ``WorkingPlane``."""
@@ -91,6 +107,7 @@ class WorkingPlaneProjection:
     nodes: list[ProjectedNode] = field(default_factory=list)
     members: list[ProjectedMember] = field(default_factory=list)
     areas: list[ProjectedArea] = field(default_factory=list)
+    slab_line_loads: list[ProjectedSlabLineLoad] = field(default_factory=list)
     grid_xs: list[float] = field(default_factory=list)
     grid_ys: list[float] = field(default_factory=list)
     custom_line_grids: list[Any] = field(default_factory=list)
@@ -128,7 +145,7 @@ def extract_grid_lines(model: UsmModel) -> tuple[list[float], list[float]]:
 
 def build_working_planes(model: UsmModel | None) -> list[WorkingPlane]:
     """Build story plans, X/Y elevation planes, or spatial Z-cut planes for ``model``."""
-    if model is None or (not model.nodes and not model.members and not model.areas):
+    if model is None or (not model.nodes and not model.members and not model.areas and not model.stories):
         return [
             WorkingPlane(
                 kind="story_plan",
@@ -157,7 +174,37 @@ def build_working_planes(model: UsmModel | None) -> list[WorkingPlane]:
     grid_xs, grid_ys = extract_grid_lines(model)
     is_story = has_story_concept(model)
 
-    if is_story:
+    if model.stories:
+        sorted_stories = sorted(model.stories, key=lambda x: (float(x.bottom_z), int(x.no)))
+        groups: dict[int, list[StoryDef]] = {}
+        for st in sorted_stories:
+            groups.setdefault(int(st.std_floor_no), []).append(st)
+        for std_no, grp in sorted(
+            groups.items(),
+            key=lambda kv: (float(kv[1][0].bottom_z), int(kv[1][0].no)),
+        ):
+            first = min(grp, key=lambda x: (int(x.no), float(x.bottom_z)))
+            last = grp[-1]
+            if len(grp) == 1:
+                label = f"{first.name} (标准层 {std_no}, Z={first.top_z:.2f}m)"
+            else:
+                label = (
+                    f"[标准层 {std_no}] {first.name}~{last.name} "
+                    f"(共{len(grp)}层, Z={first.top_z:.2f}m)"
+                )
+            planes.append(
+                WorkingPlane(
+                    kind="story_plan",
+                    name=label,
+                    origin_m=(0.0, 0.0, float(first.top_z)),
+                    z_bot_m=float(first.bottom_z),
+                    z_top_m=float(first.top_z),
+                    story_no=int(first.no),
+                    std_floor_no=std_no,
+                    linked_story_names=tuple(x.name for x in grp),
+                )
+            )
+    elif is_story:
         stories = extract_story_elevations(model)
         zs_raw = [z for _nm, z in stories]
         z_min = min((float(n.xyz[2]) for n in model.nodes), default=0.0)
@@ -228,7 +275,11 @@ def build_working_planes(model: UsmModel | None) -> list[WorkingPlane]:
             )
         )
 
-    z_all = [float(n.xyz[2]) for n in model.nodes] or [0.0, 3.6]
+    z_all = (
+        [float(n.xyz[2]) for n in model.nodes]
+        + [float(s.bottom_z) for s in model.stories]
+        + [float(s.top_z) for s in model.stories]
+    ) or [0.0, 3.6]
     for y0 in grid_ys[:12]:
         planes.append(
             WorkingPlane(
@@ -292,7 +343,6 @@ def extract_plane_projection(
     node_map: dict[str, Node] = {n.id: n for n in model.nodes}
     sec_map: dict[str, Section] = {s.id: s for s in model.sections}
     tol = plane.slice_tol_m
-    story_h = max(0.5, plane.z_top_m - plane.z_bot_m)
 
     if plane.kind in ("story_plan", "z_cut", "top_all"):
         is_top_all = plane.kind == "top_all"
@@ -388,8 +438,8 @@ def extract_plane_projection(
                         is_point_column=math.hypot(p2[0] - p1[0], p2[1] - p1[1]) < 0.25,
                     )
                 )
-            elif show_below_ghost and _spans_story(zi, zj, plane.z_bot_m - story_h, plane.z_bot_m, tol):
-                if role == "column" or abs(zj - zi) > 0.25:
+            elif show_below_ghost and (role == "column" or abs(zj - zi) > 0.25):
+                if abs(max(zi, zj) - plane.z_bot_m) <= tol and min(zi, zj) < plane.z_bot_m - 0.25:
                     proj.members.append(
                         ProjectedMember(
                             id=m.id,
@@ -431,9 +481,7 @@ def extract_plane_projection(
                                 ghost=False,
                             )
                         )
-                elif show_below_ghost and _spans_story(
-                    z_lo, z_hi, plane.z_bot_m - story_h, plane.z_bot_m, tol
-                ):
+                elif show_below_ghost and abs(z_hi - plane.z_bot_m) <= tol and z_lo < plane.z_bot_m - 0.25:
                     uniq_xy = []
                     for p in pts:
                         xy = (float(p[0]), float(p[1]))
@@ -461,6 +509,22 @@ def extract_plane_projection(
                             ghost=False,
                         )
                     )
+        active_slab_ids = {
+            pa.id for pa in proj.areas if not pa.ghost and pa.area_type != "wall"
+        }
+        for sl in model.loads.slab_line:
+            if sl.area_id in active_slab_ids:
+                proj.slab_line_loads.append(
+                    ProjectedSlabLineLoad(
+                        area_id=sl.area_id,
+                        pattern=sl.pattern,
+                        p1_uv=(float(sl.p1[0]), float(sl.p1[1])),
+                        p2_uv=(float(sl.p2[0]), float(sl.p2[1])),
+                        val_kn_m=0.5 * (float(sl.val_i) + float(sl.val_j)),
+                        width_m=float(sl.width),
+                        source_tag=str(getattr(sl, "source_tag", "") or ""),
+                    )
+                )
         return proj
 
     # Elevation planes (X = const or Y = const)
@@ -523,6 +587,7 @@ __all__ = [
     "ProjectedArea",
     "ProjectedMember",
     "ProjectedNode",
+    "ProjectedSlabLineLoad",
     "WorkingPlane",
     "WorkingPlaneProjection",
     "build_working_planes",

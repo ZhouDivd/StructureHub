@@ -539,9 +539,11 @@ class PickingSelectMixin:
         return evt
 
     def _update_selection_badge(self) -> None:
+        n = len(self._selected_objects)
         if hasattr(self, "workbench_panel") and hasattr(self.workbench_panel, "selection_count_label"):
-            n = len(self._selected_objects)
             self.workbench_panel.selection_count_label.setText(f"已选: {n}")
+        if hasattr(self, "status_selection_label"):
+            self.status_selection_label.setText(f"已选 {n} 项" if n else "未选择")
 
     def clear_selection(self) -> None:
         """Clear all selected structural objects and remove 3D highlight."""

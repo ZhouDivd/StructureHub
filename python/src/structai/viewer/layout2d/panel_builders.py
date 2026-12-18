@@ -147,6 +147,26 @@ class Layout2DPanelBuildersMixin:
         self.plane_combo.currentIndexChanged.connect(self._on_plane_changed)
         top_lay.addWidget(_pair_widget(top_bar, "工作面:", self.plane_combo))
 
+        self.create_story_btn = QPushButton("+新建楼层", top_bar)
+        self.create_story_btn.setToolTip("在顶层、地下室或指定楼层上下插入新自然层")
+        self.create_story_btn.clicked.connect(self._on_create_story_dialog)
+        top_lay.addWidget(self.create_story_btn)
+
+        self.copy_story_btn = QPushButton("复制楼层", top_bar)
+        self.copy_story_btn.setToolTip("将指定楼层的构件/荷载复制到已有或新建楼层（支持关联标准层）")
+        self.copy_story_btn.clicked.connect(self._on_copy_story_dialog)
+        top_lay.addWidget(self.copy_story_btn)
+
+        self.assemble_stories_btn = QPushButton("楼层组装...", top_bar)
+        self.assemble_stories_btn.setToolTip("打开 YJK 风格楼层组装表，批量管理标准层、连续层数及层高")
+        self.assemble_stories_btn.clicked.connect(self._on_assemble_stories_dialog)
+        top_lay.addWidget(self.assemble_stories_btn)
+
+        self.std_floor_badge = QLabel("", top_bar)
+        self.std_floor_badge.setObjectName("stdFloorBadge")
+        self.std_floor_badge.setVisible(False)
+        top_lay.addWidget(self.std_floor_badge)
+
         self.ghost_below_check = QCheckBox("叠显下层柱墙", top_bar)
         self.ghost_below_check.setChecked(True)
         self.ghost_below_check.toggled.connect(lambda _c: self.refresh_projection())
@@ -391,6 +411,7 @@ class Layout2DPanelBuildersMixin:
             lambda: self.prompt_label.setText("已应用底图校准变换")
         )
         self.underlay_drawer.detectRequested.connect(self.detect_underlay_candidates)
+        self.underlay_drawer.wallLoadAssignRequested.connect(self.open_wall_load_assign_dialog)
         self.underlay_drawer.acceptCandidatesRequested.connect(self.accept_detected_candidates)
         self.underlay_drawer.clearCandidatesRequested.connect(self.clear_detected_candidates)
         self.layer_table = self.underlay_drawer.layer_table
@@ -400,6 +421,7 @@ class Layout2DPanelBuildersMixin:
         self.rot_spin = self.underlay_drawer.rot_spin
         self.scale_spin = self.underlay_drawer.scale_spin
         self.detect_cand_btn = self.underlay_drawer.detect_cand_btn
+        self.wall_load_btn = self.underlay_drawer.wall_load_btn
         self.accept_cand_btn = self.underlay_drawer.accept_cand_btn
         self.clear_cand_btn = self.underlay_drawer.clear_cand_btn
         return self.underlay_drawer
@@ -444,6 +466,12 @@ class Layout2DPanelBuildersMixin:
         icon_color = tokens["text_secondary"]
         for btn, icon_key in self._icon_buttons:
             btn.setIcon(svg_icon(icon_key, color=icon_color, size=14))
+        if hasattr(self, "std_floor_badge"):
+            self.std_floor_badge.setStyleSheet(
+                f"background-color: {tokens['accent_soft']}; color: {tokens['accent']}; "
+                f"border: 1px solid {tokens['accent']}; border-radius: 10px; "
+                "padding: 2px 8px; font-size: 11px; font-weight: 600;"
+            )
 
     # ------------------------------------------------------------------
     # Modal Dialog Forms (Section, Batch Infill, Grid Generator, IO)

@@ -470,7 +470,7 @@ def _collect_member_ratios(
 
 
 def build_default_registry() -> ToolRegistry:
-    """Build and return the default registry of 44 allow-listed Copilot tools."""
+    """Build and return the default registry of 47 allow-listed Copilot tools."""
     from structai.viewer.copilot.tools_abaqus import register_abaqus_tools
     from structai.viewer.copilot.tools_edit import register_edit_tools
     from structai.viewer.copilot.tools_export import register_export_tools

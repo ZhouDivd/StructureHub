@@ -107,6 +107,9 @@ public static class Program
 
         string fullIn = Path.GetFullPath(inputUsm);
         UsmModel model = UsmSerializer.Load(fullIn);
+        YjkPreprocessParams? pre = !string.IsNullOrWhiteSpace(paramsPath)
+            ? YjkPreprocessParams.LoadFromFile(Path.GetFullPath(paramsPath))
+            : null;
         var report = YjkExporter.Export(
             model,
             outYdb,
@@ -115,15 +118,9 @@ public static class Program
                 DefaultStoryHeightM = storyHeight,
                 WriteLoads = writeLoads,
                 MappingOutputPath = mappingPath,
+                PreprocessParams = pre,
             },
             inputUsmPath: fullIn);
-
-        if (!string.IsNullOrWhiteSpace(paramsPath))
-        {
-            var pre = YjkPreprocessParams.LoadFromFile(Path.GetFullPath(paramsPath));
-            YjkPreprocessParams.ApplyToYdb(report.OutputYdb, pre);
-            report.ConcreteUnitWeightKnM3 = pre.ConcreteUnitWeightKnM3;
-        }
 
         if (jsonOutput)
         {

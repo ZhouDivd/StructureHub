@@ -33,11 +33,10 @@ public sealed class EtabsRunner : ICsiAdapter
         EtabsProcessHelpers.EnsureWindows();
 
         string destPath = Path.GetFullPath(edbOutputPath);
-        return ExecuteInEtabsSession(model.Meta.Project, keepOpen, (sap, stageEdb) =>
+        return ExecuteInEtabsSession(model.Meta.Project, keepOpen, (sap, stageEdb, launchedByUs) =>
         {
             EtabsModelBuilder.BuildModelInEtabs(sap, model);
-            EtabsProcessHelpers.CheckRet(sap.File.Save(stageEdb), $"File.Save({stageEdb})");
-            EtabsProcessHelpers.CopyEdbWithSidecars(stageEdb, destPath);
+            SaveAndSyncEdb(sap, stageEdb, destPath, keepOpen || !launchedByUs);
             return destPath;
         });
     }
@@ -48,21 +47,38 @@ public sealed class EtabsRunner : ICsiAdapter
         UsmValidator.AssertValid(model);
         EtabsProcessHelpers.EnsureWindows();
 
-        return ExecuteInEtabsSession(model.Meta.Project, keepOpen, (sap, stageEdb) =>
+        string? destPath = string.IsNullOrWhiteSpace(saveEdbPath) ? null : Path.GetFullPath(saveEdbPath);
+        return ExecuteInEtabsSession(model.Meta.Project, keepOpen, (sap, stageEdb, launchedByUs) =>
         {
             EtabsSessionMapping mapping = EtabsModelBuilder.BuildModelInEtabs(sap, model);
 
-            EtabsProcessHelpers.CheckRet(sap.File.Save(stageEdb), $"File.Save({stageEdb})");
+            string workingEdb = ResolvePreSolveEdbPath(sap, stageEdb, destPath, out bool savedDirect);
             EtabsProcessHelpers.CheckRet(sap.Analyze.RunAnalysis(), "Analyze.RunAnalysis");
 
             // Extract results BEFORE post-run File.Save because ETABS clears output selection/state on Save.
             EtabsProcessHelpers.CheckRet(sap.SetPresentUnits(eUnits.kN_m_C), "SetPresentUnits post-run");
             UsmResults results = EtabsResultExtractor.ExtractResults(sap, model, mapping);
 
-            if (!string.IsNullOrWhiteSpace(saveEdbPath))
+            if (destPath != null)
             {
-                EtabsProcessHelpers.CheckRet(sap.File.Save(stageEdb), $"File.Save post-run ({stageEdb})");
-                EtabsProcessHelpers.CopyEdbWithSidecars(stageEdb, Path.GetFullPath(saveEdbPath));
+                bool keepUiOpen = keepOpen || !launchedByUs;
+                if (savedDirect)
+                {
+                    EtabsProcessHelpers.CheckRet(sap.File.Save(workingEdb), $"File.Save post-run ({workingEdb})");
+                    if (keepUiOpen)
+                    {
+                        sap.View.RefreshView(0, false);
+                    }
+                }
+                else
+                {
+                    EtabsProcessHelpers.CheckRet(sap.File.Save(stageEdb), $"File.Save post-run ({stageEdb})");
+                    EtabsProcessHelpers.CopyEdbWithSidecars(stageEdb, destPath);
+                    if (keepUiOpen)
+                    {
+                        ReopenSavedEdb(sap, destPath);
+                    }
+                }
             }
 
             return EtabsProcessHelpers.CloneWithResults(model, results);
@@ -92,7 +108,7 @@ public sealed class EtabsRunner : ICsiAdapter
             stageBase = baseModel.Meta.Project;
         }
 
-        return ExecuteInEtabsSession(stageBase, keepOpen, (sap, stageEdb) =>
+        return ExecuteInEtabsSession(stageBase, keepOpen, (sap, stageEdb, _) =>
         {
             EtabsProcessHelpers.CopyEdbWithSidecars(fullEdbPath, stageEdb);
             EtabsProcessHelpers.CheckRet(sap.File.OpenFile(stageEdb), $"File.OpenFile({stageEdb})");
@@ -112,10 +128,69 @@ public sealed class EtabsRunner : ICsiAdapter
         });
     }
 
+    private static string ResolvePreSolveEdbPath(
+        cSapModel sap,
+        string stageEdb,
+        string? destPath,
+        out bool savedDirect)
+    {
+        if (!string.IsNullOrWhiteSpace(destPath))
+        {
+            string? destDir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrWhiteSpace(destDir))
+            {
+                Directory.CreateDirectory(destDir);
+            }
+
+            if (sap.File.Save(destPath) == 0)
+            {
+                savedDirect = true;
+                return destPath;
+            }
+        }
+
+        savedDirect = false;
+        EtabsProcessHelpers.CheckRet(sap.File.Save(stageEdb), $"File.Save({stageEdb})");
+        return stageEdb;
+    }
+
+    private static void SaveAndSyncEdb(cSapModel sap, string stageEdb, string destPath, bool keepUiOpen)
+    {
+        string? destDir = Path.GetDirectoryName(destPath);
+        if (!string.IsNullOrWhiteSpace(destDir))
+        {
+            Directory.CreateDirectory(destDir);
+        }
+
+        if (sap.File.Save(destPath) == 0)
+        {
+            if (keepUiOpen)
+            {
+                sap.View.RefreshView(0, false);
+            }
+            return;
+        }
+
+        EtabsProcessHelpers.CheckRet(sap.File.Save(stageEdb), $"File.Save({stageEdb})");
+        EtabsProcessHelpers.CopyEdbWithSidecars(stageEdb, destPath);
+        if (keepUiOpen)
+        {
+            ReopenSavedEdb(sap, destPath);
+        }
+    }
+
+    private static void ReopenSavedEdb(cSapModel sap, string destPath)
+    {
+        if (File.Exists(destPath) && sap.File.OpenFile(destPath) == 0)
+        {
+            sap.View.RefreshView(0, false);
+        }
+    }
+
     private T ExecuteInEtabsSession<T>(
         string stageBaseName,
         bool keepOpen,
-        Func<cSapModel, string, T> action)
+        Func<cSapModel, string, bool, T> action)
     {
         using ComProcessLock comLock = ComProcessLock.Acquire(_lockPath);
 
@@ -166,7 +241,7 @@ public sealed class EtabsRunner : ICsiAdapter
             cSapModel sap = etabs.SapModel
                 ?? throw new InvalidOperationException("ETABS SapModel returned null.");
 
-            return action(sap, stageEdb);
+            return action(sap, stageEdb, launchedByUs);
         }
         finally
         {

@@ -331,8 +331,9 @@ class ViewportHudBar(QFrame):
 
         self.story_prev_btn.clicked.connect(lambda: self._step_story(-1))
         self.story_next_btn.clicked.connect(lambda: self._step_story(1))
-        self.story_quick_combo.currentIndexChanged.connect(self._on_story_combo_changed)
-        self.elev_quick_combo.currentIndexChanged.connect(self._on_elev_combo_changed)
+        # Use activated so clicking "3D 全楼" (index 0) works even when index 0 is already active
+        self.story_quick_combo.activated.connect(self._on_story_combo_changed)
+        self.elev_quick_combo.activated.connect(self._on_elev_combo_changed)
         self.pick_mask_combo.currentIndexChanged.connect(self._on_pick_mask_changed)
 
     def _step_story(self, delta: int) -> None:
@@ -341,7 +342,12 @@ class ViewportHudBar(QFrame):
             return
         nxt = max(0, min(count - 1, self.story_quick_combo.currentIndex() + delta))
         if nxt != self.story_quick_combo.currentIndex():
-            self.story_quick_combo.setCurrentIndex(nxt)
+            self.story_quick_combo.blockSignals(True)
+            try:
+                self.story_quick_combo.setCurrentIndex(nxt)
+            finally:
+                self.story_quick_combo.blockSignals(False)
+            self._on_story_combo_changed(nxt)
 
     def _on_story_combo_changed(self, idx: int) -> None:
         self.storyQuickSelected.emit(self.story_quick_combo.itemData(idx))
@@ -398,6 +404,27 @@ class ViewportHudBar(QFrame):
                     return
         finally:
             self.story_quick_combo.blockSignals(False)
+
+    def set_active_elevation(self, active: tuple[str, float] | None) -> None:
+        """Sync active elevation selection in combo without emitting signals."""
+        self.elev_quick_combo.blockSignals(True)
+        try:
+            if active is None:
+                self.elev_quick_combo.setCurrentIndex(0)
+                return
+            axis, coord = str(active[0]).strip().upper(), float(active[1])
+            for idx in range(1, self.elev_quick_combo.count()):
+                data = self.elev_quick_combo.itemData(idx)
+                if (
+                    isinstance(data, tuple)
+                    and len(data) == 2
+                    and str(data[0]).strip().upper() == axis
+                    and abs(float(data[1]) - coord) <= 1e-3
+                ):
+                    self.elev_quick_combo.setCurrentIndex(idx)
+                    return
+        finally:
+            self.elev_quick_combo.blockSignals(False)
 
     def reposition_in_host(self) -> None:
         """Clamp width to the host viewport, adjust wrapping height, and center at top."""

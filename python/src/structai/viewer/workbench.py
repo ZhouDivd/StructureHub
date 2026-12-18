@@ -796,19 +796,30 @@ class ManualOpsPanel(QWidget):
     def sync_from_model(self, model: UsmModel | None) -> None:
         """Populate section and load-pattern dropdowns from ``model``."""
         current_sec = self.edit_section_combo.currentText()
+        current_pat = self.load_pattern_combo.currentText().strip()
         self.edit_section_combo.clear()
         self.load_pattern_combo.clear()
+        default_patterns = ("DEAD", "LIVE", "WIND_X", "WIND_Y")
+        patterns: list[str] = []
         if model is not None:
             for sec in model.sections:
                 self.edit_section_combo.addItem(sec.id, sec.id)
             if current_sec and self.edit_section_combo.findText(current_sec) >= 0:
                 self.edit_section_combo.setCurrentText(current_sec)
-            patterns = [lp.id for lp in model.load_patterns] or ["DEAD", "LIVE", "WIND_X"]
-            for pat in patterns:
-                self.load_pattern_combo.addItem(pat, pat)
-        else:
-            for pat in ("DEAD", "LIVE", "WIND_X"):
-                self.load_pattern_combo.addItem(pat, pat)
+            for lp in model.load_patterns:
+                if lp.id not in patterns:
+                    patterns.append(lp.id)
+        for pat in default_patterns:
+            if pat not in patterns:
+                patterns.append(pat)
+        for pat in patterns:
+            self.load_pattern_combo.addItem(pat, pat)
+        if current_pat:
+            idx = self.load_pattern_combo.findText(current_pat)
+            if idx >= 0:
+                self.load_pattern_combo.setCurrentIndex(idx)
+            else:
+                self.load_pattern_combo.setCurrentText(current_pat)
 
     @staticmethod
     def _style_code_status_item(

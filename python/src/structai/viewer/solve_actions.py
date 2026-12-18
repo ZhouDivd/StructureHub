@@ -74,8 +74,12 @@ class SolveActionsMixin:
             self._cancel_task_action.setEnabled(busy)
         if busy:
             self.statusBar().showMessage(f"{_TASK_HINT}：{self._tasks.current_label}")
+            if hasattr(self, "bottom_drawer") and hasattr(self.bottom_drawer, "set_progress"):
+                self.bottom_drawer.set_progress(None, self._tasks.current_label)
         else:
             self.statusBar().showMessage("就绪 / Ready")
+            if hasattr(self, "bottom_drawer") and hasattr(self.bottom_drawer, "set_progress"):
+                self.bottom_drawer.set_progress(0, "就绪")
 
     def cancel_background_task(self) -> bool:
         """Ask the running solver task to stop at its next checkpoint."""

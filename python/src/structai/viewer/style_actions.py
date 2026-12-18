@@ -72,7 +72,12 @@ class StyleActionsMixin:
             if not sel_bar.isHidden():
                 hud_bottom = sel_bar.y() + sel_bar.height() + 8
         card = getattr(self, "floating_inspector", None)
-        if card is not None and not card.isHidden():
+        card_in_viewport = (
+            card is not None
+            and not card.isHidden()
+            and card.parentWidget() is getattr(self, "_viewport_container", None)
+        )
+        if card_in_viewport:
             host = card.parentWidget()
             if host is not None:
                 card.adjustSize()
@@ -82,7 +87,7 @@ class StyleActionsMixin:
         if anim is not None and not anim.isHidden():
             anim.reposition_in_host()
         if self._legend_overlay is not None:
-            if card is not None and not card.isHidden():
+            if card_in_viewport:
                 legend_top = card.y() + card.height() + 10
             else:
                 legend_top = max(12, hud_bottom)
@@ -212,9 +217,16 @@ class StyleActionsMixin:
         target_h = min(target_h, avail.height())
 
         self.setMinimumSize(min(760, avail.width()), min(500, avail.height()))
-        dock_w = max(260, min(320, int(target_w * 0.22)))
+        dock_w = 288
+        inspector_w = 296 if target_w > 1440 else 0
         if hasattr(self, "main_splitter"):
-            self.main_splitter.setSizes([dock_w, max(500, target_w - dock_w - 48)])
+            center_w = max(420, target_w - dock_w - inspector_w - 52)
+            if self.main_splitter.count() >= 4:
+                self.main_splitter.setSizes([dock_w, center_w, 0, inspector_w])
+            else:
+                self.main_splitter.setSizes([dock_w, max(500, target_w - dock_w - 48)])
+        if hasattr(self, "inspector_panel") and target_w <= 1440:
+            self.inspector_panel.hide()
 
         x = avail.x() + max(0, (avail.width() - target_w) // 2)
         y = avail.y() + max(0, (avail.height() - target_h) // 2)
@@ -223,6 +235,17 @@ class StyleActionsMixin:
     def resizeEvent(self, event: Any) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)
         self._reposition_overlays()
+        if self._headless or not hasattr(self, "inspector_panel"):
+            return
+        narrow = self.width() <= 1440
+        was_narrow = bool(getattr(self, "_inspector_narrow_layout", False))
+        if narrow and not was_narrow and self.inspector_panel.isVisible():
+            self._inspector_auto_hidden = True
+            self.inspector_panel.hide()
+        elif not narrow and was_narrow and getattr(self, "_inspector_auto_hidden", False):
+            self._inspector_auto_hidden = False
+            self.inspector_panel.show()
+        self._inspector_narrow_layout = narrow
 
     def _apply_bg_theme(self, color: str) -> None:
         bg_hex = resolve_background_color(color)
@@ -232,11 +255,16 @@ class StyleActionsMixin:
             self.header_bar.apply_icon_theme(light)
         if hasattr(self, "activity_rail"):
             self.activity_rail.apply_icon_theme(light)
+        if hasattr(self, "ribbon_bar"):
+            self.ribbon_bar.apply_icon_theme(light)
         if hasattr(self, "copilot_panel"):
             self.copilot_panel.apply_theme(light)
         wb = getattr(self, "workbench_panel", None)
         if wb is not None and hasattr(wb, "apply_theme"):
             wb.apply_theme(light)
+        results = getattr(self, "results_table_panel", None)
+        if results is not None and hasattr(results, "apply_theme"):
+            results.apply_theme(light)
         doc_tabs = getattr(self, "doc_tabs", None)
         l2d = getattr(doc_tabs, "layout2d_widget", None) if doc_tabs is not None else None
         if l2d is not None and hasattr(l2d, "apply_theme"):

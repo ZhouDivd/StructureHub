@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtCore import QByteArray, QEvent, Qt, Signal
+from PySide6.QtGui import QAction, QBrush, QColor, QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QHeaderView,
+    QLabel,
     QLineEdit,
     QMenu,
     QPushButton,
@@ -40,6 +43,44 @@ _ROLE_ZH: dict[str, str] = {
 
 _AREA_ROLES = {"slab", "wall", "membrane"}
 
+# Eye visibility toggle glyphs (24x24 stroke paths).
+_EYE_ON_PATH = (
+    "M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"
+    "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"
+)
+_EYE_OFF_PATH = _EYE_ON_PATH + "M3 3l18 18"
+
+# Opacity profile for the per-row eye button.
+_EYE_IDLE_OPACITY = 0.25
+_EYE_HOVER_OPACITY = 1.0
+_EYE_HIDDEN_OPACITY = 0.85
+
+_ICON_CACHE: dict[tuple[str, str, int], QIcon] = {}
+
+
+def _path_icon(path_data: str, color: str, size: int) -> QIcon:
+    """Render a stroke-only SVG ``path_data`` into a cached :class:`QIcon`."""
+    cache_key = (path_data, color, size)
+    cached = _ICON_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    svg_content = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" '
+        f'viewBox="0 0 24 24"><path d="{path_data}" stroke="{color}" '
+        f'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>'
+    )
+    renderer = QSvgRenderer(QByteArray(svg_content.encode("utf-8")))
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    renderer.render(painter)
+    painter.end()
+
+    icon = QIcon(pixmap)
+    _ICON_CACHE[cache_key] = icon
+    return icon
+
 
 class ModelTreePanel(QWidget):
     """Hierarchical model tree: Story -> Member/Area Role -> Section with visibility & replace."""
@@ -61,6 +102,8 @@ class ModelTreePanel(QWidget):
         self._story_elevations: dict[str, float] = {}
         self._all_member_ids: list[str] = []
         self._all_area_ids: list[str] = []
+        self._hover_item: QTreeWidgetItem | None = None
+        self._eye_buttons: dict[int, QPushButton] = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
@@ -99,6 +142,8 @@ class ModelTreePanel(QWidget):
         self.tree.itemChanged.connect(self._on_item_changed)
         self.tree.itemSelectionChanged.connect(self._update_replace_btn_state)
         self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self.tree.viewport().setMouseTracking(True)
+        self.tree.viewport().installEventFilter(self)
         layout.addWidget(self.tree, stretch=1)
 
     def sync_from_model(
@@ -116,6 +161,8 @@ class ModelTreePanel(QWidget):
             self._story_elevations = {}
             self._all_member_ids = []
             self._all_area_ids = []
+            self._hover_item = None
+            self._eye_buttons.clear()
             self.replace_sec_btn.setEnabled(False)
             if model is None:
                 return
@@ -236,6 +283,8 @@ class ModelTreePanel(QWidget):
                 story_item.setData(0, Qt.ItemDataRole.UserRole, list(story_mids))
                 story_item.setData(0, Qt.ItemDataRole.UserRole + 2, list(story_aids))
                 story_item.setExpanded(True)
+
+            self._attach_row_widgets()
         finally:
             self._syncing = False
 
@@ -318,6 +367,123 @@ class ModelTreePanel(QWidget):
             self._extract_replace_target(self.tree.currentItem()) is not None
         )
 
+    # ------------------------------------------------------------------
+    # Per-row eye visibility toggle
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _iter_items(item: QTreeWidgetItem | None):
+        if item is None:
+            return
+        yield item
+        for idx in range(item.childCount()):
+            yield from ModelTreePanel._iter_items(item.child(idx))
+
+    def _attach_row_widgets(self) -> None:
+        """Build the count label + eye button widget for every tree row."""
+        self._eye_buttons.clear()
+        for top_idx in range(self.tree.topLevelItemCount()):
+            for item in self._iter_items(self.tree.topLevelItem(top_idx)):
+                self._build_row_container(item)
+                self._refresh_item(item)
+
+    def _build_row_container(self, item: QTreeWidgetItem) -> None:
+        container = QWidget()
+        row_layout = QHBoxLayout(container)
+        row_layout.setContentsMargins(2, 0, 0, 0)
+        row_layout.setSpacing(2)
+
+        count_label = QLabel(item.text(1), container)
+        count_label.setObjectName("TreeCountLabel")
+        count_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        eye_btn = QPushButton(container)
+        eye_btn.setObjectName("TreeEyeButton")
+        eye_btn.setFixedSize(20, 20)
+        eye_btn.setFlat(True)
+        eye_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        eye_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        eye_btn.setToolTip("显示 / 隐藏此分组")
+        opacity_effect = QGraphicsOpacityEffect(eye_btn)
+        eye_btn.setGraphicsEffect(opacity_effect)
+        eye_btn.clicked.connect(lambda _checked: self._on_eye_clicked(item))
+
+        row_layout.addWidget(count_label, stretch=1, alignment=Qt.AlignmentFlag.AlignRight)
+        row_layout.addWidget(eye_btn)
+        self.tree.setItemWidget(item, 1, container)
+        self._eye_buttons[id(item)] = eye_btn
+
+    def _eye_icon(self, hidden: bool) -> QIcon:
+        palette = self.palette()
+        if hidden:
+            color = palette.color(QPalette.ColorRole.Mid).name()
+            path = _EYE_OFF_PATH
+        else:
+            color = palette.color(QPalette.ColorRole.Text).name()
+            path = _EYE_ON_PATH
+        return _path_icon(path, color, 16)
+
+    def _apply_item_text_style(self, item: QTreeWidgetItem, hidden: bool) -> None:
+        font = item.font(0)
+        if font.strikeOut() != hidden:
+            font.setStrikeOut(hidden)
+            item.setFont(0, font)
+        if hidden:
+            muted = self.palette().color(QPalette.ColorRole.Mid)
+            item.setForeground(0, QColor(muted))
+        else:
+            item.setForeground(0, QBrush())
+
+    def _refresh_item(self, item: QTreeWidgetItem) -> None:
+        state = item.checkState(0)
+        hidden = state == Qt.CheckState.Unchecked
+        self._apply_item_text_style(item, hidden)
+        eye_btn = self._eye_buttons.get(id(item))
+        if eye_btn is None:
+            return
+        eye_btn.setIcon(self._eye_icon(hidden))
+        effect = eye_btn.graphicsEffect()
+        if isinstance(effect, QGraphicsOpacityEffect):
+            if hidden:
+                effect.setOpacity(_EYE_HIDDEN_OPACITY)
+            elif self._hover_item is item:
+                effect.setOpacity(_EYE_HOVER_OPACITY)
+            else:
+                effect.setOpacity(_EYE_IDLE_OPACITY)
+
+    def _refresh_all_items(self) -> None:
+        for top_idx in range(self.tree.topLevelItemCount()):
+            for item in self._iter_items(self.tree.topLevelItem(top_idx)):
+                self._refresh_item(item)
+
+    def _on_eye_clicked(self, item: QTreeWidgetItem) -> None:
+        # Toggle visibility only; do not alter selection or trigger a replace.
+        new_state = (
+            Qt.CheckState.Unchecked
+            if item.checkState(0) == Qt.CheckState.Checked
+            else Qt.CheckState.Checked
+        )
+        item.setCheckState(0, new_state)
+        self._refresh_item(item)
+
+    def eventFilter(self, obj: Any, event: Any) -> bool:
+        if obj is self.tree.viewport():
+            if event.type() == QEvent.Type.MouseMove:
+                item = self.tree.itemAt(event.position().toPoint())
+                if item is not self._hover_item:
+                    previous = self._hover_item
+                    self._hover_item = item
+                    if previous is not None:
+                        self._refresh_item(previous)
+                    if item is not None:
+                        self._refresh_item(item)
+            elif event.type() == QEvent.Type.Leave:
+                previous = self._hover_item
+                self._hover_item = None
+                if previous is not None:
+                    self._refresh_item(previous)
+        return super().eventFilter(obj, event)
+
     def _on_replace_btn_clicked(self) -> None:
         self._trigger_replace_for_item(self.tree.currentItem(), default_global=False)
 
@@ -344,9 +510,10 @@ class ModelTreePanel(QWidget):
             default_global,
         )
 
-    def _on_item_changed(self, _item: QTreeWidgetItem, column: int) -> None:
+    def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         if self._syncing or column != 0:
             return
+        self._refresh_item(item)
         self.hiddenMembersChanged.emit(self.collect_hidden_member_ids())
         self.hiddenAreasChanged.emit(self.collect_hidden_area_ids())
 
@@ -361,6 +528,7 @@ class ModelTreePanel(QWidget):
                         role_item.child(k).setCheckState(0, Qt.CheckState.Checked)
         finally:
             self._syncing = False
+        self._refresh_all_items()
         self.showAllRequested.emit()
 
     def _on_context_menu(self, pos: Any) -> None:

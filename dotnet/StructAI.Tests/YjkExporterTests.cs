@@ -487,4 +487,150 @@ public sealed class YjkExporterTests
             if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, true);
         }
     }
+
+    [Fact]
+    public void Export_SlabLineLoad_EmitsLoadSect65AndLoadSegWithRefJointOffsets()
+    {
+        var model = new UsmModel();
+        model.Meta.Project = "SlabLineTest";
+        model.Materials.Add(new UsmMaterial
+        {
+            Id = "C30",
+            Type = "concrete",
+            Grade = "C30",
+            E = 3.0e7,
+            Nu = 0.2,
+            Density = 25.0,
+        });
+        model.Sections.Add(new UsmSection
+        {
+            Id = "COL400",
+            Shape = "rect",
+            MaterialId = "C30",
+            Dims = new Dictionary<string, double> { ["b"] = 0.4, ["h"] = 0.4 },
+        });
+        model.Sections.Add(new UsmSection
+        {
+            Id = "BM250x500",
+            Shape = "rect",
+            MaterialId = "C30",
+            Dims = new Dictionary<string, double> { ["b"] = 0.25, ["h"] = 0.5 },
+        });
+
+        model.Nodes.Add(new UsmNode { Id = "N00B", Xyz = new[] { 1.0, 2.0, 0.0 }, Restraint = new[] { true, true, true, true, true, true } });
+        model.Nodes.Add(new UsmNode { Id = "N10B", Xyz = new[] { 7.0, 2.0, 0.0 }, Restraint = new[] { true, true, true, true, true, true } });
+        model.Nodes.Add(new UsmNode { Id = "N11B", Xyz = new[] { 7.0, 6.0, 0.0 }, Restraint = new[] { true, true, true, true, true, true } });
+        model.Nodes.Add(new UsmNode { Id = "N01B", Xyz = new[] { 1.0, 6.0, 0.0 }, Restraint = new[] { true, true, true, true, true, true } });
+
+        model.Nodes.Add(new UsmNode { Id = "N00T", Xyz = new[] { 1.0, 2.0, 3.6 } });
+        model.Nodes.Add(new UsmNode { Id = "N10T", Xyz = new[] { 7.0, 2.0, 3.6 } });
+        model.Nodes.Add(new UsmNode { Id = "N11T", Xyz = new[] { 7.0, 6.0, 3.6 } });
+        model.Nodes.Add(new UsmNode { Id = "N01T", Xyz = new[] { 1.0, 6.0, 3.6 } });
+
+        var nodeXyz = model.Nodes.ToDictionary(n => n.Id, n => n.Xyz);
+        void AddMember(string id, string iNode, string jNode, string secId, string role) =>
+            model.Members.Add(new UsmMember
+            {
+                Id = id,
+                INode = iNode,
+                JNode = jNode,
+                SectionId = secId,
+                Role = role,
+                LocalAxes = LocalAxesCalculator.ComputeCsiAxes(nodeXyz[iNode], nodeXyz[jNode]),
+            });
+
+        AddMember("C1", "N00B", "N00T", "COL400", "column");
+        AddMember("C2", "N10B", "N10T", "COL400", "column");
+        AddMember("C3", "N11B", "N11T", "COL400", "column");
+        AddMember("C4", "N01B", "N01T", "COL400", "column");
+        AddMember("B1", "N00T", "N10T", "BM250x500", "beam");
+        AddMember("B2", "N10T", "N11T", "BM250x500", "beam");
+        AddMember("B3", "N11T", "N01T", "BM250x500", "beam");
+        AddMember("B4", "N01T", "N00T", "BM250x500", "beam");
+
+        model.Areas.Add(new UsmArea
+        {
+            Id = "S1",
+            Type = "slab",
+            NodeIds = new List<string> { "N00T", "N10T", "N11T", "N01T" },
+            Thickness = 0.12,
+            MaterialId = "C30",
+        });
+
+        model.LoadPatterns.Add(new UsmLoadPattern { Id = "DEAD", Type = "dead", SelfWeightFactor = 1.0 });
+        model.Loads.SlabLine.Add(new SlabLineLoad
+        {
+            AreaId = "S1",
+            Pattern = "DEAD",
+            Direction = "global_z",
+            P1 = new[] { 2.5, 3.0 },
+            P2 = new[] { 5.5, 5.0 },
+            ValI = -8.0,
+            ValJ = -12.0,
+            Width = 0.25,
+            SourceTag = "partition_wall",
+        });
+
+        Assert.Empty(UsmValidator.Validate(model));
+
+        string ydbPath = TempYdbPath("slab_line_load.ydb");
+        try
+        {
+            YdbExportReport report = YjkExporter.Export(model, ydbPath);
+            Assert.True(report.Ok);
+            Assert.Equal(1, report.SlabCount);
+            Assert.Equal(1, report.LoadCount);
+            Assert.Empty(report.Warnings);
+
+            using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = ydbPath, Pooling = false }.ToString());
+            conn.Open();
+
+            int slabId;
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT ID FROM tblSlab LIMIT 1";
+                slabId = Convert.ToInt32(cmd.ExecuteScalar());
+            }
+
+            int refJointId;
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT ID FROM tblJoint WHERE ABS(X - 1000.0) < 0.1 AND ABS(Y - 2000.0) < 0.1 LIMIT 1";
+                refJointId = Convert.ToInt32(cmd.ExecuteScalar());
+            }
+
+            int sectId;
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT ID, ElementKind, ShapeVal FROM tblLoadSect LIMIT 1";
+                using var r = cmd.ExecuteReader();
+                Assert.True(r.Read());
+                sectId = r.GetInt32(0);
+                Assert.Equal(65, r.GetInt32(1));
+                Assert.Equal("71.000,10.000,0.250,0.000,0.000,0.000,0.000,", r.GetString(2));
+            }
+
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT No, SectID, Type, ElementID, strParas1, nPtCnt FROM tblLoadSeg LIMIT 1";
+                using var r = cmd.ExecuteReader();
+                Assert.True(r.Read());
+                Assert.Equal(1, r.GetInt32(0));
+                Assert.Equal(sectId, r.GetInt32(1));
+                Assert.Equal(0, r.GetInt32(2));
+                Assert.Equal(slabId, r.GetInt32(3));
+                string expectedParas1 = string.Format(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    "{0:0.00},1500.00,1000.00,4500.00,3000.00,",
+                    refJointId);
+                Assert.Equal(expectedParas1, r.GetString(4));
+                Assert.Equal(0, r.GetInt32(5));
+            }
+        }
+        finally
+        {
+            string? dir = Path.GetDirectoryName(ydbPath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
 }

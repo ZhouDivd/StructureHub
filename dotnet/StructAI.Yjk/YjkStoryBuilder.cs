@@ -2,7 +2,17 @@ using StructAI.Core;
 
 namespace StructAI.Yjk;
 
-internal sealed record YjkStory(int Id, int No, string Name, double BotM, double TopM, int FloorId = 0)
+internal sealed record YjkStory(
+    int Id,
+    int No,
+    string Name,
+    double BotM,
+    double TopM,
+    int FloorId = 0,
+    int StdFlrNo = 0,
+    bool IsBasement = false,
+    bool IsCanonicalStdRep = true,
+    int RepStoryId = 0)
 {
     public int HeightMm => Math.Max(100, (int)Math.Round((TopM - BotM) * YjkExporter.ToMm));
     public double LevelBMm => Math.Round(BotM * YjkExporter.ToMm, 3);
@@ -15,12 +25,40 @@ internal static class YjkStoryBuilder
         Dictionary<string, UsmNode> nodeMap,
         YdbExportOptions options)
     {
+        if (model.Stories.Count > 0)
+        {
+            var sorted = model.Stories
+                .OrderBy(s => s.BottomZ)
+                .ThenBy(s => s.No)
+                .ToList();
+
+            var explicitStories = new List<YjkStory>(sorted.Count);
+            for (int i = 0; i < sorted.Count; i++)
+            {
+                UsmStory s = sorted[i];
+                int no = s.No > 0 ? s.No : i + 1;
+                string name = !string.IsNullOrWhiteSpace(s.Name) ? s.Name : $"{no}F";
+                int stdFlrNo = s.StdFlrNo > 0 ? s.StdFlrNo : no;
+                double topZ = s.TopZ > s.BottomZ + 1e-6 ? s.TopZ : s.BottomZ + options.DefaultStoryHeightM;
+                explicitStories.Add(new YjkStory(
+                    Id: no,
+                    No: no,
+                    Name: name,
+                    BotM: s.BottomZ,
+                    TopM: topZ,
+                    FloorId: 0,
+                    StdFlrNo: stdFlrNo,
+                    IsBasement: s.IsBasement));
+            }
+            return explicitStories;
+        }
+
         if (!UsmStructureClassifier.HasStoryConcept(model))
         {
             double zMin = model.Nodes.Count > 0 ? model.Nodes.Min(n => n.Xyz[2]) : 0.0;
             double zMax = model.Nodes.Count > 0 ? model.Nodes.Max(n => n.Xyz[2]) : zMin + options.DefaultStoryHeightM;
             double top = Math.Max(zMax, zMin + options.DefaultStoryHeightM);
-            return new List<YjkStory> { new(1, 1, "1F", zMin, top) };
+            return new List<YjkStory> { new(1, 1, "1F", zMin, top, StdFlrNo: 1) };
         }
 
         double tol = Math.Max(0.01, options.ElevationToleranceM);
@@ -63,7 +101,7 @@ internal static class YjkStoryBuilder
         if (topCandidates.Count == 0)
         {
             double z = model.Nodes.Count > 0 ? model.Nodes.Max(n => n.Xyz[2]) : 0.0;
-            return new List<YjkStory> { new(1, 1, "1F", z - options.DefaultStoryHeightM, z) };
+            return new List<YjkStory> { new(1, 1, "1F", z - options.DefaultStoryHeightM, z, StdFlrNo: 1) };
         }
 
         static List<double> ClusterSorted(List<double> raw, double t)
@@ -93,7 +131,7 @@ internal static class YjkStoryBuilder
             if (topLevels.Count == 1)
             {
                 double top = topLevels[0];
-                return new List<YjkStory> { new(1, 1, "1F", top - options.DefaultStoryHeightM, top) };
+                return new List<YjkStory> { new(1, 1, "1F", top - options.DefaultStoryHeightM, top, StdFlrNo: 1) };
             }
             topLevels.RemoveAt(0);
         }
@@ -105,14 +143,14 @@ internal static class YjkStoryBuilder
             double top = topLevels[i];
             if (top - prevTop < 0.25) continue;
             int no = stories.Count + 1;
-            stories.Add(new YjkStory(no, no, $"{no}F", prevTop, top));
+            stories.Add(new YjkStory(no, no, $"{no}F", prevTop, top, StdFlrNo: no));
             prevTop = top;
         }
 
         if (stories.Count == 0)
         {
             double top = topCandidates.Max();
-            stories.Add(new YjkStory(1, 1, "1F", top - options.DefaultStoryHeightM, top));
+            stories.Add(new YjkStory(1, 1, "1F", top - options.DefaultStoryHeightM, top, StdFlrNo: 1));
         }
 
         return stories;

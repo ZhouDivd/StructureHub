@@ -6,9 +6,9 @@ from PySide6.QtCore import QSignalBlocker
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QComboBox, QMenu, QStyle
 
-from structai.viewer.chrome_widgets import WorkflowHeaderBar
+from structai.viewer.chrome_widgets import RibbonBar, WorkflowHeaderBar
 from structai.viewer.layout_manager import WORKSPACE_LABELS, WorkspacePreset
-from structai.viewer.state import CameraPreset, is_light_background
+from structai.viewer.state import CameraPreset, ViewerMode, is_light_background
 from structai.viewer.themes import _TOGGLE_SPECS
 
 _ARCH_DISPLAY_TOGGLES: tuple[tuple[str, str], ...] = (
@@ -24,6 +24,10 @@ class MenusToolbarMixin:
     def _build_menus_and_toolbar(self) -> None:
         self.menuBar().hide()
         self.header_bar = WorkflowHeaderBar(self)
+        # Ribbon is created here and wired to existing actions; ``_build_central_area``
+        # (owned by the DocksPanels mixin) mounts it below the header bar.
+        self.ribbon_bar = RibbonBar(self)
+        self._sync_header_ribbon_workflow()
 
         self.main_menu = QMenu(self)
         file_menu = self.main_menu.addMenu("文件 / File")
@@ -63,6 +67,12 @@ class MenusToolbarMixin:
         self.action_save_as = QAction("另存为 USM...", self)
         self.action_save_as.triggered.connect(self._on_save_as_dialog)
         file_menu.addAction(self.action_save_as)
+
+        self.action_close = QAction("关闭当前工程 / Close Project", self)
+        self.action_close.setShortcut("Ctrl+W")
+        self.action_close.triggered.connect(self._on_close_model_action)
+        file_menu.addAction(self.action_close)
+        self.addAction(self.action_close)
 
         self.action_set_project_dir = QAction("设置工程输出目录...", self)
         self.action_set_project_dir.triggered.connect(self._on_select_project_dir_dialog)
@@ -147,6 +157,7 @@ class MenusToolbarMixin:
             st.standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton)
         )
         self.action_save_usm.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
+        self.action_close.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogCloseButton))
         self.action_open_vtu.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon))
         self.action_save_session.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
         self.action_load_session.setIcon(st.standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton))
@@ -238,10 +249,16 @@ class MenusToolbarMixin:
         self.header_bar.new_btn.clicked.connect(self.action_new.trigger)
         self.header_bar.open_btn.clicked.connect(self.action_open.trigger)
         self.header_bar.save_btn.clicked.connect(self.action_save_usm.trigger)
+        self.header_bar.close_btn.clicked.connect(self.action_close.trigger)
         self.header_bar.undo_btn.clicked.connect(self.action_undo.trigger)
         self.header_bar.redo_btn.clicked.connect(self.action_redo.trigger)
         self.header_bar.workflowSelected.connect(self._on_header_workflow_selected)
         self.header_bar.theme_toggle_btn.clicked.connect(self._on_quick_theme_toggle)
+
+        # Ribbon: actions map onto the same existing business methods/controls; the
+        # active tab mirrors the header workflow pill selection.
+        self.ribbon_bar.actionRequested.connect(self._on_ribbon_action)
+        self.ribbon_bar.workflowSelected.connect(self._on_ribbon_workflow_selected)
 
         self.action_toggle_copilot = QAction("AI Copilot", self)
         self.action_toggle_copilot.setCheckable(True)
@@ -261,6 +278,16 @@ class MenusToolbarMixin:
         self.workspace_combo.hide()
 
     def _on_header_workflow_selected(self, key: str) -> None:
+        # Keep the Ribbon tab in lock-step with the header workflow pill.
+        if hasattr(self, "ribbon_bar"):
+            self.ribbon_bar.set_active_workflow(key)
+
+        if key == "loads":
+            # Loads workflow opens the edit / load-controls page only; it does NOT map
+            # onto a WorkspacePreset (no perspective switch).
+            self._open_rail_page("edit", drawer_open=True)
+            return
+
         if key == "modeling":
             self.set_workspace(WorkspacePreset.MODELING)
             if hasattr(self, "doc_tabs"):
@@ -283,6 +310,112 @@ class MenusToolbarMixin:
             if self._model is not None and self._last_code_report is None:
                 self.run_code_check_interactive()
 
+    def _sync_header_ribbon_workflow(self) -> None:
+        """Wrap both widgets' ``set_active_workflow`` so programmatic calls stay in sync.
+
+        The originals are kept on the instances; the wrappers call the opposite
+        widget's original setter to avoid recursion. Keys unknown to the header
+        (e.g. ``loads``) are ignored there, exactly as before.
+        """
+        header = self.header_bar
+        ribbon = self.ribbon_bar
+        orig_header_set = header.set_active_workflow
+        orig_ribbon_set = ribbon.set_active_workflow
+
+        def _header_synced(key: str) -> None:
+            orig_header_set(key)
+            orig_ribbon_set(key)
+
+        def _ribbon_synced(key: str) -> None:
+            orig_ribbon_set(key)
+            orig_header_set(key)
+
+        header.set_active_workflow = _header_synced  # type: ignore[method-assign]
+        ribbon.set_active_workflow = _ribbon_synced  # type: ignore[method-assign]
+
+    def _on_ribbon_workflow_selected(self, key: str) -> None:
+        """Mirror a Ribbon tab selection onto the header pill, then route the workflow."""
+        if hasattr(self, "header_bar"):
+            self.header_bar.set_active_workflow(key)
+        self._on_header_workflow_selected(key)
+
+    # ------------------------------------------------------------------
+    # Ribbon action dispatch
+    # ------------------------------------------------------------------
+    # Tokens that trigger an existing window-level QAction (``trigger()``).
+    _RIBBON_ACTION_ATTRS: dict[str, str] = {
+        "modeling.new": "action_new",
+        "modeling.open": "action_open",
+        "results.screenshot": "action_screenshot",
+        "detail.open_vtu": "action_open_vtu",
+    }
+
+    # Tokens that call an existing business method / helper on the window.
+    _RIBBON_METHODS: dict[str, str] = {
+        "modeling.layout2d": "_ribbon_open_layout2d",
+        "modeling.edit": "_ribbon_open_edit_page",
+        "loads.pattern": "_ribbon_open_edit_page",
+        "loads.apply": "_on_apply_load_clicked",
+        "loads.clear": "_on_clear_load_clicked",
+        "analysis.etabs": "_on_run_etabs_clicked",
+        "analysis.yjk": "_on_run_yjk_clicked",
+        "analysis.page": "_ribbon_open_analysis_page",
+        "results.contour": "_ribbon_show_contour",
+        "results.style_page": "_ribbon_open_style_page",
+        "detail.page": "_ribbon_open_vtu_page",
+        "code.run_check": "run_code_check_interactive",
+        "code.report": "_on_build_report_clicked",
+    }
+
+    def _on_ribbon_action(self, token: str) -> None:
+        """Dispatch a Ribbon button token to an existing action or method.
+
+        Business logic is never duplicated here: unknown / unavailable targets are
+        skipped silently so the Ribbon degrades gracefully in partial test windows.
+        """
+        action_attr = self._RIBBON_ACTION_ATTRS.get(token)
+        if action_attr is not None:
+            action = getattr(self, action_attr, None)
+            if action is not None:
+                action.trigger()
+            return
+
+        method_name = self._RIBBON_METHODS.get(token)
+        if method_name is not None:
+            method = getattr(self, method_name, None)
+            if callable(method):
+                method()
+
+    # -- Ribbon page / mode helpers ------------------------------------
+    def _ribbon_open_edit_page(self) -> None:
+        if hasattr(self, "_open_rail_page"):
+            self._open_rail_page("edit", drawer_open=True)
+
+    def _ribbon_open_layout2d(self) -> None:
+        self._ribbon_open_edit_page()
+        if hasattr(self, "doc_tabs"):
+            self.doc_tabs.show_layout2d_tab()
+
+    def _ribbon_open_analysis_page(self) -> None:
+        if hasattr(self, "_open_rail_page"):
+            self._open_rail_page("pipeline", drawer_open=True)
+
+    def _ribbon_open_style_page(self) -> None:
+        if hasattr(self, "_open_rail_page"):
+            self._open_rail_page("style", drawer_open=True)
+
+    def _ribbon_open_vtu_page(self) -> None:
+        if hasattr(self, "_open_rail_page"):
+            self._open_rail_page("vtu", drawer_open=True)
+
+    def _ribbon_show_contour(self) -> None:
+        if not hasattr(self, "set_mode"):
+            return
+        if self._model is not None and self._model.results is not None:
+            self.set_mode(ViewerMode.UTILIZATION)
+        else:
+            self._ribbon_open_style_page()
+
     def _on_quick_theme_toggle(self) -> None:
         is_light = is_light_background(self._options.background_color)
         self.set_background_color("#11161f" if is_light else "#ffffff")
@@ -302,17 +435,18 @@ class MenusToolbarMixin:
             with QSignalBlocker(self.action_toggle_copilot):
                 self.action_toggle_copilot.setChecked(target)
 
-        if hasattr(self, "main_splitter") and self.main_splitter.count() == 3:
+        if hasattr(self, "main_splitter") and self.main_splitter.count() >= 3:
             sizes = list(self.main_splitter.sizes())
             left_w = max(0, int(sizes[0]))
-            total_w = max(sum(sizes), self.width() - 48, 860)
+            inspector_w = int(sizes[3]) if len(sizes) > 3 else 0
+            total_w = max(sum(sizes), self.width() - 52, 860)
             if target:
                 panel_w = max(320, min(420, int(sizes[2]) if sizes[2] >= 260 else 360))
-                center_w = max(380, total_w - left_w - panel_w)
-                self.main_splitter.setSizes([left_w, center_w, panel_w])
+                center_w = max(380, total_w - left_w - inspector_w - panel_w)
+                self.main_splitter.setSizes([left_w, center_w, panel_w, *sizes[3:]])
             else:
-                center_w = max(480, total_w - left_w)
-                self.main_splitter.setSizes([left_w, center_w, 0])
+                center_w = max(480, total_w - left_w - inspector_w)
+                self.main_splitter.setSizes([left_w, center_w, 0, *sizes[3:]])
 
         if target and getattr(self, "_copilot_controller", None) is not None:
             self._copilot_controller.get_context_snapshot()

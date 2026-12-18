@@ -100,7 +100,7 @@ class DisplayOptions(BaseModel):
     label_font_family: Literal["arial", "courier", "times"] = "arial"
     export_scale: int = Field(default=2, ge=1, le=4)
     area_opacity: float = Field(default=0.55, ge=0.0, le=1.0)
-    background_color: str = "#11161f"
+    background_color: str = "#eef1f6"
     camera_preset: CameraPreset = CameraPreset.ISO
     color_by: ColorBy = ColorBy.ROLE
     gradient_background: bool = True
@@ -197,6 +197,8 @@ def has_story_concept(model: UsmModel) -> bool:
     Space grids, domes, trusses, arches, and pure cable/shell networks have no story
     concept and return False.
     """
+    if model.stories:
+        return True
     if not model.members and not model.areas:
         return False
     if any((m.role or "").strip().lower() == "column" for m in model.members):
@@ -250,6 +252,12 @@ def extract_story_elevations(
     """
     if not has_story_concept(model):
         return []
+
+    if model.stories:
+        return [
+            (s.name, float(s.top_z))
+            for s in sorted(model.stories, key=lambda x: (x.bottom_z, x.no))
+        ]
 
     story_z: dict[str, float] = {}
     if model.results is not None:

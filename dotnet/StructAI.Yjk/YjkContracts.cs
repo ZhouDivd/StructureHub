@@ -9,6 +9,7 @@ public sealed class YdbExportOptions
     public bool WriteMaterialProperties { get; set; } = true;
     public bool WriteLoads { get; set; } = true;
     public string? MappingOutputPath { get; set; }
+    public YjkPreprocessParams? PreprocessParams { get; set; }
 }
 
 public sealed class YdbExportReport

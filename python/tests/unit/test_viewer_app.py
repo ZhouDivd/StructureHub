@@ -275,12 +275,12 @@ def test_window_construction_controls_and_pick(tmp_path: Path) -> None:
         window.set_background_color("white")
         assert window._options.background_color == "#ffffff"
         assert window.bg_combo.currentData() == "#ffffff"
-        assert "#f8fafc" in window.styleSheet()
+        assert "#eef1f6" in window.styleSheet()
 
         window.set_background_color("#2a3b4c")
         assert window._options.background_color == "#2a3b4c"
         assert window.bg_combo.currentData() == "__custom__"
-        assert "#0f141c" in window.styleSheet()
+        assert "#0e131b" in window.styleSheet()
 
         window.set_background_color("dark")
         assert window._options.background_color == "#11161f"

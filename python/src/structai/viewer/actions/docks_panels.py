@@ -21,17 +21,20 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QSplitter,
     QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from structai.viewer.actions.menus_toolbar import _ARCH_DISPLAY_TOGGLES
-from structai.viewer.chrome_widgets import ActivityRail, CollapsibleBottomDrawer
+from structai.viewer.chrome_widgets import ActivityRail
 from structai.viewer.copilot.panel import CopilotPanel
 from structai.viewer.document_tabs import DocumentViewportTabs
+from structai.viewer.inspector_panel import InspectorPanel
 from structai.viewer.multi_viewport import MultiViewportGrid
 from structai.viewer.panels_p2 import ModelTreePanel, PlanElevationPanel, ResultsTablePanel
 from structai.viewer.pipeline_panel import PipelineTreePanel
+from structai.viewer.result_center import ResultCenter
 from structai.viewer.scene_assets_panel import SceneAssetsPanel
 from structai.viewer.state import CameraPreset
 from structai.viewer.themes import _ROLE_OPTIONS, _TOGGLE_SPECS
@@ -56,6 +59,8 @@ class DocksPanelsMixin:
         outer_layout.setSpacing(0)
 
         outer_layout.addWidget(self.header_bar)
+        if hasattr(self, "ribbon_bar"):
+            outer_layout.addWidget(self.ribbon_bar)
 
         body_row = QHBoxLayout()
         body_row.setContentsMargins(0, 0, 0, 0)
@@ -66,6 +71,17 @@ class DocksPanelsMixin:
         self.activity_rail.copilotToggled.connect(self.toggle_copilot_panel)
         self.activity_rail.preferencesRequested.connect(self.show_graphics_preferences_dialog)
         body_row.addWidget(self.activity_rail)
+
+        self.side_collapsed_handle = QToolButton(central)
+        self.side_collapsed_handle.setObjectName("sideCollapsedHandle")
+        self.side_collapsed_handle.setFixedWidth(26)
+        self.side_collapsed_handle.setText("\n".join("模型树"))
+        self.side_collapsed_handle.setToolTip("展开模型树 (Alt+1)")
+        self.side_collapsed_handle.clicked.connect(
+            lambda: self._open_rail_page(self.activity_rail.active_page(), drawer_open=True)
+        )
+        self.side_collapsed_handle.hide()
+        body_row.addWidget(self.side_collapsed_handle)
 
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal, central)
         self.main_splitter.setHandleWidth(5)
@@ -174,7 +190,11 @@ class DocksPanelsMixin:
 
         center_layout.addWidget(self.doc_tabs, stretch=1)
 
-        self.bottom_drawer = CollapsibleBottomDrawer(center_col)
+        self.bottom_drawer = ResultCenter(parent=center_col)
+        self.bottom_drawer.setObjectName("bottomDrawer")
+        self.bottom_drawer.toggle_btn.setText("▸ 结果中心")
+        self.bottom_drawer.tabs.currentChanged.connect(self._on_result_center_tab_changed)
+        self.doc_tabs.results_center = self.bottom_drawer
         self.log_dock = self.bottom_drawer
         self.log_view = self.bottom_drawer.log_view
         center_layout.addWidget(self.bottom_drawer)
@@ -188,15 +208,43 @@ class DocksPanelsMixin:
         self.copilot_panel.hide()
         self.main_splitter.addWidget(self.copilot_panel)
 
+        self.inspector_panel = InspectorPanel(self.main_splitter)
+        self.inspector_panel.set_details_widget(self.floating_inspector)
+        self.inspector_panel.collapseRequested.connect(lambda: self.set_inspector_visible(False))
+        self.floating_inspector.visibilityChanged.connect(self.inspector_panel.show_details)
+        self.inspector_panel.sync_from_model(None)
+        self.inspector_dock = self.inspector_panel
+        self.main_splitter.addWidget(self.inspector_panel)
+
         self.main_splitter.setStretchFactor(0, 0)
         self.main_splitter.setStretchFactor(1, 1)
         self.main_splitter.setStretchFactor(2, 0)
-        self.main_splitter.setSizes([296, 1096, 0])
+        self.main_splitter.setStretchFactor(3, 0)
+        self.main_splitter.setSizes([288, 800, 0, 296])
 
         body_row.addWidget(self.main_splitter, stretch=1)
         outer_layout.addLayout(body_row, stretch=1)
 
         self.setCentralWidget(central)
+
+    def _on_result_center_tab_changed(self, index: int) -> None:
+        """Lazily move the legacy central table into the bottom results tab."""
+        if index != 1 or self.bottom_drawer.results_widget is not None:
+            return
+        legacy_index = self.doc_tabs.tab_widget.indexOf(self.results_table_panel)
+        if legacy_index < 0:
+            self.bottom_drawer.set_results_widget(self.results_table_panel)
+            return
+        placeholder = QWidget(self.doc_tabs.tab_widget)
+        placeholder_layout = QVBoxLayout(placeholder)
+        placeholder_layout.setContentsMargins(12, 12, 12, 12)
+        label = QLabel("结果表已移至底部结果中心。按 Alt+2 或从结果中心打开。", placeholder)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        placeholder_layout.addWidget(label)
+        self.doc_tabs.tab_widget.removeTab(legacy_index)
+        self.doc_tabs.tab_widget.insertTab(legacy_index, placeholder, "结果数据表")
+        self.doc_tabs.results_page = placeholder
+        self.bottom_drawer.set_results_widget(self.results_table_panel)
 
     def _build_viewport_overlays(self, container: QWidget) -> None:
         self.viewport_hud = ViewportHudBar(container)
@@ -339,7 +387,9 @@ class DocksPanelsMixin:
             self._on_tree_select_objects_requested
         )
         self.model_tree_panel.replaceSectionRequested.connect(
-            self._on_tree_replace_section_requested
+            lambda *args: self._run_with_std_floor_sync(
+                self._on_tree_replace_section_requested, *args
+            )
         )
         self.model_tree_panel.assignLoadRequested.connect(self._on_tree_assign_load_requested)
         self.model_tree_panel.showAllRequested.connect(self._on_reset_filter)
@@ -504,10 +554,35 @@ class DocksPanelsMixin:
         idx = _RAIL_PAGE_ORDER.index(page_key)
         self.side_drawer_stack.setCurrentIndex(idx)
         self.side_drawer.setVisible(drawer_open)
+        if hasattr(self, "side_collapsed_handle"):
+            self.side_collapsed_handle.setVisible(not drawer_open)
+            self.side_collapsed_handle.setText("\n".join("模型树" if page_key == "pipeline" else "展开"))
         self.activity_rail.set_active_page(page_key, drawer_open)
+        if drawer_open:
+            sizes = self.main_splitter.sizes()
+            if sizes and sizes[0] < 220:
+                total = max(sum(sizes), 900)
+                self.main_splitter.setSizes([288, max(360, total - 288 - sum(sizes[2:])), *sizes[2:]])
         if hasattr(self, "workbench_panel") and hasattr(self.workbench_panel.tabs, "sync_index"):
             if idx in (2, 3, 4):
                 self.workbench_panel.tabs.sync_index(idx - 2)
+
+    def toggle_side_drawer(self) -> bool:
+        """Toggle the 288px drawer and its 26px vertical restore handle."""
+        target = self.side_drawer.isHidden()
+        self._open_rail_page(self.activity_rail.active_page(), drawer_open=target)
+        return target
+
+    def set_inspector_visible(self, visible: bool) -> bool:
+        """Show or collapse the persistent right inspector."""
+        target = bool(visible)
+        if hasattr(self, "inspector_panel"):
+            self.inspector_panel.setVisible(target)
+        return target
+
+    def toggle_inspector(self) -> bool:
+        panel = getattr(self, "inspector_panel", None)
+        return self.set_inspector_visible(panel.isHidden() if panel is not None else False)
 
     def _on_rail_page_toggled(self, page_key: str, drawer_open: bool) -> None:
         self._open_rail_page(page_key, drawer_open=drawer_open)
@@ -563,17 +638,80 @@ class DocksPanelsMixin:
         elif hasattr(self, "refresh_scene"):
             self.refresh_scene(reset_camera=False)
 
+    def _is_layout2d_editing_linked_std_floor(self) -> bool:
+        if not hasattr(self, "layout2d_panel") or self.edit_session is None:
+            return False
+        plane = getattr(self.layout2d_panel, "_active_plane", None)
+        if plane is None or plane.story_no is None or len(plane.linked_story_names) <= 1:
+            return False
+        if hasattr(self, "doc_tabs"):
+            return (
+                self.doc_tabs.current_index() == 3
+                or self.doc_tabs.is_layout2d_split_active()
+            )
+        return True
+
+    def _sync_active_layout2d_std_floor(self) -> int:
+        if getattr(self, "_syncing_std_floor", False) or self.edit_session is None:
+            return 0
+        if not hasattr(self, "layout2d_panel"):
+            return 0
+        plane = getattr(self.layout2d_panel, "_active_plane", None)
+        if plane is None or plane.story_no is None or len(plane.linked_story_names) <= 1:
+            return 0
+        from structai.viewer.layout2d.story_ops import sync_standard_floor
+
+        self._syncing_std_floor = True
+        try:
+            synced = sync_standard_floor(
+                self.edit_session,
+                int(plane.story_no),
+                coalesce_with_last_edit=True,
+            )
+            if synced > 0:
+                self._sync_after_model_edit(
+                    f"已同步当前标准层修改至其余 {synced} 个自然层"
+                )
+            return synced
+        finally:
+            self._syncing_std_floor = False
+
+    def _run_with_std_floor_sync(
+        self,
+        fn: Any,
+        *args: Any,
+        force_if_linked: bool = False,
+    ) -> Any:
+        should_check = force_if_linked or self._is_layout2d_editing_linked_std_floor()
+        sess = getattr(self, "edit_session", None)
+        prev_len = len(sess.undo_stack) if sess is not None else 0
+        prev_top = sess.undo_stack[-1] if (sess is not None and sess.undo_stack) else None
+        res = fn(*args)
+        if should_check and sess is not None and not getattr(self, "_syncing_std_floor", False):
+            mutated = len(sess.undo_stack) != prev_len or (
+                bool(sess.undo_stack) and sess.undo_stack[-1] is not prev_top
+            )
+            if mutated:
+                self._sync_active_layout2d_std_floor()
+        return res
+
     def _on_layout2d_delete_requested(self) -> None:
         aids = self._selected_area_ids()
         mids = self._selected_member_ids()
         nids = self._selected_node_ids()
         deleted_any = False
         if aids:
-            deleted_any = bool(self.delete_selected_areas(area_ids=aids)) or deleted_any
+            if self.delete_selected_areas(area_ids=aids):
+                deleted_any = True
+                self._sync_active_layout2d_std_floor()
         if mids:
-            deleted_any = bool(self.delete_selected_members(member_ids=mids)) or deleted_any
+            if self.delete_selected_members(member_ids=mids):
+                deleted_any = True
+                self._sync_active_layout2d_std_floor()
         if not deleted_any and nids:
-            deleted_any = bool(self.delete_selected_nodes(node_ids=nids))
+            if self.delete_selected_nodes(node_ids=nids):
+                deleted_any = True
+                self._sync_active_layout2d_std_floor()
         if deleted_any and hasattr(self, "layout2d_panel"):
             self.layout2d_panel.set_selected_items([])
 
@@ -638,21 +776,45 @@ class DocksPanelsMixin:
         wp.show_all_btn.clicked.connect(self.show_all_objects)
         wp.clear_sel_btn.clicked.connect(self.clear_selection)
 
-        wp.apply_section_btn.clicked.connect(self._on_apply_section_clicked)
-        wp.apply_alignment_btn.clicked.connect(self._on_apply_alignment_clicked)
+        wp.apply_section_btn.clicked.connect(
+            lambda _c=False: self._run_with_std_floor_sync(self._on_apply_section_clicked)
+        )
+        wp.apply_alignment_btn.clicked.connect(
+            lambda _c=False: self._run_with_std_floor_sync(self._on_apply_alignment_clicked)
+        )
         wp.add_section_btn.clicked.connect(self._on_add_section_clicked)
-        wp.apply_restraint_btn.clicked.connect(self._on_apply_restraint_clicked)
-        wp.apply_release_btn.clicked.connect(self._on_apply_release_clicked)
-        wp.apply_load_btn.clicked.connect(self._on_apply_load_clicked)
-        wp.clear_load_btn.clicked.connect(self._on_clear_load_clicked)
+        wp.apply_restraint_btn.clicked.connect(
+            lambda _c=False: self._run_with_std_floor_sync(self._on_apply_restraint_clicked)
+        )
+        wp.apply_release_btn.clicked.connect(
+            lambda _c=False: self._run_with_std_floor_sync(self._on_apply_release_clicked)
+        )
+        wp.apply_load_btn.clicked.connect(
+            lambda _c=False: self._run_with_std_floor_sync(self._on_apply_load_clicked)
+        )
+        wp.clear_load_btn.clicked.connect(
+            lambda _c=False: self._run_with_std_floor_sync(self._on_clear_load_clicked)
+        )
 
-        wp.move_node_btn.clicked.connect(self._on_move_node_clicked)
-        wp.add_node_btn.clicked.connect(self._on_add_node_clicked)
-        wp.delete_node_btn.clicked.connect(self._on_delete_node_clicked)
-        wp.add_member_btn.clicked.connect(self._on_add_member_clicked)
+        wp.move_node_btn.clicked.connect(
+            lambda _c=False: self._run_with_std_floor_sync(self._on_move_node_clicked)
+        )
+        wp.add_node_btn.clicked.connect(
+            lambda _c=False: self._run_with_std_floor_sync(self._on_add_node_clicked)
+        )
+        wp.delete_node_btn.clicked.connect(
+            lambda _c=False: self._run_with_std_floor_sync(self._on_delete_node_clicked)
+        )
+        wp.add_member_btn.clicked.connect(
+            lambda _c=False: self._run_with_std_floor_sync(self._on_add_member_clicked)
+        )
         wp.pick_connect_btn.toggled.connect(self._on_pick_connect_toggled)
-        wp.split_member_btn.clicked.connect(self._on_split_member_clicked)
-        wp.delete_member_btn.clicked.connect(self._on_delete_member_clicked)
+        wp.split_member_btn.clicked.connect(
+            lambda _c=False: self._run_with_std_floor_sync(self._on_split_member_clicked)
+        )
+        wp.delete_member_btn.clicked.connect(
+            lambda _c=False: self._run_with_std_floor_sync(self._on_delete_member_clicked)
+        )
 
         wp.undo_btn.clicked.connect(self.undo_edit)
         wp.redo_btn.clicked.connect(self.redo_edit)

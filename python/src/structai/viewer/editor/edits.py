@@ -16,6 +16,7 @@ from structai.usm import (
     Node,
     PointLoad,
     Section,
+    SlabLineLoad,
     UsmModel,
 )
 
@@ -106,6 +107,8 @@ def _apply_model_snapshot(target: UsmModel, source: UsmModel) -> None:
     target.combinations = snap.combinations
     target.analysis_options = snap.analysis_options
     target.results = snap.results
+    target.scene_assets = snap.scene_assets
+    target.stories = snap.stories
 
 
 def _apply_load_list(
@@ -259,6 +262,54 @@ class _AreaLoadEdit(_Edit):
 
 
 @dataclass
+class _SlabLineLoadEdit(_Edit):
+    """Add/remove slab-interior line loads (and optionally a freshly created pattern)."""
+
+    removed: list[tuple[int, SlabLineLoad]] = field(default_factory=list)
+    added: list[SlabLineLoad] = field(default_factory=list)
+    added_pattern: LoadPattern | None = None
+
+    def apply(self, model: UsmModel) -> None:
+        _apply_load_list(model, model.loads.slab_line, self.removed, self.added, self.added_pattern)
+
+    def revert(self, model: UsmModel) -> None:
+        _revert_load_list(model, model.loads.slab_line, self.removed, self.added, self.added_pattern)
+
+    @property
+    def weight(self) -> int:
+        return len(self.removed) + len(self.added) + (1 if self.added_pattern else 0)
+
+
+@dataclass
+class _WallLoadsBatchEdit(_Edit):
+    """Atomic undoable update combining beam LineLoads and slab SlabLineLoads."""
+
+    removed_line: list[tuple[int, LineLoad]] = field(default_factory=list)
+    added_line: list[LineLoad] = field(default_factory=list)
+    removed_slab_line: list[tuple[int, SlabLineLoad]] = field(default_factory=list)
+    added_slab_line: list[SlabLineLoad] = field(default_factory=list)
+    added_pattern: LoadPattern | None = None
+
+    def apply(self, model: UsmModel) -> None:
+        _apply_load_list(model, model.loads.line, self.removed_line, self.added_line, self.added_pattern)
+        _apply_load_list(model, model.loads.slab_line, self.removed_slab_line, self.added_slab_line, None)
+
+    def revert(self, model: UsmModel) -> None:
+        _revert_load_list(model, model.loads.slab_line, self.removed_slab_line, self.added_slab_line, None)
+        _revert_load_list(model, model.loads.line, self.removed_line, self.added_line, self.added_pattern)
+
+    @property
+    def weight(self) -> int:
+        return (
+            len(self.removed_line)
+            + len(self.added_line)
+            + len(self.removed_slab_line)
+            + len(self.added_slab_line)
+            + (1 if self.added_pattern else 0)
+        )
+
+
+@dataclass
 class _ModelSwapEdit(_Edit):
     """Whole-model replacement that mutates ``session.model`` fields in-place."""
 
@@ -322,6 +373,8 @@ class _GeometryPatchEdit(_Edit):
     removed_areas: list[tuple[int, Area]] = field(default_factory=list)
     removed_point_loads: list[tuple[int, PointLoad]] = field(default_factory=list)
     removed_line_loads: list[tuple[int, Any]] = field(default_factory=list)
+    removed_area_loads: list[tuple[int, Any]] = field(default_factory=list)
+    removed_slab_line_loads: list[tuple[int, Any]] = field(default_factory=list)
     added_section: Section | None = None
     added_sections: list[Section] = field(default_factory=list)
     added_materials: list[Material] = field(default_factory=list)
@@ -352,6 +405,14 @@ class _GeometryPatchEdit(_Edit):
         if self.removed_line_loads:
             drop_ll = {id(ll) for _i, ll in self.removed_line_loads}
             model.loads.line = [ll for ll in model.loads.line if id(ll) not in drop_ll]
+        if self.removed_area_loads:
+            drop_al = {id(al) for _i, al in self.removed_area_loads}
+            model.loads.area = [al for al in model.loads.area if id(al) not in drop_al]
+        if self.removed_slab_line_loads:
+            drop_sl = {id(sl) for _i, sl in self.removed_slab_line_loads}
+            model.loads.slab_line = [
+                sl for sl in model.loads.slab_line if id(sl) not in drop_sl
+            ]
         model.nodes.extend(self.added_nodes)
         model.members.extend(self.added_members)
         model.areas.extend(self.added_areas)
@@ -366,6 +427,10 @@ class _GeometryPatchEdit(_Edit):
         if self.added_nodes:
             drop_n = {n.id for n in self.added_nodes}
             model.nodes = [n for n in model.nodes if n.id not in drop_n]
+        for index, load in sorted(self.removed_slab_line_loads, key=lambda item: item[0]):
+            model.loads.slab_line.insert(min(index, len(model.loads.slab_line)), load)
+        for index, load in sorted(self.removed_area_loads, key=lambda item: item[0]):
+            model.loads.area.insert(min(index, len(model.loads.area)), load)
         for index, load in sorted(self.removed_line_loads, key=lambda item: item[0]):
             model.loads.line.insert(min(index, len(model.loads.line)), load)
         for index, load in sorted(self.removed_point_loads, key=lambda item: item[0]):
@@ -405,6 +470,8 @@ class _GeometryPatchEdit(_Edit):
             + len(self.removed_areas)
             + len(self.removed_point_loads)
             + len(self.removed_line_loads)
+            + len(self.removed_area_loads)
+            + len(self.removed_slab_line_loads)
             + len(self.added_sections)
             + len(self.added_materials)
             + (1 if self.added_section is not None else 0)

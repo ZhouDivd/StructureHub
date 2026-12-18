@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from structai.viewer.state import CameraPreset, SceneBuildResult, compute_model_bounds
+from structai.viewer.state import (
+    CameraPreset,
+    SceneBuildResult,
+    ViewerFilter,
+    compute_model_bounds,
+)
 
 
 class CameraViewsMixin:
@@ -60,6 +65,7 @@ class CameraViewsMixin:
         self._active_story_name = story_name
         if hasattr(self, "viewport_hud"):
             self.viewport_hud.set_active_story(story_name)
+            self.viewport_hud.set_active_elevation(None)
         if hasattr(self, "pipeline_panel"):
             self.pipeline_panel.set_slice_status(f"{story_name} 平面")
         self.log_message(f"Plan view: {story_name} (Z={z_elev:.2f} ± {tol:.2f} m).")
@@ -104,15 +110,40 @@ class CameraViewsMixin:
         self._active_story_name = None
         if hasattr(self, "viewport_hud"):
             self.viewport_hud.set_active_story(None)
+            self.viewport_hud.set_active_elevation((axis, float(coord)))
         if hasattr(self, "pipeline_panel"):
             self.pipeline_panel.set_slice_status(f"{axis}={coord:.1f}m 立面")
         self.log_message(f"Elevation view: {axis}={coord:.2f} ± {tol:.2f} m.")
 
     def reset_3d_view(self) -> None:
-        """Exit plan/elevation clip view back to full 3D perspective ISO view."""
+        """Exit plan/elevation/isolation/clip filters back to full 3D perspective ISO view."""
         if hasattr(self, "doc_tabs"):
             self.doc_tabs.show_global_tab()
-        self._filter.clip_box = None
+        if hasattr(self, "viewport_stack") and self.viewport_stack.currentIndex() != 0:
+            self.set_viewport_layout("1x1")
+        if hasattr(self, "workbench_panel"):
+            was_updating = self._updating_controls
+            self._updating_controls = True
+            try:
+                self.workbench_panel.clip_enable_check.setChecked(False)
+                for key, val in (
+                    ("x_min", 0),
+                    ("x_max", 100),
+                    ("y_min", 0),
+                    ("y_max", 100),
+                    ("z_min", 0),
+                    ("z_max", 100),
+                ):
+                    self.workbench_panel.clip_spins[key].setValue(val)
+            finally:
+                self._updating_controls = was_updating
+
+        self._filter = ViewerFilter()
+        if hasattr(self, "_sync_filter_widgets"):
+            self._sync_filter_widgets()
+        if hasattr(self, "model_tree_panel"):
+            self.model_tree_panel.sync_from_model(self._model, set(), set())
+
         self._options.camera_preset = CameraPreset.ISO
         try:
             self.plotter.disable_parallel_projection()
@@ -122,6 +153,7 @@ class CameraViewsMixin:
         self._active_story_name = None
         if hasattr(self, "viewport_hud"):
             self.viewport_hud.set_active_story(None)
+            self.viewport_hud.set_active_elevation(None)
         if hasattr(self, "pipeline_panel"):
             self.pipeline_panel.set_slice_status("全模型 3D")
         self.log_message("Restored full 3D ISO view.")

@@ -178,14 +178,25 @@ class StructAIViewerWindow(
         self._build_filter_dock()
         self._build_inspector_dock()
         self._build_log_dock()
+        self._install_redesign_actions()
         self._wire_workbench_signals()
         if not headless_test:
             self._install_interactive_lod()
         self._init_copilot()
         if hasattr(self, "workbench_panel"):
             bg_hex = resolve_background_color(self._options.background_color)
-            self.workbench_panel.apply_theme(is_light_background(bg_hex))
+            light = is_light_background(bg_hex)
+            self.workbench_panel.apply_theme(light)
+            if hasattr(self, "results_table_panel"):
+                self.results_table_panel.apply_theme(light)
         self.setStatusBar(QStatusBar(self))
+        self.statusBar().setFixedHeight(28)
+        self.status_selection_label = QLabel("未选择", self)
+        self.status_selection_label.setObjectName("statusSelectionLabel")
+        self.status_view_label = QLabel("单视口", self)
+        self.status_view_label.setObjectName("statusViewLabel")
+        self.statusBar().addPermanentWidget(self.status_selection_label)
+        self.statusBar().addPermanentWidget(self.status_view_label)
         self._disable_wheel_on_inputs()
         if not self.restore_layout_state():
             self._fit_window_to_screen()
@@ -216,6 +227,29 @@ class StructAIViewerWindow(
     # ------------------------------------------------------------------
     # UI Construction
     # ------------------------------------------------------------------
+
+    def _install_redesign_actions(self) -> None:
+        """Install global panel shortcuts from the finalized workbench design."""
+        self.action_toggle_model_tree = QAction("模型树 / Model Tree", self)
+        self.action_toggle_model_tree.setShortcut("Alt+1")
+        self.action_toggle_model_tree.triggered.connect(self.toggle_side_drawer)
+        self.addAction(self.action_toggle_model_tree)
+
+        self.action_toggle_inspector = QAction("检查器 / Inspector", self)
+        self.action_toggle_inspector.setShortcut("Alt+3")
+        self.action_toggle_inspector.triggered.connect(self.toggle_inspector)
+        self.addAction(self.action_toggle_inspector)
+
+        self.action_toggle_result_center = QAction("结果中心 / Result Center", self)
+        self.action_toggle_result_center.setShortcut("Alt+2")
+        self.action_toggle_result_center.triggered.connect(
+            lambda: self.bottom_drawer.set_expanded(not self.bottom_drawer.is_expanded())
+        )
+        self.addAction(self.action_toggle_result_center)
+        if hasattr(self, "panels_menu"):
+            self.panels_menu.addAction(self.action_toggle_model_tree)
+            self.panels_menu.addAction(self.action_toggle_result_center)
+            self.panels_menu.addAction(self.action_toggle_inspector)
 
     def log_message(self, message: str) -> None:
         """Append a status message to the bottom console drawer and status bar."""
@@ -354,6 +388,81 @@ class StructAIViewerWindow(
         self.new_model()
         if was_2d and hasattr(self, "doc_tabs"):
             self.doc_tabs.set_current_index(3)
+
+    def close_model(self) -> None:
+        """Close the current structural model and reset all viewports and panels."""
+        scene_mod = _import_optional("structai.viewer.scene")
+        if scene_mod is not None and hasattr(scene_mod, "clear_scene_geometry_cache"):
+            scene_mod.clear_scene_geometry_cache()
+
+        if self._lod_restore_timer is not None and self._lod_restore_timer.isActive():
+            self._lod_restore_timer.stop()
+        self._interactive_lod_active = False
+        self._lod_hidden_label_actors = []
+        self._leave_vtu_view_for_global_scene()
+        self.stop_animation(refresh=False)
+
+        self._model = None
+        self._model_path = None
+        self.edit_session = None
+        self._scene = None
+        self._filter = ViewerFilter()
+        self._selected_object = None
+        self._selected_objects = []
+        self._story_elevations = []
+        self._last_code_report = None
+        self._last_abaqus_result = None
+        self._options.case_name = ""
+
+        self._populate_model_controls([])
+        self._sync_filter_widgets()
+        self._sync_controls_from_options()
+        self.workbench_panel.sync_from_model(None)
+        if hasattr(self, "model_tree_panel"):
+            self.model_tree_panel.sync_from_model(None, set(), set())
+        if hasattr(self, "plan_elev_panel"):
+            self.plan_elev_panel.sync_from_model(None)
+        if hasattr(self, "results_table_panel"):
+            self.results_table_panel.populate(None, "")
+        if hasattr(self, "layout2d_panel"):
+            self.layout2d_panel.load_custom_grids_for_usm(None)
+            self.layout2d_panel.sync_from_model(None, None, fit_view=True)
+        if hasattr(self, "scene_assets_panel") and self.scene_assets_panel is not None:
+            self.scene_assets_panel.sync_from_model(None)
+        if hasattr(self, "walkthrough_widget") and self.walkthrough_widget is not None:
+            self.walkthrough_widget.set_model(None)
+        if hasattr(self, "pipeline_panel"):
+            self.pipeline_panel.sync_from_model(None, vtu_name="", slice_label="", code_summary="")
+        if hasattr(self, "multi_viewport") and self.multi_viewport.layout_kind != "1x1":
+            self.multi_viewport.set_layout_kind("1x1", None, self._options, self._filter)
+
+        self.handle_pick_event(PickEvent())
+        self._orient_widget = None
+        self._camera_initialized = False
+        self.refresh_scene(reset_camera=True)
+        if hasattr(self, "doc_tabs"):
+            self.doc_tabs.show_global_tab()
+        self._update_window_title()
+        self._update_anim_bar_state()
+        if hasattr(self, "_sync_project_dir_display"):
+            self._sync_project_dir_display()
+        self.log_message("已关闭当前工程。")
+
+    def _on_close_model_action(self) -> None:
+        if self._model is None:
+            self.log_message("当前没有打开的工程。")
+            return
+        if not self._headless and self.edit_session is not None and self.edit_session.is_dirty:
+            answer = QMessageBox.question(
+                self,
+                "未保存的工程修改",
+                "当前工程有尚未保存的修改，是否放弃并关闭当前工程？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self.close_model()
 
     def _update_window_title(self) -> None:
         if self._model is None:
@@ -615,6 +724,14 @@ class StructAIViewerWindow(
             return
         self.plotter.set_background(bg_hex)
 
+    def _style_orientation_marker(self) -> None:
+        if self._orient_widget is None:
+            return
+        render_mod = _import_optional("structai.viewer.render")
+        styler = getattr(render_mod, "style_orientation_widget", None) if render_mod else None
+        if callable(styler):
+            styler(self._orient_widget, background_color=self._options.background_color)
+
     def _apply_render_quality(self) -> None:
         if self._headless:
             return
@@ -629,6 +746,7 @@ class StructAIViewerWindow(
         if getattr(self._options, "show_orientation_widget", True) and self._orient_widget is None:
             try:
                 self._orient_widget = self.plotter.add_camera_orientation_widget()
+                self._style_orientation_marker()
                 rep = self._orient_widget.GetRepresentation()
                 if rep is not None and hasattr(rep, "AnchorToUpperLeft"):
                     rep.AnchorToUpperLeft()
@@ -640,6 +758,7 @@ class StructAIViewerWindow(
 
     def _apply_bg_theme(self, color: str) -> None:
         super()._apply_bg_theme(color)
+        self._style_orientation_marker()
         if hasattr(self, "workbench_panel"):
             bg_hex = resolve_background_color(color)
             self.workbench_panel.apply_theme(is_light_background(bg_hex))
@@ -871,6 +990,8 @@ class StructAIViewerWindow(
 
         report = run_code_checks(self._model)
         self._last_code_report = report
+        if hasattr(self, "inspector_panel"):
+            self.inspector_panel.sync_from_model(self._model, self._scene, report)
         self.workbench_panel.populate_code_table(report)
         if hasattr(self, "_open_rail_page"):
             self._open_rail_page("solve", drawer_open=True)

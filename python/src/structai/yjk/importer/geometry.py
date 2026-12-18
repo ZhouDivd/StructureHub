@@ -17,6 +17,7 @@ from structai.usm.schema import (
     Meta,
     Node,
     Section,
+    StoryDef,
     UsmModel,
 )
 from structai.yjk.importer.loads import decode_slab_area_loads, decode_ydb_loads
@@ -533,6 +534,7 @@ class _YdbGeometryBuilder:
                     section_id=slab_sec_id,
                 )
             )
+            self.index.area_by_stdflr_slabid[(flr.no, slab_id)] = aid
             self.report.slab_count += 1
 
             decode_slab_area_loads(
@@ -589,7 +591,7 @@ def import_ydb_model(
         builder.add_walls(flr, flr_conc_grade)
         builder.add_slabs(flr, flr_conc_grade)
 
-    point_loads, line_loads, skipped_unsupported_loads = decode_ydb_loads(
+    point_loads, line_loads, slab_line_loads, skipped_unsupported_loads = decode_ydb_loads(
         data.floors,
         data.all_load_segs,
         data.load_sects,
@@ -608,11 +610,29 @@ def import_ydb_model(
     builder.apply_restraints()
 
     load_patterns: list[LoadPattern] = []
-    if point_loads or line_loads or builder.area_loads:
+    if point_loads or line_loads or slab_line_loads or builder.area_loads:
         load_patterns = [
             LoadPattern(id="DEAD", type="dead", self_weight_factor=1.0),
             LoadPattern(id="LIVE", type="live", self_weight_factor=0.0),
         ]
+
+    stories: list[StoryDef] = []
+    for idx, flr in enumerate(
+        sorted(data.floors, key=lambda f: (f.bot_m, f.no)),
+        start=1,
+    ):
+        if flr.height_m <= 0.0:
+            continue
+        stories.append(
+            StoryDef(
+                no=flr.no if flr.no >= 1 else idx,
+                name=flr.name,
+                std_floor_no=max(1, int(flr.std_floor_no)),
+                bottom_z=round(flr.bot_m, 6),
+                height=round(flr.height_m, 6),
+                is_basement=bool(flr.is_basement),
+            )
+        )
 
     model = UsmModel(
         meta=Meta(
@@ -626,13 +646,21 @@ def import_ydb_model(
         members=builder.members,
         areas=builder.areas,
         load_patterns=load_patterns,
-        loads=Loads(point=point_loads, line=line_loads, area=builder.area_loads),
+        loads=Loads(
+            point=point_loads,
+            line=line_loads,
+            slab_line=slab_line_loads,
+            area=builder.area_loads,
+        ),
+        stories=stories,
     )
 
     report.story_count = len(data.floors)
     report.node_count = len(builder.nodes)
     report.member_count = len(builder.members)
     report.section_count = len(builder.sections)
-    report.load_count = len(point_loads) + len(line_loads) + len(builder.area_loads)
+    report.load_count = (
+        len(point_loads) + len(line_loads) + len(slab_line_loads) + len(builder.area_loads)
+    )
 
     return model, report, builder.index

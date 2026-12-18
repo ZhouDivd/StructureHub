@@ -90,6 +90,10 @@ class TaskController(QObject):
         return self._busy
 
     @property
+    def is_busy(self) -> bool:
+        return self._busy
+
+    @property
     def current_label(self) -> str | None:
         for handle in self._handles:
             if not handle.finished:

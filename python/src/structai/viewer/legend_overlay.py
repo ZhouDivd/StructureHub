@@ -239,16 +239,16 @@ def create_modal_info_overlay(parent: Any) -> Any:
             else:
                 self.setStyleSheet(
                     "QFrame#modalInfoOverlay {"
-                    "  background-color: rgba(17, 24, 39, 232);"
+                    "  background-color: rgba(20, 28, 40, 224);"
                     "  border: 1px solid #334155;"
                     "  border-radius: 8px;"
                     "}"
                 )
                 self._title_lbl.setStyleSheet(
-                    "background: transparent; color: #f8fafc; font-weight: 700; font-size: 13px;"
+                    "background: transparent; color: #e6edf5; font-weight: 700; font-size: 13px;"
                 )
                 self._detail_lbl.setStyleSheet(
-                    "background: transparent; color: #93c5fd; font-size: 12px;"
+                    "background: transparent; color: #a9b8c8; font-size: 12px;"
                 )
 
         def set_modal_text(self, text: str, theme: str = "light") -> None:

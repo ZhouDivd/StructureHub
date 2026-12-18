@@ -9,6 +9,11 @@ public static partial class UsmStructureClassifier
 
     public static bool HasStoryConcept(UsmModel model)
     {
+        if (model.Stories.Count > 0)
+        {
+            return true;
+        }
+
         if (model.Members.Count == 0 && model.Areas.Count == 0)
         {
             return false;

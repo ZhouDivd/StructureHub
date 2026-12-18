@@ -7,11 +7,31 @@ from typing import Any
 import numpy as np
 import pyvista as pv
 
-from structai.viewer.state import compute_model_bounds, model_characteristic_span
+from structai.viewer.state import (
+    compute_model_bounds,
+    is_light_background,
+    model_characteristic_span,
+)
+
+# Selection / focus highlight palette, keyed by viewport background luminance.
+_HIGHLIGHT_COLORS: dict[bool, dict[str, str]] = {
+    False: {"body": "#5b9dff", "edge": "#8abcff"},
+    True: {"body": "#2463d4", "edge": "#1a4faf"},
+}
 
 
 class HighlightsMixin:
     """Build and render 3D focus/selection highlight actors in the PyVista scene."""
+
+    def _highlight_palette(self) -> dict[str, str]:
+        """Resolve highlight body / edge colours for the current background."""
+        options = getattr(self, "_options", None)
+        bg = getattr(options, "background_color", None) if options is not None else None
+        try:
+            light = is_light_background(bg)
+        except Exception:
+            light = False
+        return _HIGHLIGHT_COLORS[light]
 
     def _build_highlight_mesh_for(
         self,
@@ -123,14 +143,15 @@ class HighlightsMixin:
             for t, _ in self._selected_objects
         )
         only_scene_assets = all(t == "scene_asset" for t, _ in self._selected_objects)
+        palette = self._highlight_palette()
         mesh_kwargs: dict[str, Any] = {
-            "color": "#fde047",
+            "color": palette["body"],
             "line_width": 4.5 if only_scene_assets else 9.0,
             "pickable": False,
             "name": "focus_highlight",
         }
         if has_structural_surface:
-            mesh_kwargs.update({"opacity": 0.65, "show_edges": True, "edge_color": "#f59e0b"})
+            mesh_kwargs.update({"opacity": 0.65, "show_edges": True, "edge_color": palette["edge"]})
         self.plotter.add_mesh(combined, **mesh_kwargs)
         try:
             self.plotter.render()
@@ -156,14 +177,15 @@ class HighlightsMixin:
             object_type, object_id, node_map, section_map, span, is_extruded_view
         )
         if highlight_mesh is not None:
+            palette = self._highlight_palette()
             mesh_kwargs: dict[str, Any] = {
-                "color": "#fde047",
+                "color": palette["body"],
                 "line_width": 4.5 if object_type == "scene_asset" else 9.0,
                 "pickable": False,
                 "name": "focus_highlight",
             }
             if (object_type == "member" and is_extruded_view) or object_type in ("node", "area"):
-                mesh_kwargs.update({"opacity": 0.65, "show_edges": True, "edge_color": "#f59e0b"})
+                mesh_kwargs.update({"opacity": 0.65, "show_edges": True, "edge_color": palette["edge"]})
             self.plotter.add_mesh(highlight_mesh, **mesh_kwargs)
             if move_camera and center is not None:
                 try:

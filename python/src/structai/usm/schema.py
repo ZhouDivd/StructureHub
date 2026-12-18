@@ -116,6 +116,19 @@ class LineLoad(_StrictModel):
     val_j: float
     dist_i: float = Field(default=0.0, ge=0.0, le=1.0)
     dist_j: float = Field(default=1.0, ge=0.0, le=1.0)
+    source_tag: str = ""
+
+
+class SlabLineLoad(_StrictModel):
+    area_id: str
+    pattern: str
+    direction: str = "gravity"
+    p1: tuple[float, float]
+    p2: tuple[float, float]
+    val_i: float
+    val_j: float
+    width: float = Field(default=0.2, gt=0.0)
+    source_tag: str = ""
 
 
 class AreaLoad(_StrictModel):
@@ -136,6 +149,7 @@ class TemperatureLoad(_StrictModel):
 class Loads(_StrictModel):
     point: list[PointLoad] = Field(default_factory=list)
     line: list[LineLoad] = Field(default_factory=list)
+    slab_line: list[SlabLineLoad] = Field(default_factory=list)
     area: list[AreaLoad] = Field(default_factory=list)
     temperature: list[TemperatureLoad] = Field(default_factory=list)
 
@@ -251,6 +265,19 @@ class UsmResults(_StrictModel):
     concrete_design: dict[str, ConcreteDesignResult] = Field(default_factory=dict)
 
 
+class StoryDef(_StrictModel):
+    no: int = Field(ge=1)
+    name: str = Field(min_length=1)
+    std_floor_no: int = Field(ge=1)
+    bottom_z: float
+    height: float = Field(gt=0.0)
+    is_basement: bool = False
+
+    @property
+    def top_z(self) -> float:
+        return round(self.bottom_z + self.height, 6)
+
+
 class SceneAsset(_StrictModel):
     id: str
     name: str
@@ -282,6 +309,7 @@ class UsmModel(_StrictModel):
     analysis_options: AnalysisOptions | None = None
     results: UsmResults | None = None
     scene_assets: list[SceneAsset] = Field(default_factory=list)
+    stories: list[StoryDef] = Field(default_factory=list)
 
 
 def load_usm(path: Path | str) -> UsmModel:

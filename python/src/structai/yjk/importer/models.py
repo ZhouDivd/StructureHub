@@ -22,6 +22,7 @@ _FULL_RESTRAINT = (True, True, True, True, True, True)
 _PINNED_END_RELEASE = (False, False, False, False, True, True)
 
 _PROJECT_PARA_INT_MAP: dict[int, str] = {
+    104: "basement_floors",
     301: "seismic_group",
     302: "intensity",
     303: "site_class",
@@ -62,6 +63,7 @@ class YdbImportIndex(BaseModel):
 
     member_by_story_kind_no: dict[tuple[int, str, int], str] = Field(default_factory=dict)
     member_by_stdflr_segid: dict[tuple[int, int], str] = Field(default_factory=dict)
+    area_by_stdflr_slabid: dict[tuple[int, int], str] = Field(default_factory=dict)
     node_by_story_joint_no: dict[tuple[int, int], str] = Field(default_factory=dict)
     node_by_stdflr_jtid: dict[tuple[int, int], str] = Field(default_factory=dict)
     story_top_m_by_no: dict[int, float] = Field(default_factory=dict)
@@ -106,6 +108,8 @@ class _NaturalFloor:
     bot_m: float
     height_m: float
     top_m: float
+    std_floor_no: int = 1
+    is_basement: bool = False
 
 
 @dataclass(frozen=True)

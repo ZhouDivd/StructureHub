@@ -53,9 +53,15 @@ class LayoutActionsMixin:
                 bottom_drawer.hide()
             if floating_inspector is not None:
                 floating_inspector.hide_card()
+            if hasattr(self, "inspector_panel"):
+                self.inspector_panel.hide()
+            if hasattr(self, "side_collapsed_handle"):
+                self.side_collapsed_handle.hide()
         else:
             if bottom_drawer is not None:
                 bottom_drawer.show()
+            if hasattr(self, "inspector_panel") and (self._headless or self.width() > 1440):
+                self.inspector_panel.show()
             if target == WorkspacePreset.MODELING:
                 if hasattr(self, "_open_rail_page"):
                     self._open_rail_page("edit", drawer_open=True)
@@ -87,6 +93,8 @@ class LayoutActionsMixin:
                 hdr_key = _WORKSPACE_TO_HEADER_KEY.get(target)
                 if hdr_key:
                     self.header_bar.set_active_workflow(hdr_key)
+                    if hasattr(self, "ribbon_bar"):
+                        self.ribbon_bar.set_active_workflow(hdr_key)
             for ws_enum, act in getattr(self, "workspace_actions", {}).items():
                 act.setChecked(ws_enum == target)
         finally:
@@ -146,6 +154,10 @@ class LayoutActionsMixin:
             settings.setValue("layout_v2/drawer_open", self.activity_rail.is_drawer_open())
         if hasattr(self, "main_splitter"):
             settings.setValue("layout_v2/splitter_sizes", self.main_splitter.sizes())
+        if hasattr(self, "inspector_panel"):
+            settings.setValue("layout_v2/inspector_open", self.inspector_panel.isVisible())
+        if hasattr(self, "ribbon_bar") and hasattr(self.ribbon_bar, "is_collapsed"):
+            settings.setValue("layout_v2/ribbon_collapsed", self.ribbon_bar.is_collapsed())
 
     def restore_layout_state(self) -> bool:
         """Restore previously saved B+C layout state; returns True when restored."""
@@ -167,14 +179,23 @@ class LayoutActionsMixin:
         if hasattr(self, "_open_rail_page"):
             self._open_rail_page(rail_page, drawer_open=drawer_open)
         sizes = settings.value("layout_v2/splitter_sizes")
-        if hasattr(self, "main_splitter") and isinstance(sizes, (list, tuple)) and len(sizes) in (2, 3):
+        if hasattr(self, "main_splitter") and isinstance(sizes, (list, tuple)) and len(sizes) in (2, 3, 4):
             try:
                 parsed = [int(s) for s in sizes]
-                if len(parsed) == 2 and self.main_splitter.count() == 3:
+                count = self.main_splitter.count()
+                if len(parsed) == 2 and count >= 3:
                     parsed.append(0)
-                self.main_splitter.setSizes(parsed)
+                if len(parsed) == 3 and count >= 4:
+                    parsed.append(296)
+                self.main_splitter.setSizes(parsed[:count])
             except (TypeError, ValueError):
                 pass
+        if hasattr(self, "inspector_panel"):
+            inspector_raw = settings.value("layout_v2/inspector_open", True)
+            self.inspector_panel.setVisible(str(inspector_raw).lower() not in ("false", "0"))
+        if hasattr(self, "ribbon_bar") and hasattr(self.ribbon_bar, "set_collapsed"):
+            collapsed_raw = settings.value("layout_v2/ribbon_collapsed", False)
+            self.ribbon_bar.set_collapsed(str(collapsed_raw).lower() in ("true", "1"))
         self._sync_workspace_controls()
         return bool(restored_geom)
 
@@ -188,6 +209,8 @@ class LayoutActionsMixin:
                 "layout_v2/rail_page",
                 "layout_v2/drawer_open",
                 "layout_v2/splitter_sizes",
+                "layout_v2/inspector_open",
+                "layout_v2/ribbon_collapsed",
             ):
                 settings.remove(key)
         bottom_drawer = getattr(self, "bottom_drawer", None)
@@ -200,7 +223,17 @@ class LayoutActionsMixin:
         self.set_workspace(WorkspacePreset.ANALYSIS)
         self._fit_window_to_screen()
         if hasattr(self, "main_splitter"):
-            self.main_splitter.setSizes([296, max(500, self.width() - 344)])
+            if self.main_splitter.count() >= 4:
+                inspector_w = 296 if self._headless or self.width() > 1440 else 0
+                self.main_splitter.setSizes(
+                    [288, max(420, self.width() - 636 - inspector_w), 0, inspector_w]
+                )
+            else:
+                self.main_splitter.setSizes([288, max(500, self.width() - 340)])
+        if hasattr(self, "inspector_panel"):
+            self.inspector_panel.setVisible(self._headless or self.width() > 1440)
+        if hasattr(self, "ribbon_bar") and hasattr(self.ribbon_bar, "set_collapsed"):
+            self.ribbon_bar.set_collapsed(False)
         self.log_message("已重置默认工作区布局 / Layout reset to default.")
 
 

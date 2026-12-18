@@ -38,3 +38,6 @@ tmp/
 # OS / IDE
 .DS_Store
 Thumbs.db
+
+# Large local CAD/Rhino test models
+tests/*.3dm

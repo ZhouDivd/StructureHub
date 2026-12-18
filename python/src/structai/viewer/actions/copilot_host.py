@@ -113,7 +113,7 @@ class _ViewerCopilotHost:
     ) -> str:
         if self._win._model is None:
             raise RuntimeError("No USM model loaded.")
-        if self._win._tasks.is_busy:
+        if self._win._tasks.busy:
             return f"已有后台任务在运行 ({self._win._tasks.current_label})，请稍后重试。"
         _call_with_supported_kwargs(
             self._win._on_run_abaqus_clicked,
@@ -132,7 +132,7 @@ class _ViewerCopilotHost:
     def trigger_etabs_solve(self) -> str:
         if self._win._model is None:
             raise RuntimeError("No USM model loaded.")
-        if self._win._tasks.is_busy:
+        if self._win._tasks.busy:
             return f"已有后台任务在运行 ({self._win._tasks.current_label})，请稍后重试。"
         self._win._on_run_etabs_clicked()
         return "已提交 ETABS 22 后台分析任务，求解完成后将自动加载结果并刷新视口。"
@@ -140,7 +140,7 @@ class _ViewerCopilotHost:
     def trigger_report_build(self, output_dir: str | None = None) -> str:
         if self._win._model is None:
             raise RuntimeError("No USM model loaded.")
-        if self._win._tasks.is_busy:
+        if self._win._tasks.busy:
             return f"已有后台任务在运行 ({self._win._tasks.current_label})，请稍后重试。"
         if output_dir:
             from structai.report import generate_calculation_book

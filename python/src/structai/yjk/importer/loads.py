@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any
 
-from structai.usm.schema import AreaLoad, LineLoad, PointLoad
+from structai.usm.schema import AreaLoad, LineLoad, PointLoad, SlabLineLoad
 from structai.yjk.importer.models import (
     _MM_TO_M,
     YdbImportIndex,
@@ -93,7 +94,7 @@ def decode_ydb_loads(
     supported_jt_ids: set[int],
     get_or_create_node: Callable[[float, float, float], str],
     beam_support_candidates: list[tuple[int, int, str]],
-) -> tuple[list[PointLoad], list[LineLoad], int]:
+) -> tuple[list[PointLoad], list[LineLoad], list[SlabLineLoad], int]:
     """Decode YDB ``tblLoadSeg`` + ``tblLoadSect`` records across all natural floors."""
     load_segs_by_std: dict[int, list[dict[str, Any]]] = {}
     for row in all_load_segs:
@@ -102,6 +103,7 @@ def decode_ydb_loads(
 
     point_loads: list[PointLoad] = []
     line_loads: list[LineLoad] = []
+    slab_line_loads: list[SlabLineLoad] = []
     skipped_unsupported_loads = 0
 
     for flr in floors:
@@ -155,7 +157,41 @@ def decode_ydb_loads(
                         forces=(fx, fy, fz, mx, my, 0.0),
                     )
                 )
+            elif elem_kind == 65:
+                aid = index.area_by_stdflr_slabid.get((flr.no, elem_id))
+                paras = _parse_csv_floats(row.get("strparas1"))
+                if aid is None or len(tok) < 2 or _as_int(tok[0]) != 71 or len(paras) < 5:
+                    skipped_unsupported_loads += 1
+                    continue
+                ref_jt = joints.get(int(round(paras[0])))
+                if ref_jt is None:
+                    skipped_unsupported_loads += 1
+                    continue
+                p1 = (
+                    round((ref_jt.x_mm + paras[1]) * _MM_TO_M, 4),
+                    round((ref_jt.y_mm + paras[2]) * _MM_TO_M, 4),
+                )
+                p2 = (
+                    round((ref_jt.x_mm + paras[3]) * _MM_TO_M, 4),
+                    round((ref_jt.y_mm + paras[4]) * _MM_TO_M, 4),
+                )
+                if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) < 1.0e-3:
+                    continue
+                val = tok[1]
+                width = tok[2] if len(tok) > 2 and tok[2] > 1.0e-4 else 0.2
+                slab_line_loads.append(
+                    SlabLineLoad(
+                        area_id=aid,
+                        pattern=pattern,
+                        direction="gravity",
+                        p1=p1,
+                        p2=p2,
+                        val_i=val,
+                        val_j=val,
+                        width=width,
+                    )
+                )
             else:
                 skipped_unsupported_loads += 1
 
-    return point_loads, line_loads, skipped_unsupported_loads
+    return point_loads, line_loads, slab_line_loads, skipped_unsupported_loads

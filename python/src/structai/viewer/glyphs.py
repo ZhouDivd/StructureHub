@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pyvista as pv
 
@@ -169,7 +171,12 @@ def _resolve_active_pattern(model: UsmModel, active_pattern: str | None) -> str 
     pat_key = (active_pattern or "").strip().lower()
     if not pat_key:
         return None
-    all_loads = (*model.loads.point, *model.loads.line, *model.loads.area)
+    all_loads = (
+        *model.loads.point,
+        *model.loads.line,
+        *model.loads.slab_line,
+        *model.loads.area,
+    )
     if any((getattr(ld, "pattern", "") or "").strip().lower() == pat_key for ld in all_loads):
         return pat_key
     return None
@@ -304,6 +311,44 @@ def build_loads_glyphs(
         if float(np.linalg.norm(vec)) > 1e-9:
             targets.append(centroid)
             vectors.append(vec)
+
+    for sl in model.loads.slab_line:
+        if visible_area_ids is not None and sl.area_id not in visible_area_ids:
+            continue
+        if not _matches_pattern(sl, resolved_pat):
+            continue
+        area = area_map.get(sl.area_id)
+        if area is None:
+            continue
+        coords = np.asarray(
+            [node_map[nid].xyz for nid in area.node_ids if nid in node_map],
+            dtype=np.float64,
+        )
+        if len(coords) < 3:
+            continue
+        slab_z = float(coords[:, 2].mean())
+        p1 = np.array([float(sl.p1[0]), float(sl.p1[1]), slab_z], dtype=np.float64)
+        p2 = np.array([float(sl.p2[0]), float(sl.p2[1]), slab_z], dtype=np.float64)
+        seg_len = float(np.linalg.norm(p2 - p1))
+        if seg_len <= 1e-4:
+            continue
+        dir_vec = _direction_vector(
+            sl.direction,
+            (
+                np.array([1.0, 0.0, 0.0], dtype=np.float64),
+                np.array([0.0, 1.0, 0.0], dtype=np.float64),
+                np.array([0.0, 0.0, 1.0], dtype=np.float64),
+            ),
+        )
+        n_pts = max(3, min(5, int(math.ceil(seg_len / 1.5)) + 1))
+        v_i, v_j = float(sl.val_i), float(sl.val_j)
+        for k in range(n_pts):
+            t = k / float(n_pts - 1)
+            val = (1.0 - t) * v_i + t * v_j
+            vec = dir_vec * val
+            if float(np.linalg.norm(vec)) > 1e-9:
+                targets.append((1.0 - t) * p1 + t * p2)
+                vectors.append(vec)
 
     if not targets:
         return None
@@ -552,6 +597,28 @@ def build_load_labels(
         parts = [f"{tag}:{val:.1f}" for tag, val in by_tag.items() if abs(val) > 1e-9]
         if parts:
             line_items.append((np.mean(pos_list, axis=0), " ".join(parts)))
+
+    for sl in model.loads.slab_line:
+        if visible_area_ids is not None and sl.area_id not in visible_area_ids:
+            continue
+        if not _matches_pattern(sl, resolved_pat):
+            continue
+        area = area_map.get(sl.area_id)
+        if area is None:
+            continue
+        coords = [node_map[nid].xyz for nid in area.node_ids if nid in node_map]
+        if len(coords) < 3:
+            continue
+        val = 0.5 * (float(sl.val_i) + float(sl.val_j))
+        if abs(val) <= 1e-9:
+            continue
+        slab_z = sum(float(c[2]) for c in coords) / len(coords)
+        pos = np.array(
+            [0.5 * (float(sl.p1[0]) + float(sl.p2[0])), 0.5 * (float(sl.p1[1]) + float(sl.p2[1])), slab_z],
+            dtype=np.float64,
+        )
+        tag = _short_pattern_tag(str(getattr(sl, "pattern", "") or ""))
+        line_items.append((pos, f"{tag}:{val:.1f}kN/m"))
 
     point_agg: dict[str, tuple[np.ndarray, dict[str, list[float]]]] = {}
     for pl in model.loads.point:

@@ -136,12 +136,12 @@ class ModelEditSession(EditorGeometryMixin, EditorLoadsMixin):
         self._last_redo_label = edit.label
         return True
 
-    def replace_model(
+    def apply_model_snapshot(
         self,
         new_model: UsmModel,
-        label: str = "Scripted model update",
+        label: str,
     ) -> None:
-        """Replace ``self.model`` contents in-place so references stay valid and Undo reverts."""
+        """Record a full-model snapshot as a single undoable ``_ModelSwapEdit``."""
         self._record(
             _ModelSwapEdit(
                 label=label,
@@ -149,6 +149,46 @@ class ModelEditSession(EditorGeometryMixin, EditorLoadsMixin):
                 new_model=_copy_model_for_undo(new_model),
             )
         )
+
+    def coalesce_last_edit_with_snapshot(
+        self,
+        new_model: UsmModel,
+        *,
+        suffix: str = "",
+    ) -> bool:
+        """Merge the top undo entry with ``new_model`` into one atomic ``_ModelSwapEdit``.
+
+        Reverts the top edit on ``self.model`` to reconstruct the exact pre-edit state,
+        then replaces that entry with a ``_ModelSwapEdit`` transitioning directly to
+        ``new_model``. Returns ``False`` if ``undo_stack`` is empty.
+        """
+        if not self.undo_stack:
+            return False
+        after_copy = _copy_model_for_undo(new_model)
+        old_top = self.undo_stack.pop()
+        if self.history_labels:
+            self.history_labels.pop()
+        if old_top is self._saved_edit_marker:
+            self._saved_evicted = True
+        old_top.revert(self.model)
+        before_copy = _copy_model_for_undo(self.model)
+        label = f"{old_top.label}{suffix}" if suffix else old_top.label
+        self._record(
+            _ModelSwapEdit(
+                label=label,
+                old_model=before_copy,
+                new_model=after_copy,
+            )
+        )
+        return True
+
+    def replace_model(
+        self,
+        new_model: UsmModel,
+        label: str = "Scripted model update",
+    ) -> None:
+        """Replace ``self.model`` contents in-place so references stay valid and Undo reverts."""
+        self.apply_model_snapshot(new_model, label)
 
     # ------------------------------------------------------------------
     # Validation / persistence

@@ -240,6 +240,37 @@ class SceneDragMixin:
                 )
             return True
 
+        if (
+            etype == QEvent.Type.MouseMove
+            and getattr(self, "_box_start_qt", None) is not None
+            and (event.buttons() & Qt.MouseButton.LeftButton)
+        ):
+            sx, sy = self._box_start_qt
+            ex, ey = float(pos.x()), float(pos.y())
+            if abs(ex - sx) > 5.0 or abs(ey - sy) > 5.0:
+                self._box_dragging = True
+                if getattr(self, "_box_overlay", None) is not None:
+                    crossing = ex < sx
+                    if crossing:
+                        self._box_overlay.setStyleSheet(
+                            "border: 1.5px dashed #22c55e; "
+                            "background-color: rgba(34, 197, 94, 0.16);"
+                        )
+                    else:
+                        self._box_overlay.setStyleSheet(
+                            "border: 1.5px solid #38bdf8; "
+                            "background-color: rgba(56, 189, 248, 0.16);"
+                        )
+                    self._box_overlay.setGeometry(
+                        int(min(sx, ex)),
+                        int(min(sy, ey)),
+                        max(1, int(abs(ex - sx))),
+                        max(1, int(abs(ey - sy))),
+                    )
+                    self._box_overlay.show()
+                    self._box_overlay.raise_()
+            return True
+
         if etype == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
             if getattr(self, "_scene_drag_active", False):
                 self._scene_drag_active = False

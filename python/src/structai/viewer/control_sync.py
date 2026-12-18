@@ -152,6 +152,7 @@ class ControlSyncMixin:
                 if self._model is not None:
                     xs, ys = extract_grid_axes(self._model)
                     self.viewport_hud.sync_story_elevation_choices(self._story_elevations, xs, ys)
+                    self.viewport_hud.set_active_story(getattr(self, "_active_story_name", None))
                 else:
                     self.viewport_hud.sync_story_elevation_choices([], [], [])
         finally:
@@ -240,6 +241,10 @@ class ControlSyncMixin:
         if self._model is None:
             for lbl in self.summary_labels.values():
                 lbl.setText("-")
+            if hasattr(self, "inspector_panel"):
+                self.inspector_panel.sync_from_model(None)
+            if hasattr(self, "status_selection_label"):
+                self.status_selection_label.setText("未选择")
             return
 
         total_nodes = len(self._model.nodes)
@@ -295,8 +300,16 @@ class ControlSyncMixin:
         if hasattr(self, "pipeline_panel"):
             vtu_name = self._vtu_active_path.name if self._vtu_active_path is not None else ""
             self.pipeline_panel.sync_from_model(self._model, vtu_name=vtu_name)
+        if hasattr(self, "inspector_panel"):
+            self.inspector_panel.sync_from_model(
+                self._model, scene, getattr(self, "_last_code_report", None)
+            )
 
     def _update_status_bar(self, scene: SceneBuildResult | None) -> None:
+        if hasattr(self, "status_view_label"):
+            kind = getattr(getattr(self, "multi_viewport", None), "layout_kind", "1x1")
+            labels = {"1x1": "单视口", "1x2": "双视口", "2x2": "四视口"}
+            self.status_view_label.setText(labels.get(kind, kind))
         if self._model is None:
             self.statusBar().showMessage("未加载模型 / Ready")
             return
@@ -656,6 +669,9 @@ class ControlSyncMixin:
         self._sync_filter_widgets()
         self._sync_controls_from_options()
         self._update_window_title()
+        scene_mod = _import_optional("structai.viewer.scene")
+        if scene_mod is not None and hasattr(scene_mod, "clear_scene_geometry_cache"):
+            scene_mod.clear_scene_geometry_cache()
         self.refresh_scene(reset_camera=False)
         if getattr(self, "_copilot_controller", None) is not None:
             self._copilot_controller.get_context_snapshot()

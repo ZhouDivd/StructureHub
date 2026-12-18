@@ -535,6 +535,25 @@ class CanvasPainterMixin:
                 painter.setPen(sel_node_pen)
                 painter.drawEllipse(sp, 5.0, 5.0)
 
+        # Applied slab-interior line loads (drawn on base pass)
+        if not selected_only and getattr(self._projection, "slab_line_loads", None):
+            sl_font = QFont("Consolas", 7)
+            for sll in self._projection.slab_line_loads:
+                u1, v1 = sll.p1_uv
+                u2, v2 = sll.p2_uv
+                if max(u1, u2) < u_min or min(u1, u2) > u_max or max(v1, v2) < v_min or min(v1, v2) > v_max:
+                    continue
+                sp1 = QPointF(half_w + (u1 - cu) * ppm, half_h - (v1 - cv) * ppm)
+                sp2 = QPointF(half_w + (u2 - cu) * ppm, half_h - (v2 - cv) * ppm)
+                sl_pen = QPen(QColor("#fb7185"), max(2.0, min(5.0, sll.width_m * ppm)), Qt.PenStyle.DashLine)
+                painter.setPen(sl_pen)
+                painter.drawLine(sp1, sp2)
+                if ppm >= 16.0 and abs(sll.val_kn_m) > 1e-6:
+                    mid = QPointF(0.5 * (sp1.x() + sp2.x()), 0.5 * (sp1.y() + sp2.y()))
+                    painter.setFont(sl_font)
+                    painter.setPen(QColor("#fda4af" if not self._light_theme else "#be123c"))
+                    painter.drawText(QPointF(mid.x() + 4.0, mid.y() - 3.0), f"{sll.val_kn_m:.1f}kN/m")
+
     def _paint_overlays(self: Layout2DCanvas, painter: QPainter) -> None:
         # AI / heuristic candidate preview layer (pending confirmation)
         if self._candidate_proposal is not None:
@@ -555,6 +574,30 @@ class CanvasPainterMixin:
                 )
                 painter.setPen(w_pen)
                 painter.drawLine(self.world_to_screen(*wall.p1_xy), self.world_to_screen(*wall.p2_xy))
+
+        # Architectural wall auto-load assignment preview overlay
+        if getattr(self, "_wall_load_preview", None) is not None:
+            color_map = {
+                "beam": "#22c55e",
+                "slab": "#f97316",
+                "skip_shear_wall": "#94a3b8",
+                "unmatched": "#64748b",
+            }
+            lbl_font = QFont("Consolas", 7, QFont.Weight.Bold)
+            painter.setFont(lbl_font)
+            for seg in getattr(self._wall_load_preview, "segments", ()):
+                hex_c = color_map.get(getattr(seg, "assignment", "unmatched"), "#94a3b8")
+                is_skip = getattr(seg, "assignment", "") in ("skip_shear_wall", "unmatched")
+                style = Qt.PenStyle.DotLine if is_skip else Qt.PenStyle.DashLine
+                pw = max(2.5, min(7.0, float(getattr(seg, "thickness_m", 0.2)) * self._px_per_m))
+                painter.setPen(QPen(QColor(hex_c), pw, style))
+                sp1 = self.world_to_screen(*seg.p1_xy)
+                sp2 = self.world_to_screen(*seg.p2_xy)
+                painter.drawLine(sp1, sp2)
+                if not is_skip and getattr(seg, "load_kn_m", 0.0) > 1e-6 and self._px_per_m >= 14.0:
+                    mid = QPointF(0.5 * (sp1.x() + sp2.x()), 0.5 * (sp1.y() + sp2.y()))
+                    tag = f"{seg.target_id or ''}:{seg.load_kn_m:.1f}"
+                    painter.drawText(QPointF(mid.x() + 4.0, mid.y() - 4.0), tag)
 
         # Rubber-band draw preview
         preview = self.state_machine.build_preview()

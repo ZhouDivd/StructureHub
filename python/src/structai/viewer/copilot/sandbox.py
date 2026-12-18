@@ -369,6 +369,7 @@ def run_usm_script(
         "load_patterns": len(out_model.load_patterns),
         "point_loads": len(out_model.loads.point),
         "line_loads": len(out_model.loads.line),
+        "slab_line_loads": len(out_model.loads.slab_line),
     }
 
     return ScriptRunResult(

@@ -118,6 +118,7 @@ def _handle_get_model_summary(host: CopilotHost, _args: dict[str, Any]) -> ToolO
             "combinations": len(model.combinations),
             "point_loads": len(model.loads.point),
             "line_loads": len(model.loads.line),
+            "slab_line_loads": len(model.loads.slab_line),
         },
         "roles": role_counts,
         "groups": groups,

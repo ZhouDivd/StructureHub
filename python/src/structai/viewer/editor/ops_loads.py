@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from structai.usm import AreaLoad, LineLoad, LoadPattern, PointLoad
+from structai.usm import AreaLoad, LineLoad, LoadPattern, PointLoad, SlabLineLoad
 
 from .edits import (
     _AreaLoadEdit,
@@ -12,6 +12,8 @@ from .edits import (
     _as_vec6,
     _LineLoadEdit,
     _LoadEdit,
+    _SlabLineLoadEdit,
+    _WallLoadsBatchEdit,
 )
 
 
@@ -34,7 +36,13 @@ class EditorLoadsMixin:
             if ("eq" in low or "seis" in low)
             else "other"
         )
-        return pat_clean, LoadPattern(id=pat_clean, type=ptype, self_weight_factor=0.0)
+        sw = (
+            1.0
+            if ptype == "dead"
+            and not any(lp.type == "dead" and lp.self_weight_factor > 0.0 for lp in self.model.load_patterns)
+            else 0.0
+        )
+        return pat_clean, LoadPattern(id=pat_clean, type=ptype, self_weight_factor=sw)
 
     def add_point_load(
         self,
@@ -211,3 +219,94 @@ class EditorLoadsMixin:
             )
         )
         return len(removed)
+
+    def add_slab_line_load(
+        self,
+        area_id: str,
+        pattern: str,
+        p1: tuple[float, float],
+        p2: tuple[float, float],
+        val_kn_m: float,
+        *,
+        width_m: float = 0.2,
+        direction: str = "gravity",
+        source_tag: str = "",
+    ) -> int:
+        """Add one ``SlabLineLoad`` (kN/m) on ``area_id``, creating ``pattern`` if absent."""
+        if not any(a.id == area_id for a in self.model.areas):
+            raise ValueError(f"Area '{area_id}' does not exist in model.")
+        pat_clean, new_pattern = self._resolve_or_create_pattern(pattern)
+        load = SlabLineLoad(
+            area_id=area_id,
+            pattern=pat_clean,
+            direction=direction.strip() or "gravity",
+            p1=(float(p1[0]), float(p1[1])),
+            p2=(float(p2[0]), float(p2[1])),
+            val_i=float(val_kn_m),
+            val_j=float(val_kn_m),
+            width=max(0.01, float(width_m)),
+            source_tag=source_tag,
+        )
+        self._record(
+            _SlabLineLoadEdit(
+                label=f"Add slab line load on {area_id} ({pat_clean})",
+                added=[load],
+                added_pattern=new_pattern,
+            )
+        )
+        return len(self.model.loads.slab_line)
+
+    def apply_arch_wall_loads(
+        self,
+        line_loads: list[LineLoad],
+        slab_line_loads: list[SlabLineLoad],
+        *,
+        pattern: str = "DEAD",
+        replace_source_tag: str | None = "arch_wall_auto",
+        scope_member_ids: set[str] | None = None,
+        scope_area_ids: set[str] | None = None,
+    ) -> tuple[int, int]:
+        """Atomically replace/append auto wall loads on beams and slabs with single undo step."""
+        pat_clean, new_pattern = self._resolve_or_create_pattern(pattern)
+        removed_line: list[tuple[int, LineLoad]] = []
+        removed_slab_line: list[tuple[int, SlabLineLoad]] = []
+        if replace_source_tag:
+            removed_line = [
+                (i, ll)
+                for i, ll in enumerate(self.model.loads.line)
+                if ll.source_tag == replace_source_tag
+                and (scope_member_ids is None or ll.member_id in scope_member_ids)
+            ]
+            removed_slab_line = [
+                (i, sl)
+                for i, sl in enumerate(self.model.loads.slab_line)
+                if sl.source_tag == replace_source_tag
+                and (scope_area_ids is None or sl.area_id in scope_area_ids)
+            ]
+
+        valid_mids = {m.id for m in self.model.members}
+        valid_aids = {a.id for a in self.model.areas}
+        clean_line = [
+            ll.model_copy(update={"pattern": pat_clean})
+            for ll in line_loads
+            if ll.member_id in valid_mids
+        ]
+        clean_slab = [
+            sl.model_copy(update={"pattern": pat_clean})
+            for sl in slab_line_loads
+            if sl.area_id in valid_aids
+        ]
+        if not removed_line and not removed_slab_line and not clean_line and not clean_slab:
+            return (0, 0)
+
+        self._record(
+            _WallLoadsBatchEdit(
+                label=f"建筑墙自动导荷: 梁{len(clean_line)}段, 板{len(clean_slab)}段",
+                removed_line=removed_line,
+                added_line=clean_line,
+                removed_slab_line=removed_slab_line,
+                added_slab_line=clean_slab,
+                added_pattern=new_pattern,
+            )
+        )
+        return (len(clean_line), len(clean_slab))

@@ -100,6 +100,14 @@ def validate_usm(model: UsmModel, schema_path: Path | None = None) -> list[str]:
         if ll.pattern not in pat_ids:
             errors.append(f"LineLoad references unknown pattern {ll.pattern}")
 
+    for sl in model.loads.slab_line:
+        if sl.area_id not in area_ids:
+            errors.append(f"SlabLineLoad references unknown area {sl.area_id}")
+        if sl.pattern not in pat_ids:
+            errors.append(f"SlabLineLoad references unknown pattern {sl.pattern}")
+        if math.hypot(sl.p2[0] - sl.p1[0], sl.p2[1] - sl.p1[1]) <= 1e-4:
+            errors.append(f"SlabLineLoad on {sl.area_id} has near-zero length")
+
     for al in model.loads.area:
         if al.area_id not in area_ids:
             errors.append(f"AreaLoad references unknown area {al.area_id}")

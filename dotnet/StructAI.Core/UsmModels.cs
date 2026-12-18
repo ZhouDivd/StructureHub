@@ -197,6 +197,39 @@ public sealed class LineLoad
 
     [JsonPropertyName("dist_j")]
     public double DistJ { get; set; } = 1.0;
+
+    [JsonPropertyName("source_tag")]
+    public string SourceTag { get; set; } = string.Empty;
+}
+
+public sealed class SlabLineLoad
+{
+    [JsonPropertyName("area_id")]
+    public string AreaId { get; set; } = string.Empty;
+
+    [JsonPropertyName("pattern")]
+    public string Pattern { get; set; } = string.Empty;
+
+    [JsonPropertyName("direction")]
+    public string Direction { get; set; } = "gravity";
+
+    [JsonPropertyName("p1")]
+    public double[] P1 { get; set; } = new double[2];
+
+    [JsonPropertyName("p2")]
+    public double[] P2 { get; set; } = new double[2];
+
+    [JsonPropertyName("val_i")]
+    public double ValI { get; set; }
+
+    [JsonPropertyName("val_j")]
+    public double ValJ { get; set; }
+
+    [JsonPropertyName("width")]
+    public double Width { get; set; } = 0.2;
+
+    [JsonPropertyName("source_tag")]
+    public string SourceTag { get; set; } = string.Empty;
 }
 
 public sealed class AreaLoad
@@ -242,6 +275,9 @@ public sealed class UsmLoads
 
     [JsonPropertyName("area")]
     public List<AreaLoad> Area { get; set; } = new();
+
+    [JsonPropertyName("slab_line")]
+    public List<SlabLineLoad> SlabLine { get; set; } = new();
 
     [JsonPropertyName("temperature")]
     public List<TemperatureLoad> Temperature { get; set; } = new();
@@ -552,6 +588,30 @@ public sealed class UsmSceneAsset
     public List<double>? BoundsM { get; set; }
 }
 
+public sealed class UsmStory
+{
+    [JsonPropertyName("no")]
+    public int No { get; set; } = 1;
+
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("std_floor_no")]
+    public int StdFlrNo { get; set; } = 1;
+
+    [JsonPropertyName("bottom_z")]
+    public double BottomZ { get; set; }
+
+    [JsonPropertyName("height")]
+    public double Height { get; set; } = 3.6;
+
+    [JsonPropertyName("is_basement")]
+    public bool IsBasement { get; set; }
+
+    [JsonIgnore]
+    public double TopZ => BottomZ + Height;
+}
+
 public sealed class UsmModel
 {
     [JsonPropertyName("meta")]
@@ -589,6 +649,9 @@ public sealed class UsmModel
 
     [JsonPropertyName("scene_assets")]
     public List<UsmSceneAsset> SceneAssets { get; set; } = new();
+
+    [JsonPropertyName("stories")]
+    public List<UsmStory> Stories { get; set; } = new();
 }
 
 public static class UsmSerializer

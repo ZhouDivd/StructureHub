@@ -116,18 +116,176 @@ def _shade_hex(hex_color: str, factor: float) -> str:
     return f"#{r:02x}{g:02x}{b:02x}"
 
 
+_DARK_VIEWPORT_CENTER = "#1b2534"
+_DARK_VIEWPORT_EDGE = "#0c121b"
+
+
+def _background_renderers(plotter: Any) -> list[Any]:
+    """Return every renderer owned by the plotter (main + split viewports)."""
+    renderers = getattr(plotter, "renderers", None)
+    if renderers:
+        return list(renderers)
+    renderer = getattr(plotter, "renderer", None)
+    return [renderer] if renderer is not None else []
+
+
+def _radial_background_texture(center_hex: str, edge_hex: str, size: int = 256) -> Any:
+    """Build a stable radial-gradient texture (lit top-center -> dark edge).
+
+    This mirrors the redesign's ``radial-gradient(120% 90% at 50% 0%)`` rather
+    than a simple colour inversion. Any failure surfaces to the caller, which
+    falls back to the two-stop VTK gradient / solid background.
+    """
+    import vtk
+    from vtk.util import numpy_support
+
+    center = np.asarray(_hex_to_rgb01(center_hex), dtype=np.float64)
+    edge = np.asarray(_hex_to_rgb01(edge_hex), dtype=np.float64)
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float64)
+    dx = (xx / size - 0.5) / 0.60
+    dy = (yy / size - 0.18) / 0.55
+    distance = np.clip(np.sqrt(dx * dx + dy * dy), 0.0, 1.0)
+    rgb = center[None, None, :] * (1.0 - distance)[..., None] + edge[None, None, :] * distance[..., None]
+    rgba = np.concatenate(
+        [rgb, np.ones((size, size, 1), dtype=np.float64)], axis=2
+    )
+    arr = (rgba * 255.0).astype(np.uint8)
+
+    image = vtk.vtkImageData()
+    image.SetDimensions(size, size, 1)
+    image.AllocateScalars(vtk.VTK_UNSIGNED_CHAR, 4)
+    scalars = numpy_support.numpy_to_vtk(arr.reshape(-1, 4), deep=True)
+    image.GetPointData().SetScalars(scalars)
+
+    texture = vtk.vtkTexture()
+    texture.SetInputData(image)
+    texture.InterpolateOn()
+    texture.RepeatOff()
+    return texture
+
+
+def _disable_background_texture(renderer: Any) -> None:
+    try:
+        renderer.TexturedBackgroundOff()
+        renderer.SetBackgroundTexture(None)
+    except Exception:
+        pass
+
+
 def apply_viewport_background(plotter: Any, color: str, *, gradient: bool = True) -> None:
-    """Set solid or subtle vertical-gradient background on a PyVista plotter."""
+    """Set the viewport background.
+
+    * Dark themes: a radial gradient from ``#1b2534`` (top-centre) to
+      ``#0c121b`` (edge) via a VTK background texture; if the texture path
+      fails, fall back to a two-stop vertical gradient, then a solid fill.
+    * Light themes: keep the established subtle vertical shade of the given
+      colour, and clear any dark texture left over from a previous theme.
+    """
     bg_hex = resolve_background_color(color)
-    if gradient and bg_hex.lower() not in ("#ffffff", "#fff"):
-        light_bg = is_light_background(bg_hex)
-        top_hex = _shade_hex(bg_hex, -0.06 if light_bg else 0.18)
+    light_bg = is_light_background(bg_hex)
+
+    if light_bg or not gradient or bg_hex.lower() in ("#ffffff", "#fff"):
+        for renderer in _background_renderers(plotter):
+            _disable_background_texture(renderer)
+        if gradient and bg_hex.lower() not in ("#ffffff", "#fff"):
+            top_hex = _shade_hex(bg_hex, -0.06)
+            try:
+                plotter.set_background(bg_hex, top=top_hex)
+                return
+            except Exception:
+                pass
+        plotter.set_background(bg_hex)
+        return
+
+    # Dark: radial gradient texture, with graded fallbacks.
+    try:
+        texture = _radial_background_texture(_DARK_VIEWPORT_CENTER, _DARK_VIEWPORT_EDGE)
+        for renderer in _background_renderers(plotter):
+            renderer.SetBackgroundTexture(texture)
+            renderer.TexturedBackgroundOn()
+            renderer.SetBackground(_hex_to_rgb01(_DARK_VIEWPORT_EDGE))
+        return
+    except Exception:
+        pass
+
+    try:
+        plotter.set_background(_DARK_VIEWPORT_CENTER, top=_DARK_VIEWPORT_EDGE)
+        return
+    except Exception:
+        pass
+    plotter.set_background(bg_hex)
+
+
+# Camera orientation cube palette. The cube container carries one fill; the
+# three visible faces shade to the three redesign tones under the headlight:
+# lit #31405a, mid #26344a, shadow #1d2939.
+_ORIENT_DARK = {
+    "face": "#26344a",
+    "face_lit": "#31405a",
+    "face_shadow": "#1d2939",
+    "edge": "#5b6b81",
+    "label": "#c3d1e2",
+}
+_ORIENT_LIGHT = {
+    "face": "#ffffff",
+    "face_lit": "#f7f9fc",
+    "face_shadow": "#cfd8e4",
+    "edge": "#cfd8e4",
+    "label": "#17222e",
+}
+
+
+def style_orientation_widget(
+    widget: Any,
+    *,
+    light: bool | None = None,
+    background_color: str | None = None,
+) -> None:
+    """Style a VTK camera orientation marker widget to match the viewport theme.
+
+    ``widget`` is the object returned by ``plotter.add_camera_orientation_widget()``.
+    The helper configures the cube container fill / outline and the axis label
+    colours; it never touches app-level widget creation or anchoring. Missing
+    representation methods degrade gracefully (no-op) so headless / older VTK
+    builds keep working.
+
+    Dark palette: faces ``#31405a`` / ``#26344a`` / ``#1d2939``, outline
+    ``#5b6b81``, labels ``#c3d1e2``. Light palette: pale neutral faces,
+    outline ``#cfd8e4``, labels ``#17222e``.
+    """
+    if widget is None:
+        return
+    if light is None:
+        light = is_light_background(background_color) if background_color else False
+    rep = getattr(widget, "GetRepresentation", lambda: None)()
+    if rep is None:
+        return
+
+    palette = _ORIENT_LIGHT if light else _ORIENT_DARK
+    try:
+        prop = rep.GetContainerProperty()
+        if prop is not None:
+            prop.SetColor(*_hex_to_rgb01(palette["face"]))
+            prop.SetEdgeColor(*_hex_to_rgb01(palette["edge"]))
+            prop.EdgeVisibilityOn()
+    except Exception:
+        pass
+
+    label_accessors = (
+        "GetXPlusLabelProperty",
+        "GetXMinusLabelProperty",
+        "GetYPlusLabelProperty",
+        "GetYMinusLabelProperty",
+        "GetZPlusLabelProperty",
+        "GetZMinusLabelProperty",
+    )
+    for accessor in label_accessors:
         try:
-            plotter.set_background(bg_hex, top=top_hex)
-            return
+            label_prop = getattr(rep, accessor)()
+            if label_prop is not None:
+                label_prop.SetColor(*_hex_to_rgb01(palette["label"]))
         except Exception:
             pass
-    plotter.set_background(bg_hex)
 
 
 def _select_colormap(scalar_name: str, mode: ViewerMode) -> Any:
@@ -189,6 +347,45 @@ _REALISTIC_MATERIAL_KWARGS: dict[str, dict[str, Any]] = {
         "edge_color": ARCHITECTURAL_PALETTE["edge_soft"],
     },
 }
+
+# Neutral model / white-model member tints: column vs beam. Keyed by whether
+# the viewport background is light. Role-coloured and result contour meshes
+# keep their own palettes and are not affected.
+_MEMBER_ROLE_TINTS: dict[bool, dict[str, str]] = {
+    False: {"column": "#a9bdd4", "beam": "#c2d3e6"},
+    True: {"column": "#7d8fa6", "beam": "#9fb0c4"},
+}
+_ROLE_CODE_COLUMN = 0
+_ROLE_CODE_BEAM = 1
+_ROLE_CODE_BRACE = 2
+_ROLE_CODE_TRUSS = 3
+_ROLE_CODE_OTHER = 4
+
+
+def _member_role_lut(light_bg: bool, neutral: str) -> Any:
+    """Categorical LUT for neutral column / beam tints; other roles stay neutral."""
+    from matplotlib.colors import ListedColormap
+
+    tints = _MEMBER_ROLE_TINTS[light_bg]
+    role_colors: dict[int, str] = {
+        _ROLE_CODE_COLUMN: tints["column"],
+        _ROLE_CODE_BEAM: tints["beam"],
+        _ROLE_CODE_BRACE: neutral,
+        _ROLE_CODE_TRUSS: neutral,
+        _ROLE_CODE_OTHER: neutral,
+    }
+    return ListedColormap(
+        [role_colors[code] for code in sorted(role_colors)],
+        name="structai_member_role",
+    )
+
+
+def _has_role_code(mesh: Any) -> bool:
+    if mesh is None or not hasattr(mesh, "cell_data") or mesh.n_cells == 0:
+        return False
+    codes = mesh.cell_data.get("role_code")
+    return codes is not None and len(np.asarray(codes)) == mesh.n_cells
+
 
 _SHADED_MATERIAL_KWARGS: dict[str, dict[str, Any]] = {
     "concrete": {
@@ -469,18 +666,32 @@ def populate_plotter(
         and visual_style == VisualStyle.HIDDEN_LINE
         and _is_nonempty_dataset(scene.member_solids)
     ):
-        actors["member"] = plotter.add_mesh(
-            scene.member_solids,
-            color=ARCHITECTURAL_PALETTE["white_clay"],
-            show_edges=True,
-            edge_color=ARCHITECTURAL_PALETTE["edge_dark"],
-            line_width=0.9,
-            ambient=0.30,
-            diffuse=0.82,
-            specular=0.06,
-            pickable=True,
-            name="member_primary",
-        )
+        solid_mesh = scene.member_solids
+        common_kwargs: dict[str, Any] = {
+            "show_edges": True,
+            "edge_color": ARCHITECTURAL_PALETTE["edge_dark"],
+            "line_width": 0.9,
+            "ambient": 0.30,
+            "diffuse": 0.82,
+            "specular": 0.06,
+            "pickable": True,
+            "name": "member_primary",
+        }
+        if _has_role_code(solid_mesh):
+            actors["member"] = plotter.add_mesh(
+                solid_mesh,
+                scalars="role_code",
+                cmap=_member_role_lut(light_bg, ARCHITECTURAL_PALETTE["white_clay"]),
+                clim=(-0.5, 4.5),
+                show_scalar_bar=False,
+                **common_kwargs,
+            )
+        else:
+            actors["member"] = plotter.add_mesh(
+                solid_mesh,
+                color=ARCHITECTURAL_PALETTE["white_clay"],
+                **common_kwargs,
+            )
         _mark_static_mapper(actors["member"])
     elif (
         use_arch_style
@@ -534,17 +745,33 @@ def populate_plotter(
                 **extra_kwargs,
             )
         else:
-            actors["member"] = plotter.add_mesh(
-                primary_member_ds,
-                color="#334155" if light_bg else "#94a3b8",
-                line_width=lw,
-                show_edges=(is_solid and show_edges) if use_arch_style else is_solid,
-                edge_color="#64748b" if light_bg else "#334155",
-                pickable=True,
-                name="member_primary",
-            )
-        if use_arch_style:
-            _mark_static_mapper(actors["member"])
+            neutral_color = "#334155" if light_bg else "#94a3b8"
+            neutral_edge = "#64748b" if light_bg else "#334155"
+            show_edge = (is_solid and show_edges) if use_arch_style else is_solid
+            common_kwargs: dict[str, Any] = {
+                "line_width": lw,
+                "show_edges": show_edge,
+                "edge_color": neutral_edge,
+                "pickable": True,
+                "name": "member_primary",
+            }
+            if is_solid and _has_role_code(primary_member_ds):
+                actors["member"] = plotter.add_mesh(
+                    primary_member_ds,
+                    scalars="role_code",
+                    cmap=_member_role_lut(light_bg, neutral_color),
+                    clim=(-0.5, 4.5),
+                    show_scalar_bar=False,
+                    **common_kwargs,
+                )
+            else:
+                actors["member"] = plotter.add_mesh(
+                    primary_member_ds,
+                    color=neutral_color,
+                    **common_kwargs,
+                )
+            if use_arch_style:
+                _mark_static_mapper(actors["member"])
 
     if _is_nonempty_dataset(scene.diagram_mesh):
         diag_scalar = scalar_name if _has_scalar(scene.diagram_mesh, scalar_name) else ""
@@ -907,10 +1134,12 @@ def _render_point_text_labels(
 
 __all__ = [
     "apply_camera_preset",
+    "apply_viewport_background",
     "find_cjk_font_path",
     "overlay_chinese_banner",
     "populate_plotter",
     "render_deformed_animation",
     "render_multiview_grid",
     "render_snapshot",
+    "style_orientation_widget",
 ]

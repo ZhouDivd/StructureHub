@@ -207,6 +207,36 @@ public static class UsmValidator
             }
         }
 
+        foreach (var sl in model.Loads.SlabLine)
+        {
+            if (!areaIds.Contains(sl.AreaId))
+            {
+                errors.Add($"SlabLineLoad references unknown area {sl.AreaId}");
+            }
+            if (!patIds.Contains(sl.Pattern))
+            {
+                errors.Add($"SlabLineLoad references unknown pattern {sl.Pattern}");
+            }
+            if (sl.P1.Length < 2 || sl.P2.Length < 2)
+            {
+                errors.Add($"SlabLineLoad on {sl.AreaId} p1 and p2 must have at least 2 elements.");
+            }
+            else
+            {
+                double dx = sl.P2[0] - sl.P1[0];
+                double dy = sl.P2[1] - sl.P1[1];
+                double span = Math.Sqrt(dx * dx + dy * dy);
+                if (span <= 1e-4)
+                {
+                    errors.Add($"SlabLineLoad on {sl.AreaId} span must be > 1e-4.");
+                }
+            }
+            if (sl.Width <= 0.0)
+            {
+                errors.Add($"SlabLineLoad on {sl.AreaId} width must be > 0.");
+            }
+        }
+
         foreach (var tl in model.Loads.Temperature)
         {
             if (tl.TargetType.Equals("member", StringComparison.OrdinalIgnoreCase))
