@@ -266,3 +266,97 @@ def test_viewer_2d_tab_split_and_blank_model_drawing() -> None:
         lp.split_2d3d_btn.setChecked(False)
     finally:
         viewer.close()
+
+
+def test_layout2d_large_span_fit_zoom_and_grid_off_by_default() -> None:
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication
+
+    from structai.usm import (
+        Material,
+        Member,
+        Meta,
+        Node,
+        Section,
+        UsmModel,
+        compute_csi_axes,
+    )
+    from structai.viewer.app import _load_app_icon
+    from structai.viewer.layout2d import Layout2DPanel
+    from structai.viewer.svg_icons import brand_logo_pixmap
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    lp = Layout2DPanel()
+    lp.resize(1000, 680)
+    lp.show()
+    try:
+        assert lp.canvas.show_grid is False
+
+        # Large 260 m x 120 m plan spanning far beyond old 3.0 px/m limit
+        n1 = Node(id="N1", xyz=(0.0, 0.0, 4.0))
+        n2 = Node(id="N2", xyz=(260.0, 0.0, 4.0))
+        n3 = Node(id="N3", xyz=(260.0, 120.0, 4.0))
+        n4 = Node(id="N4", xyz=(0.0, 120.0, 4.0))
+        model = UsmModel(
+            meta=Meta(project="LargeSpan2D"),
+            materials=[
+                Material(
+                    id="M1", type="steel", grade="Q355", e=2.06e8, nu=0.3, density=78.5
+                )
+            ],
+            sections=[Section(id="S1", shape="rect", dims={"b": 0.3, "h": 0.6}, material_id="M1")],
+            nodes=[n1, n2, n3, n4],
+            members=[
+                Member(
+                    id="B1",
+                    i_node="N1",
+                    j_node="N2",
+                    section_id="S1",
+                    role="beam",
+                    local_axes=compute_csi_axes(n1.xyz, n2.xyz),
+                ),
+                Member(
+                    id="B2",
+                    i_node="N2",
+                    j_node="N3",
+                    section_id="S1",
+                    role="beam",
+                    local_axes=compute_csi_axes(n2.xyz, n3.xyz),
+                ),
+            ],
+        )
+        lp.sync_from_model(model, None, fit_view=True)
+        app.processEvents()
+
+        # Fit leaves breathing margin around all four sides for box-selection
+        assert lp.canvas._px_per_m < 3.0
+        for u, v in ((0.0, 0.0), (260.0, 120.0)):
+            sp = lp.canvas.world_to_screen(u, v)
+            assert 20.0 <= sp.x() <= lp.canvas.width() - 20.0
+            assert 20.0 <= sp.y() <= lp.canvas.height() - 20.0
+
+        # Mouse wheel can zoom out further down below 0.5 px/m
+        center = QPointF(lp.canvas.width() * 0.5, lp.canvas.height() * 0.5)
+        global_pos = QPointF(lp.canvas.mapToGlobal(center.toPoint()))
+        for _ in range(15):
+            wheel = QWheelEvent(
+                center,
+                global_pos,
+                QPoint(0, 0),
+                QPoint(0, -120),
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+                Qt.ScrollPhase.NoScrollPhase,
+                False,
+            )
+            lp.canvas.wheelEvent(wheel)
+        assert lp.canvas._px_per_m <= 0.5
+
+        app_icon = _load_app_icon()
+        assert app_icon is not None and not app_icon.isNull()
+        assert not brand_logo_pixmap(24).isNull()
+    finally:
+        lp.close()

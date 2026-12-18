@@ -281,12 +281,19 @@ class ManualOpsPanel(QWidget):
         self.node_x_spin = _CompactDoubleSpinBox(geo_sec)
         self.node_y_spin = _CompactDoubleSpinBox(geo_sec)
         self.node_z_spin = _CompactDoubleSpinBox(geo_sec)
-        for prefix, sp in (("X:", self.node_x_spin), ("Y:", self.node_y_spin), ("Z:", self.node_z_spin)):
+        for axis, prefix, sp in (
+            ("X", "X: ", self.node_x_spin),
+            ("Y", "Y: ", self.node_y_spin),
+            ("Z", "Z: ", self.node_z_spin),
+        ):
+            sp.setObjectName("compactCoordSpin")
             sp.setRange(-10000.0, 10000.0)
             sp.setDecimals(2)
             sp.setSingleStep(0.5)
             sp.setPrefix(prefix)
-            sp.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+            sp.setToolTip(
+                f"节点 {axis} 坐标 (m)：用于「移动节点」或「新增节点」，在视口点选节点时会自动回填"
+            )
             xyz_row.addWidget(sp, stretch=1)
         geo_layout.addLayout(xyz_row)
 

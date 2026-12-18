@@ -111,6 +111,10 @@ class StyleActionsMixin:
             self._modal_overlay.reposition_in_host()
             if not self._modal_overlay.isHidden():
                 self._modal_overlay.raise_()
+        view_cube = getattr(self, "view_cube", None)
+        if view_cube is not None and not view_cube.isHidden():
+            view_cube.reposition_in_host()
+            view_cube.raise_()
         vtu_ov = getattr(self, "_vtu_legend_overlay", None)
         if vtu_ov is not None:
             vtu_ov.reposition_in_host()
@@ -386,6 +390,13 @@ class StyleActionsMixin:
         finally:
             self._updating_controls = False
 
+        if "show_orientation_widget" in values:
+            show_vc = bool(values.get("show_orientation_widget", True))
+            self._options.show_orientation_widget = show_vc
+            if hasattr(self, "view_cube"):
+                self.view_cube.setVisible(show_vc)
+                if show_vc:
+                    self.view_cube.reposition_in_host()
         if self._vtu_active_path is None:
             self.refresh_scene()
         self.log_message(

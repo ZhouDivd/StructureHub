@@ -159,6 +159,9 @@ class FileExportActionsMixin:
         if target_path is None:
             self._model_path = None
         self.load_model(model, path=target_path)
+        if target_path is None:
+            self._unsaved_import = True
+            self._update_window_title()
         if hasattr(self, "_add_recent_file"):
             self._add_recent_file(Path(ydb_path))
         msg = _format_yjk_import_summary(model, report, ydb_path)
@@ -181,6 +184,8 @@ class FileExportActionsMixin:
             self._apply_imported_yjk_params(getattr(report, "preprocess_params", None))
             self._model_path = None
             self.load_model(model, path=None)
+            self._unsaved_import = True
+            self._update_window_title()
             if hasattr(self, "_add_recent_file"):
                 self._add_recent_file(ydb_p)
             msg = _format_yjk_import_summary(model, report, ydb_p)
@@ -197,6 +202,10 @@ class FileExportActionsMixin:
         self._launch_background_task("Import YJK (.ydb)", _task, _done, _failed)
 
     def _on_import_yjk_ydb_dialog(self) -> None:
+        if hasattr(self, "_confirm_unsaved_changes") and not self._confirm_unsaved_changes(
+            "导入 YJK 工程"
+        ):
+            return
         start_dir = str(self._model_path.parent) if self._model_path is not None else ""
         path_str, _ = QFileDialog.getOpenFileName(
             self,
@@ -209,6 +218,10 @@ class FileExportActionsMixin:
         self._start_import_yjk_ydb(Path(path_str), show_popup=True)
 
     def _on_open_dialog(self) -> None:
+        if hasattr(self, "_confirm_unsaved_changes") and not self._confirm_unsaved_changes(
+            "打开其他工程"
+        ):
+            return
         start_dir = str(self._model_path.parent) if self._model_path is not None else ""
         path_str, _ = QFileDialog.getOpenFileName(
             self,

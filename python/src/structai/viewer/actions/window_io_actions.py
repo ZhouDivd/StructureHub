@@ -192,16 +192,19 @@ class WindowIoActionsMixin:
             if hasattr(self, "_reposition_overlays"):
                 self._reposition_overlays()
         if hasattr(self, "inspector_panel"):
-            self.inspector_panel.show_selection(
-                id_text,
-                subtitle=event.role or event.object_type,
+            self.inspector_panel.sync_selection(
+                event,
+                model=self._model,
+                active_case=getattr(self._options, "case_name", "") or "",
+                code_report=getattr(self, "_last_code_report", None),
             )
-            dc_ratio, verdict, code_ref = self._resolve_pick_inspector_metrics(event)
-            self.inspector_panel.update_selection_metrics(
-                dc_ratio=dc_ratio,
-                verdict=verdict,
-                code_ref=code_ref,
-            )
+            if not getattr(self.inspector_panel.dc_chip, "isVisible", lambda: False)():
+                dc_ratio, verdict, code_ref = self._resolve_pick_inspector_metrics(event)
+                self.inspector_panel.update_selection_metrics(
+                    dc_ratio=dc_ratio,
+                    verdict=verdict,
+                    code_ref=code_ref,
+                )
 
         picking_mod = _import_optional("structai.viewer.picking")
         if picking_mod is not None and hasattr(picking_mod, "format_pick_summary"):
@@ -347,6 +350,10 @@ class WindowIoActionsMixin:
             ext = path.suffix.lower()
             try:
                 if ext in {".usm", ".json"}:
+                    if hasattr(self, "_confirm_unsaved_changes") and not self._confirm_unsaved_changes(
+                        "加载拖入工程"
+                    ):
+                        continue
                     self.load_model(load_usm(path), path=path, reset_filter=True)
                 elif ext in {".dxf", ".pdf"}:
                     self._load_dropped_underlay(path)
@@ -358,6 +365,10 @@ class WindowIoActionsMixin:
                     )
                     self.load_vtu_file(path, scalar=scalar, reset_camera=True, switch_tab=True)
                 elif ext == ".ydb":
+                    if hasattr(self, "_confirm_unsaved_changes") and not self._confirm_unsaved_changes(
+                        "导入拖入 YJK 工程"
+                    ):
+                        continue
                     if getattr(self, "_headless", False) or not hasattr(
                         self, "_start_import_yjk_ydb"
                     ):

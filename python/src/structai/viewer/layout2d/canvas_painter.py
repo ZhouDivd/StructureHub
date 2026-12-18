@@ -218,7 +218,11 @@ class CanvasPainterMixin:
         w, h = self.width(), self.height()
         tokens = get_theme_tokens(self._light_theme)
         if self.show_grid:
-            step = 1.0 if self._px_per_m >= 24.0 else (2.0 if self._px_per_m >= 10.0 else 5.0)
+            raw_step = 32.0 / max(self._px_per_m, 1e-4)
+            mag = 10.0 ** math.floor(math.log10(max(raw_step, 1e-6)))
+            norm = raw_step / mag
+            mult = 1.0 if norm <= 1.5 else (2.0 if norm <= 3.5 else (5.0 if norm <= 7.0 else 10.0))
+            step = max(0.5, mult * mag)
             u0, v1 = self.screen_to_world(0, 0)
             u1, v0 = self.screen_to_world(w, h)
             minor_pen = QPen(QColor(tokens["grid_minor"]), 1.0)

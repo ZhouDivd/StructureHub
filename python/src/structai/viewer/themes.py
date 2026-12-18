@@ -178,6 +178,14 @@ QComboBox, QSpinBox, QDoubleSpinBox, QListWidget, QLineEdit, QPlainTextEdit, QTa
 QComboBox, QSpinBox, QDoubleSpinBox {
     min-height: 22px;
 }
+QDoubleSpinBox#compactCoordSpin {
+    padding: 2px 4px;
+}
+QDoubleSpinBox#compactCoordSpin::up-button,
+QDoubleSpinBox#compactCoordSpin::down-button {
+    width: 0px;
+    border: none;
+}
 QHeaderView::section {
     background-color: #1a2230;
     color: #a9b8c8;
@@ -800,6 +808,14 @@ QComboBox, QSpinBox, QDoubleSpinBox, QListWidget, QLineEdit, QPlainTextEdit, QTa
 }
 QComboBox, QSpinBox, QDoubleSpinBox {
     min-height: 22px;
+}
+QDoubleSpinBox#compactCoordSpin {
+    padding: 2px 4px;
+}
+QDoubleSpinBox#compactCoordSpin::up-button,
+QDoubleSpinBox#compactCoordSpin::down-button {
+    width: 0px;
+    border: none;
 }
 QHeaderView::section {
     background-color: #f7f9fc;

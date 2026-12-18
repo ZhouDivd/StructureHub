@@ -240,6 +240,12 @@ class SessionActionsMixin:
             return
         try:
             lower_name = p.name.lower()
+            if (
+                lower_name.endswith(".session.json")
+                or p.suffix.lower() in {".usm", ".json", ".ydb"}
+            ) and hasattr(self, "_confirm_unsaved_changes"):
+                if not self._confirm_unsaved_changes("打开最近工程"):
+                    return
             if lower_name.endswith(".session.json"):
                 self.load_session(p)
             elif p.suffix.lower() == ".vtu":

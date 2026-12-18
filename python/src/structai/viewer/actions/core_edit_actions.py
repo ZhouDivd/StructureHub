@@ -388,6 +388,7 @@ class CoreEditActionsMixin:
         if hasattr(self, "layout2d_panel"):
             self.layout2d_panel.save_custom_grids_for_usm(saved)
         self._model_path = saved
+        self._unsaved_import = False
         self._update_window_title()
         self.log_message(f"Saved USM model to {saved}")
         return saved
@@ -619,21 +620,35 @@ class CoreEditActionsMixin:
         else:
             self.log_message(f"USM validation found {len(issues)} issue(s): {issues[0]}")
 
-    def _on_save_usm_action(self) -> None:
+    def _on_save_usm_action(self) -> bool:
+        if self._model is None:
+            self.log_message("当前没有可保存的工程。")
+            return False
         if self._model_path is None:
-            self._on_save_as_dialog()
-            return
-        self.save_model(self._model_path)
-
-    def _on_save_as_dialog(self) -> None:
+            return self._on_save_as_dialog()
         if self.edit_session is None:
-            return
+            from structai.viewer.editor import ModelEditSession
+
+            self.edit_session = ModelEditSession(self._model)
+        self.save_model(self._model_path)
+        return True
+
+    def _on_save_as_dialog(self) -> bool:
+        if self._model is None:
+            self.log_message("当前没有可保存的工程。")
+            return False
+        if self.edit_session is None:
+            from structai.viewer.editor import ModelEditSession
+
+            self.edit_session = ModelEditSession(self._model)
         start_dir = str(self._model_path) if self._model_path is not None else "edited_model.usm"
         path_str, _ = QFileDialog.getSaveFileName(
             self, "保存 USM 模型", start_dir, "StructAI USM (*.usm);;USM JSON (*.json)"
         )
-        if path_str:
-            self.save_model(path_str)
+        if not path_str:
+            return False
+        self.save_model(path_str)
+        return True
 
 
 __all__ = ["CoreEditActionsMixin"]

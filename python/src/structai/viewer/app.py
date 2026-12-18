@@ -133,6 +133,8 @@ class StructAIViewerWindow(
 
         self._vtu_ctrl = VtuSessionController()
         self._orient_widget: Any | None = None
+        self._view_cube_cam_obs_id: int | None = None
+        self._observed_vtk_cam: Any | None = None
         self._cached_build_scene: Any | None = None
         self._cached_populate_plotter: Any | None = None
         self._camera_initialized: bool = False
@@ -188,6 +190,7 @@ class StructAIViewerWindow(
         if not headless_test:
             self._install_interactive_lod()
         self._init_copilot()
+        self._install_view_cube_camera_observer()
         self._apply_bg_theme(self._options.background_color)
         if hasattr(self, "workbench_panel"):
             bg_hex = resolve_background_color(self._options.background_color)
@@ -287,6 +290,7 @@ class StructAIViewerWindow(
     ) -> SceneBuildResult | None:
         """Load a ``UsmModel`` into the viewer, sync UI controls, and rebuild scene."""
         self._model = model
+        self._unsaved_import: bool = False
         if self._lod_restore_timer is not None and self._lod_restore_timer.isActive():
             self._lod_restore_timer.stop()
         self._interactive_lod_active = False
@@ -388,16 +392,8 @@ class StructAIViewerWindow(
         return result
 
     def _on_new_model_action(self) -> None:
-        if not self._headless and self.edit_session is not None and self.edit_session.is_dirty:
-            answer = QMessageBox.question(
-                self,
-                "未保存的模型修改",
-                "当前模型有尚未保存的修改，是否放弃并新建空白模型？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
+        if not self._confirm_unsaved_changes("新建空白模型"):
+            return
         was_2d = hasattr(self, "doc_tabs") and (
             self.doc_tabs.is_layout2d_tab_active()
             if hasattr(self.doc_tabs, "is_layout2d_tab_active")
@@ -422,6 +418,7 @@ class StructAIViewerWindow(
 
         self._model = None
         self._model_path = None
+        self._unsaved_import = False
         self.edit_session = None
         self._scene = None
         self._filter = ViewerFilter()
@@ -466,20 +463,42 @@ class StructAIViewerWindow(
             self._sync_project_dir_display()
         self.log_message("已关闭当前工程。")
 
+    def _has_unsaved_changes(self) -> bool:
+        if self._model is None:
+            return False
+        dirty_edit = bool(self.edit_session is not None and self.edit_session.is_dirty)
+        return dirty_edit or bool(getattr(self, "_unsaved_import", False))
+
+    def _confirm_unsaved_changes(self, action_desc: str = "继续") -> bool:
+        """Prompt to Save / Discard / Cancel when the active project has unsaved changes."""
+        if self._headless or not self._has_unsaved_changes():
+            return True
+        project = (
+            getattr(self._model.meta, "project", "")
+            or (self._model_path.name if self._model_path else "未命名工程")
+        )
+        answer = QMessageBox.question(
+            self,
+            "未保存的工程",
+            f"当前工程「{project}」有尚未保存的修改或导入内容，是否在{action_desc}前保存？",
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save,
+        )
+        if answer == QMessageBox.StandardButton.Save:
+            return bool(self._on_save_usm_action())
+        return answer in (
+            QMessageBox.StandardButton.Discard,
+            QMessageBox.StandardButton.Yes,
+        )
+
     def _on_close_model_action(self) -> None:
         if self._model is None:
             self.log_message("当前没有打开的工程。")
             return
-        if not self._headless and self.edit_session is not None and self.edit_session.is_dirty:
-            answer = QMessageBox.question(
-                self,
-                "未保存的工程修改",
-                "当前工程有尚未保存的修改，是否放弃并关闭当前工程？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
+        if not self._confirm_unsaved_changes("关闭当前工程"):
+            return
         self.close_model()
 
     def _update_window_title(self) -> None:
@@ -489,7 +508,7 @@ class StructAIViewerWindow(
                 self.header_bar.set_project_state("", dirty=False)
             return
         project = self._model.meta.project or (self._model_path.name if self._model_path else "USM")
-        is_dirty = bool(self.edit_session is not None and self.edit_session.is_dirty)
+        is_dirty = self._has_unsaved_changes()
         dirty_mark = " *" if is_dirty else ""
         self.setWindowTitle(f"StructAI 3D Workbench - {project}{dirty_mark}")
         if hasattr(self, "header_bar"):
@@ -766,18 +785,30 @@ class StructAIViewerWindow(
                     self.plotter.enable_anti_aliasing("fxaa")
                 except Exception:
                     pass
-        if getattr(self._options, "show_orientation_widget", True) and self._orient_widget is None:
-            try:
-                self._orient_widget = self.plotter.add_camera_orientation_widget()
-                self._style_orientation_marker()
-                rep = self._orient_widget.GetRepresentation()
-                if rep is not None and hasattr(rep, "AnchorToUpperLeft"):
-                    rep.AnchorToUpperLeft()
-            except Exception:
-                try:
-                    self.plotter.add_axes()
-                except Exception:
-                    pass
+
+    def _install_view_cube_camera_observer(self) -> None:
+        cam = getattr(self.plotter, "camera", None)
+        if cam is None or not hasattr(cam, "AddObserver"):
+            return
+        if cam is self._observed_vtk_cam and self._view_cube_cam_obs_id is not None:
+            return
+        try:
+            self._view_cube_cam_obs_id = int(
+                cam.AddObserver("ModifiedEvent", lambda *_a: self._sync_view_cube_from_plotter())
+            )
+            self._observed_vtk_cam = cam
+        except Exception:
+            pass
+
+    def _sync_view_cube_from_plotter(self) -> None:
+        vc = getattr(self, "view_cube", None)
+        cam = getattr(getattr(self, "plotter", None), "camera", None)
+        if vc is None or cam is None:
+            return
+        try:
+            vc.sync_from_camera(cam.GetPosition(), cam.GetFocalPoint(), cam.GetViewUp())
+        except Exception:
+            pass
 
     def _apply_bg_theme(self, color: str) -> None:
         super()._apply_bg_theme(color)
@@ -789,6 +820,8 @@ class StructAIViewerWindow(
             self.model_tree_panel.apply_icon_theme(light)
         if hasattr(self, "inspector_panel") and hasattr(self.inspector_panel, "apply_icon_theme"):
             self.inspector_panel.apply_icon_theme(light)
+        if hasattr(self, "view_cube"):
+            self.view_cube.apply_theme(light)
 
     def set_background_color(self, color: str) -> None:
         """Switch viewport background color and adapt UI/VTK contrast theme without switching tabs."""
@@ -816,6 +849,71 @@ class StructAIViewerWindow(
             except Exception:
                 pass
 
+    def set_camera_face(self, face: str) -> None:
+        """Align the VTK camera to one of the 6 ViewCube faces (top/bottom/front/back/left/right)."""
+        key = str(face or "").strip().lower()
+        face_vectors: dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]] = {
+            "top": ((0.0, 0.0, 1.0), (0.0, 1.0, 0.0)),
+            "bottom": ((0.0, 0.0, -1.0), (0.0, -1.0, 0.0)),
+            "front": ((0.0, -1.0, 0.0), (0.0, 0.0, 1.0)),
+            "back": ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+            "right": ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
+            "left": ((-1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
+        }
+        spec = face_vectors.get(key)
+        if spec is None:
+            self.set_camera(CameraPreset.ISO)
+            return
+
+        if key == "top":
+            self._options.camera_preset = CameraPreset.TOP
+        elif key == "front":
+            self._options.camera_preset = CameraPreset.FRONT
+        elif key == "right":
+            self._options.camera_preset = CameraPreset.RIGHT
+
+        bounds = (
+            compute_model_bounds(self._model)
+            if self._model is not None
+            else (-5.0, 5.0, -5.0, 5.0, 0.0, 5.0)
+        )
+        cx = 0.5 * (bounds[0] + bounds[1])
+        cy = 0.5 * (bounds[2] + bounds[3])
+        cz = 0.5 * (bounds[4] + bounds[5])
+        span = max(
+            1.0,
+            bounds[1] - bounds[0],
+            bounds[3] - bounds[2],
+            bounds[5] - bounds[4],
+        )
+        dist = max(span * 1.8, 1.0)
+        normal, view_up = spec
+        pos = (cx + normal[0] * dist, cy + normal[1] * dist, cz + normal[2] * dist)
+        focal = (cx, cy, cz)
+        try:
+            self.plotter.camera_position = [pos, focal, view_up]
+            self.plotter.reset_camera(bounds=bounds)
+            self.plotter.render()
+        except Exception:
+            pass
+        self._sync_view_cube_from_plotter()
+
+    def _on_view_cube_orbit_dragged(self, delta_az_deg: float, delta_el_deg: float) -> None:
+        cam = getattr(self.plotter, "camera", None)
+        if cam is None:
+            return
+        try:
+            if abs(delta_az_deg) > 1e-4:
+                cam.Azimuth(-float(delta_az_deg))
+            if abs(delta_el_deg) > 1e-4:
+                cam.Elevation(float(delta_el_deg))
+            if hasattr(cam, "OrthogonalizeViewUp"):
+                cam.OrthogonalizeViewUp()
+            self.plotter.render()
+        except Exception:
+            pass
+        self._sync_view_cube_from_plotter()
+
     def set_camera(self, preset: CameraPreset | str) -> None:
         """Apply a standard engineering camera preset to the active plotter."""
         cam = CameraPreset(preset)
@@ -829,6 +927,7 @@ class StructAIViewerWindow(
                 cam,
                 bounds=bounds,
             )
+            self._sync_view_cube_from_plotter()
             return
 
         if cam == CameraPreset.TOP:
@@ -839,6 +938,7 @@ class StructAIViewerWindow(
             self.plotter.view_yz()
         else:
             self.plotter.view_isometric()
+        self._sync_view_cube_from_plotter()
 
     def set_filter(self, flt: ViewerFilter) -> SceneBuildResult | None:
         """Apply a new ``ViewerFilter``, sync dock widgets, and rebuild the scene."""
@@ -893,23 +993,13 @@ class StructAIViewerWindow(
                 self._render_selection_highlights()
             elif self._selected_object is not None:
                 self._render_focus_highlight(*self._selected_object, move_camera=False)
-            if (
-                not self._headless
-                and getattr(self._options, "show_orientation_widget", True)
-                and self._orient_widget is None
-            ):
-                try:
-                    self._orient_widget = self.plotter.add_camera_orientation_widget()
-                    rep = self._orient_widget.GetRepresentation()
-                    if rep is not None and hasattr(rep, "AnchorToUpperLeft"):
-                        rep.AnchorToUpperLeft()
-                except Exception:
-                    pass
             if not should_reset:
                 try:
                     self.plotter.render()
                 except Exception:
                     pass
+            self._install_view_cube_camera_observer()
+            self._sync_view_cube_from_plotter()
 
         self._refresh_scene_assets_vtk_overlay()
         self._update_summary_card(scene)
@@ -929,21 +1019,9 @@ class StructAIViewerWindow(
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Cancel background tasks, shut down timers/IPC/VTK, and never kill a live solver silently."""
-        if (
-            not self._headless
-            and self.edit_session is not None
-            and self.edit_session.is_dirty
-        ):
-            answer = QMessageBox.question(
-                self,
-                "未保存的模型修改",
-                "当前模型有尚未保存的修改，是否放弃修改并关闭？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                event.ignore()
-                return
+        if not self._confirm_unsaved_changes("退出软件"):
+            event.ignore()
+            return
         if getattr(self, "_copilot_controller", None) is not None:
             try:
                 self._copilot_controller.cancel()

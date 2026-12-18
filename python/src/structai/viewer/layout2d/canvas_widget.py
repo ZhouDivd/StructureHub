@@ -57,7 +57,7 @@ class Layout2DCanvas(CanvasPainterMixin, CanvasInputMixin, QWidget):
         self.snap_modes: SnapMode = SnapMode.ALL
         self.snap_enabled: bool = True
         self.snap_pixel_radius: float = 16.0
-        self.show_grid: bool = True
+        self.show_grid: bool = False
         self.show_inferred_grids: bool = False
         self.show_supports: bool = False
         self.state_machine = DrawToolStateMachine()
@@ -219,6 +219,10 @@ class Layout2DCanvas(CanvasPainterMixin, CanvasInputMixin, QWidget):
             for m in self._projection.members:
                 xs.extend([m.p1_uv[0], m.p2_uv[0]])
                 ys.extend([m.p1_uv[1], m.p2_uv[1]])
+            for a in getattr(self._projection, "areas", []):
+                for pt in getattr(a, "polygon_uv", ()):
+                    xs.append(pt[0])
+                    ys.append(pt[1])
             xs.extend(self._projection.grid_xs)
             ys.extend(self._projection.grid_ys)
             for cg in getattr(self._projection, "custom_line_grids", []):
@@ -246,7 +250,7 @@ class Layout2DCanvas(CanvasPainterMixin, CanvasInputMixin, QWidget):
         self._center_v = 0.5 * (y0 + y1)
         w = max(240, self.width())
         h = max(180, self.height())
-        self._px_per_m = max(4.0, min(500.0, 0.78 * min(w / span_u, h / span_v)))
+        self._px_per_m = max(0.05, min(500.0, 0.72 * min(w / span_u, h / span_v)))
         self.invalidate_underlay_cache()
         self.update()
 

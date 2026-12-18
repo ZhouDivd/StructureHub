@@ -513,3 +513,69 @@ def test_new_model_header_button_and_shortcut_action(tmp_path: Path) -> None:
         assert window.doc_tabs.is_layout2d_tab_active() is True
     finally:
         window.close()
+
+
+def test_unsaved_prompts_for_dirty_edit_and_unsaved_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QFileDialog
+
+    _get_qapp()
+    win = StructAIViewerWindow(model=_sample_model(), headless_test=True)
+    win._headless = False
+    try:
+        # Mark as unsaved imported project (e.g. .ydb imported without saving .usm)
+        win._unsaved_import = True
+        win._update_window_title()
+        assert win.windowTitle().endswith(" *")
+        assert not win.header_bar.dirty_dot.isHidden()
+
+        prompts: list[str] = []
+
+        def _cancel_prompt(_parent: object, title: str, text: str, *_a: object) -> QMessageBox.StandardButton:
+            prompts.append(f"{title}:{text}")
+            return QMessageBox.StandardButton.Cancel
+
+        monkeypatch.setattr(QMessageBox, "question", _cancel_prompt)
+
+        # Cancel aborts close-project, new-model, open-dialog, import-ydb, recent-file
+        win._on_close_model_action()
+        assert win._model is not None
+
+        win._on_new_model_action()
+        assert win._model is not None and len(win._model.members) == 2
+
+        open_called: list[bool] = []
+        monkeypatch.setattr(
+            QFileDialog,
+            "getOpenFileName",
+            lambda *_a, **_kw: open_called.append(True) or ("", ""),
+        )
+        win._on_open_dialog()
+        win._on_import_yjk_ydb_dialog()
+        assert open_called == []
+
+        dummy_usm = tmp_path / "other.usm"
+        save_usm(_sample_model(), dummy_usm)
+        win._open_recent_file(str(dummy_usm))
+        assert win._unsaved_import is True
+        assert len(prompts) == 5
+
+        # Choose Save -> saves via Save As dialog, clears dirty state, and closes project cleanly
+        out_path = tmp_path / "saved_from_prompt.usm"
+        monkeypatch.setattr(
+            QMessageBox,
+            "question",
+            lambda *_a, **_kw: QMessageBox.StandardButton.Save,
+        )
+        monkeypatch.setattr(
+            QFileDialog,
+            "getSaveFileName",
+            lambda *_a, **_kw: (str(out_path), "StructAI USM (*.usm)"),
+        )
+        win._on_close_model_action()
+        assert out_path.is_file()
+        assert win._model is None
+    finally:
+        win._headless = True
+        win.close()

@@ -195,7 +195,7 @@ class CanvasInputMixin:
         factor = 1.15 if delta > 0 else (1.0 / 1.15)
         pos = event.position()
         before_u, before_v = self.screen_to_world(pos.x(), pos.y())
-        self._px_per_m = max(3.0, min(600.0, self._px_per_m * factor))
+        self._px_per_m = max(0.05, min(800.0, self._px_per_m * factor))
         after_u, after_v = self.screen_to_world(pos.x(), pos.y())
         self._center_u += before_u - after_u
         self._center_v += before_v - after_v

@@ -8,7 +8,17 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
-from structai.usm import Material, Member, Meta, Node, Section, UsmModel, UsmResults, compute_csi_axes
+from structai.usm import (
+    Material,
+    Member,
+    Meta,
+    Node,
+    Section,
+    UsmModel,
+    UsmResults,
+    compute_csi_axes,
+)
+from structai.usm.schema import MemberForceResult
 from structai.viewer.app import StructAIViewerWindow
 from structai.viewer.state import DisplayOptions, PickEvent
 
@@ -35,7 +45,21 @@ def _model() -> UsmModel:
                 local_axes=compute_csi_axes(p1, p2),
             )
         ],
-        results=UsmResults(),
+        results=UsmResults(
+            member_forces={
+                "ULS_1.3D_1.5L": {
+                    "C1": MemberForceResult(
+                        stations=[0.0, 3.6],
+                        p=[-1842.6, -1800.0],
+                        v2=[34.7, 34.7],
+                        v3=[0.0, 0.0],
+                        t=[0.0, 0.0],
+                        m2=[96.4, -40.0],
+                        m3=[-58.1, 20.0],
+                    )
+                }
+            }
+        ),
     )
 
 
@@ -111,5 +135,62 @@ def test_results_table_mounted_directly_in_result_center() -> None:
         win.doc_tabs.show_results_table_tab()
         assert win.bottom_drawer.is_expanded()
         assert win.bottom_drawer.tabs.currentWidget() is win.results_table_panel
+    finally:
+        win.close()
+
+
+def test_node_coord_spinboxes_have_editable_width() -> None:
+    app = _qapp()
+    win = StructAIViewerWindow(model=_model(), headless_test=True)
+    win.resize(1440, 900)
+    win._open_rail_page("edit", drawer_open=True)
+    win.show()
+    app.processEvents()
+    try:
+        wp = win.workbench_panel
+        for sp in (wp.node_x_spin, wp.node_y_spin, wp.node_z_spin):
+            assert sp.lineEdit().width() >= 40
+            assert not sp.isReadOnly()
+    finally:
+        win.close()
+
+
+def test_inspector_selection_renders_structured_engineering_groups() -> None:
+    _qapp()
+    win = StructAIViewerWindow(model=_model(), headless_test=True)
+    try:
+        win.handle_pick_event(
+            PickEvent(
+                object_type="member",
+                object_id="C1",
+                role="column",
+                story="Story3",
+                metrics={"dc_ratio": 0.62, "stability": 0.58},
+            )
+        )
+        insp = win.inspector_panel
+        assert insp.title_label.text() == "C1"
+        assert insp.subtitle_label.text() == "柱"
+        assert insp.dc_chip.text() == "D/C 0.62"
+        assert not insp.dc_chip.isHidden()
+        assert not insp.section_group.isHidden()
+        assert not insp.force_group.isHidden()
+        assert not insp.dc_group.isHidden()
+        assert insp.dc_progress_bar.value() == 62
+        assert "ULS_1.3D_1.5L" == insp.force_group.right_lbl.text()
+
+        force_texts = [lbl.text() for _k, lbl, _u, _t in insp.force_group._rows]
+        assert any("-1 842.6" in txt for txt in force_texts)
+        assert any("96.4" in txt for txt in force_texts)
+        assert any("-58.1" in txt for txt in force_texts)
+        assert any("34.7" in txt for txt in force_texts)
+
+        # Node pick switches groups & bottom action buttons to node FEA actions
+        win.handle_pick_event(PickEvent(object_type="node", object_id="N2", role="joint"))
+        assert insp.title_label.text() == "N2"
+        assert insp.subtitle_label.text() == "节点"
+        assert insp.secondary_action_btn.text() == "节点下传"
+        assert insp.primary_action_btn.text() == "Abaqus 求解"
+        assert insp.dc_group.isHidden()
     finally:
         win.close()

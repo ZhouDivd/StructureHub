@@ -46,6 +46,7 @@ from structai.viewer.viewport_hud import (
     SelectionFilterBar,
     ViewportHudBar,
 )
+from structai.viewer.viewport_viewcube import ViewCubeWidget
 from structai.viewer.workbench import ManualOpsPanel
 
 _RAIL_PAGE_ORDER: tuple[str, ...] = ("pipeline", "filter", "edit", "vtu", "solve", "style", "scene")
@@ -358,6 +359,12 @@ class DocksPanelsMixin:
         self.anim_frame_label.setText(f"帧 0/{self._anim_frames}")
         self.anim_play_btn.clicked.connect(self._on_anim_toggle_clicked)
         self.anim_slider.valueChanged.connect(self._on_anim_slider_changed)
+
+        self.view_cube = ViewCubeWidget(container)
+        self.view_cube.faceClicked.connect(self.set_camera_face)
+        self.view_cube.isoRequested.connect(lambda: self.set_camera(CameraPreset.ISO))
+        self.view_cube.orbitDragged.connect(self._on_view_cube_orbit_dragged)
+        self.view_cube.setVisible(bool(getattr(self._options, "show_orientation_widget", True)))
         self.anim_speed_combo.currentIndexChanged.connect(self._on_anim_speed_changed)
 
         self.hud_selection_chip = QLabel("", container)

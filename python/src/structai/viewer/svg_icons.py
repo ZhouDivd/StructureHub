@@ -228,21 +228,35 @@ def stateful_svg_icon(
 
 
 def brand_logo_pixmap(size: int = 24) -> QPixmap:
-    """Return the finalized rounded-square blue gradient brand logo pixmap."""
-    pk = ("__brand_logo__", "brand", int(size), 18)
+    """Return the light-porcelain squircle brand logo with cobalt S-truss & AI joint spark."""
+    pk = ("__brand_logo__", "brand_light_v3", int(size), 18)
     cached_pm = _PIXMAP_CACHE.get(pk)
     if cached_pm is not None:
         return cached_pm
     svg_content = (
         '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
-        '<defs><linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">'
-        '<stop offset="0%" stop-color="#2463d4"/>'
-        '<stop offset="100%" stop-color="#4f8ef0"/>'
-        '</linearGradient></defs>'
-        '<rect x="1" y="1" width="22" height="22" rx="6" fill="url(#bg)"/>'
-        '<path d="M5.5 18.5V9.5L12 6l6.5 3.5v9M5.5 12.5h13M9 18.5v-7.5M15 18.5v-7.5" '
-        'stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>'
-        "</svg>"
+        '<defs>'
+        '<linearGradient id="tileBg" x1="0%" y1="0%" x2="0%" y2="100%">'
+        '<stop offset="0%" stop-color="#f8faff"/>'
+        '<stop offset="100%" stop-color="#e3edfc"/>'
+        '</linearGradient>'
+        '<linearGradient id="trussBlue" x1="0%" y1="0%" x2="100%" y2="100%">'
+        '<stop offset="0%" stop-color="#2563eb"/>'
+        '<stop offset="100%" stop-color="#1d4ed8"/>'
+        '</linearGradient>'
+        '</defs>'
+        '<rect x="1" y="1" width="22" height="22" rx="6" '
+        'fill="url(#tileBg)" stroke="#c7d8f5" stroke-width="1"/>'
+        '<path d="M18 8V6.2H6.5V11l11 3v4.2H6V16.2" '
+        'stroke="url(#trussBlue)" stroke-width="1.75" '
+        'stroke-linecap="round" stroke-linejoin="round" fill="none"/>'
+        '<path d="M6.8 6.5L12 10l5.5-3.5M12 10v8M6.5 18L12 14.5 17.5 18" '
+        'stroke="url(#trussBlue)" stroke-width="1.2" '
+        'stroke-linecap="round" stroke-linejoin="round" fill="none"/>'
+        '<circle cx="12" cy="9.6" r="2.2" fill="#06b6d4"/>'
+        '<path d="M12 7.2l.65 1.75 1.75.65-1.75.65L12 12l-.65-1.75L9.6 9.6l1.75-.65z" '
+        'fill="#fbbf24"/>'
+        '</svg>'
     )
     pm = _render_svg_pixmap(svg_content, size)
     _PIXMAP_CACHE[pk] = pm
